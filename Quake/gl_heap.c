@@ -838,7 +838,7 @@ static void TestHeapCleanState (glheap_t *heap)
 	{
 		glheapsegment_t *segment = heap->segments[i];
 		HEAP_TEST_ASSERT (segment->num_pages_allocated == 0, "num_pages_allocated needs to be 0");
-		HEAP_TEST_ASSERT (segment->page_hdrs[0].size_in_pages = heap->num_pages_per_segment, "Empty heap first block needs to fill all pages");
+		HEAP_TEST_ASSERT (segment->page_hdrs[0].size_in_pages == heap->num_pages_per_segment, "Empty heap first block needs to fill all pages");
 		for (int j = 0; j < NUM_BLOCK_SIZE_CLASSES; ++j)
 		{
 			HEAP_TEST_ASSERT (segment->free_blocks_bitfields[j][0] == 1, "first bitfield bit needs to be 1");
