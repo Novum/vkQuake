@@ -5,7 +5,7 @@
 
 // include miniz stb-syle, directly in this compilation unit.
 // (supported by miniz)
-#include "../Quake/miniz.c"
+#include "../Quake/third_party/miniz.c"
 
 int main (int argc, char **argv)
 {

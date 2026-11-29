@@ -11,13 +11,13 @@ push_constants;
 layout (set = 0, binding = 0) uniform sampler2D input_tex;
 layout (set = 1, binding = 0, rgba8) uniform writeonly image2D output_image;
 
-// This matches the turbsin lookup table (gl_warp_sin.h)
+// This matches the turbsin lookup table (renderer/warp_sin.h)
 float turbsin (float t)
 {
 	return 8.0f * sin (t * (3.14159f / 128.0f));
 }
 
-// Copied from gl_warp.c WARPCALC
+// Copied from renderer/warp.c WARPCALC
 float warp_calc (float s, float t)
 {
 	float a = mod (((t * 2.0f) + (push_constants.time * (128.0 / 3.14159f))), 256.0f);

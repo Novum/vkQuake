@@ -62,7 +62,7 @@
     </Midl>
     <ClCompile>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>..\curl\include;..\SDL3\include;..\codecs\include;..\misc\include;..\..\Quake;..\..\Quake\mimalloc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\curl\include;..\SDL3\include;..\codecs\include;..\misc\include;..\..\Quake;..\..\Quake\third_party\mimalloc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>USE_SDL3;WIN32;_DEBUG;_WINDOWS;_CRT_NONSTDC_NO_DEPRECATE;_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;USE_CODEC_MP3;USE_CODEC_VORBIS;USE_CODEC_WAVE;USE_CODEC_FLAC;USE_CODEC_OPUS;USE_CODEC_XMP;USE_CODEC_UMX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -100,7 +100,7 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     <ClCompile>
       <Optimization>MaxSpeed</Optimization>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <AdditionalIncludeDirectories>..\curl\include;..\SDL3\include;..\codecs\include;..\misc\include;..\..\Quake;..\..\Quake\mimalloc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\curl\include;..\SDL3\include;..\codecs\include;..\misc\include;..\..\Quake;..\..\Quake\third_party\mimalloc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>USE_SDL3;WIN32;NDEBUG;_WINDOWS;_CRT_NONSTDC_NO_DEPRECATE;_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;USE_CODEC_MP3;USE_CODEC_VORBIS;USE_CODEC_WAVE;USE_CODEC_FLAC;USE_CODEC_OPUS;USE_CODEC_XMP;USE_CODEC_UMX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <FunctionLevelLinking>true</FunctionLevelLinking>
@@ -134,131 +134,146 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\Quake\addons.c" />
-    <ClCompile Include="..\..\Quake\bgmusic.c" />
-    <ClCompile Include="..\..\Quake\cd_sdl.c">
+    <ClCompile Include="..\..\Quake\content\addons.c" />
+    <ClCompile Include="..\..\Quake\sound\bgmusic.c" />
+    <ClCompile Include="..\..\Quake\sound\cd_sdl.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cfgfile.c" />
-    <ClCompile Include="..\..\Quake\chase.c" />
-    <ClCompile Include="..\..\Quake\cl_demo.c" />
-    <ClCompile Include="..\..\Quake\cl_input.c" />
-    <ClCompile Include="..\..\Quake\cl_main.c" />
-    <ClCompile Include="..\..\Quake\cl_parse.c" />
-    <ClCompile Include="..\..\Quake\cl_tent.c" />
-    <ClCompile Include="..\..\Quake\cmd.c" />
-    <ClCompile Include="..\..\Quake\common.c" />
-    <ClCompile Include="..\..\Quake\console.c" />
-    <ClCompile Include="..\..\Quake\crc.c" />
-    <ClCompile Include="..\..\Quake\cvar.c" />
+    <ClCompile Include="..\..\Quake\core\cfgfile.c" />
+    <ClCompile Include="..\..\Quake\client\chase.c" />
+    <ClCompile Include="..\..\Quake\client\demo.c" />
+    <ClCompile Include="..\..\Quake\client\input.c" />
+    <ClCompile Include="..\..\Quake\client\client.c" />
+    <ClCompile Include="..\..\Quake\client\parse.c" />
+    <ClCompile Include="..\..\Quake\client\temp_entities.c" />
+    <ClCompile Include="..\..\Quake\core\cmd.c" />
+    <ClCompile Include="..\..\Quake\core\common.c" />
+    <ClCompile Include="..\..\Quake\net\msg.c" />
+    <ClCompile Include="..\..\Quake\core\console.c" />
+    <ClCompile Include="..\..\Quake\core\crc.c" />
+    <ClCompile Include="..\..\Quake\core\cvar.c" />
     <ClCompile Include="..\..\Quake\embedded_pak.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_draw.c" />
-    <ClCompile Include="..\..\Quake\gl_fog.c" />
-    <ClCompile Include="..\..\Quake\gl_heap.c" />
-    <ClCompile Include="..\..\Quake\gl_mesh.c" />
-    <ClCompile Include="..\..\Quake\gl_model.c" />
-    <ClCompile Include="..\..\Quake\gl_refrag.c" />
-    <ClCompile Include="..\..\Quake\gl_rlight.c" />
-    <ClCompile Include="..\..\Quake\gl_rmain.c" />
-    <ClCompile Include="..\..\Quake\gl_rmisc.c" />
-    <ClCompile Include="..\..\Quake\r_passes.c" />
-    <ClCompile Include="..\..\Quake\gl_screen.c" />
-    <ClCompile Include="..\..\Quake\gl_sky.c" />
-    <ClCompile Include="..\..\Quake\gl_texmgr.c" />
-    <ClCompile Include="..\..\Quake\gl_vidsdl.c" />
-    <ClCompile Include="..\..\Quake\gl_warp.c" />
-    <ClCompile Include="..\..\Quake\hash_map.c" />
-    <ClCompile Include="..\..\Quake\host.c" />
-    <ClCompile Include="..\..\Quake\host_cmd.c" />
-    <ClCompile Include="..\..\Quake\image.c" />
-    <ClCompile Include="..\..\Quake\json.c" />
-    <ClCompile Include="..\..\Quake\in_sdl.c" />
-    <ClCompile Include="..\..\Quake\in_sdl2.c" />
-    <ClCompile Include="..\..\Quake\in_sdl3.c" />
-    <ClCompile Include="..\..\Quake\keys.c" />
-    <ClCompile Include="..\..\Quake\main_sdl.c" />
-    <ClCompile Include="..\..\Quake\mathlib.c" />
-    <ClCompile Include="..\..\Quake\mdfour.c">
+    <ClCompile Include="..\..\Quake\renderer\draw.c" />
+    <ClCompile Include="..\..\Quake\renderer\fog.c" />
+    <ClCompile Include="..\..\Quake\renderer\heap.c" />
+    <ClCompile Include="..\..\Quake\renderer\mesh.c" />
+    <ClCompile Include="..\..\Quake\model\model.c" />
+    <ClCompile Include="..\..\Quake\model\skin.c" />
+    <ClCompile Include="..\..\Quake\model\md3.c" />
+    <ClCompile Include="..\..\Quake\model\md5.c" />
+    <ClCompile Include="..\..\Quake\model\sprite.c" />
+    <ClCompile Include="..\..\Quake\model\mdl.c" />
+    <ClCompile Include="..\..\Quake\model\bsp.c" />
+    <ClCompile Include="..\..\Quake\renderer\efrag.c" />
+    <ClCompile Include="..\..\Quake\renderer\light.c" />
+    <ClCompile Include="..\..\Quake\renderer\render.c" />
+    <ClCompile Include="..\..\Quake\renderer\misc.c" />
+    <ClCompile Include="..\..\Quake\renderer\staging.c" />
+    <ClCompile Include="..\..\Quake\renderer\pipeline.c" />
+    <ClCompile Include="..\..\Quake\renderer\passes.c" />
+    <ClCompile Include="..\..\Quake\renderer\screen.c" />
+    <ClCompile Include="..\..\Quake\renderer\sky.c" />
+    <ClCompile Include="..\..\Quake\renderer\texmgr.c" />
+    <ClCompile Include="..\..\Quake\renderer\video_sdl.c" />
+    <ClCompile Include="..\..\Quake\renderer\screenshot.c" />
+    <ClCompile Include="..\..\Quake\renderer\swapchain.c" />
+    <ClCompile Include="..\..\Quake\renderer\targets.c" />
+    <ClCompile Include="..\..\Quake\renderer\warp.c" />
+    <ClCompile Include="..\..\Quake\core\hash_map.c" />
+    <ClCompile Include="..\..\Quake\host\host.c" />
+    <ClCompile Include="..\..\Quake\host\commands.c" />
+    <ClCompile Include="..\..\Quake\content\lists.c" />
+    <ClCompile Include="..\..\Quake\content\image.c" />
+    <ClCompile Include="..\..\Quake\core\json.c" />
+    <ClCompile Include="..\..\Quake\input\sdl.c" />
+    <ClCompile Include="..\..\Quake\input\sdl2.c" />
+    <ClCompile Include="..\..\Quake\input\sdl3.c" />
+    <ClCompile Include="..\..\Quake\input\keys.c" />
+    <ClCompile Include="..\..\Quake\platform\main.c" />
+    <ClCompile Include="..\..\Quake\core\mathlib.c" />
+    <ClCompile Include="..\..\Quake\core\mdfour.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_ssao.c" />
-    <ClCompile Include="..\..\Quake\mem.c" />
-    <ClCompile Include="..\..\Quake\menu.c" />
-    <ClCompile Include="..\..\Quake\net_dgrm.c" />
-    <ClCompile Include="..\..\Quake\net_loop.c" />
-    <ClCompile Include="..\..\Quake\net_main.c" />
-    <ClCompile Include="..\..\Quake\net_win.c" />
-    <ClCompile Include="..\..\Quake\net_wins.c" />
-    <ClCompile Include="..\..\Quake\net_wipx.c" />
-    <ClCompile Include="..\..\Quake\palette.c" />
-    <ClCompile Include="..\..\Quake\pl_win.c" />
-    <ClCompile Include="..\..\Quake\pl_linux.c">
+    <ClCompile Include="..\..\Quake\renderer\ssao.c" />
+    <ClCompile Include="..\..\Quake\core\mem.c" />
+    <ClCompile Include="..\..\Quake\menu\menu.c" />
+    <ClCompile Include="..\..\Quake\menu\mods.c" />
+    <ClCompile Include="..\..\Quake\menu\maps.c" />
+    <ClCompile Include="..\..\Quake\net\datagram.c" />
+    <ClCompile Include="..\..\Quake\net\loopback.c" />
+    <ClCompile Include="..\..\Quake\net\net.c" />
+    <ClCompile Include="..\..\Quake\net\win.c" />
+    <ClCompile Include="..\..\Quake\net\wins.c" />
+    <ClCompile Include="..\..\Quake\net\wipx.c" />
+    <ClCompile Include="..\..\Quake\renderer\palette.c" />
+    <ClCompile Include="..\..\Quake\platform\windows.c" />
+    <ClCompile Include="..\..\Quake\platform\linux.c">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\pr_cmds.c" />
-    <ClCompile Include="..\..\Quake\pr_edict.c" />
-    <ClCompile Include="..\..\Quake\pr_exec.c" />
-    <ClCompile Include="..\..\Quake\pr_ext.c" />
+    <ClCompile Include="..\..\Quake\quakec\builtins.c" />
+    <ClCompile Include="..\..\Quake\quakec\edict.c" />
+    <ClCompile Include="..\..\Quake\quakec\exec.c" />
+    <ClCompile Include="..\..\Quake\quakec\extensions.c" />
     <ClCompile Include="..\..\Quake\quakedef.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_alias.c" />
-    <ClCompile Include="..\..\Quake\r_brush.c" />
-    <ClCompile Include="..\..\Quake\r_part.c" />
-    <ClCompile Include="..\..\Quake\r_part_fte.c" />
-    <ClCompile Include="..\..\Quake\r_sprite.c" />
-    <ClCompile Include="..\..\Quake\r_world.c" />
-    <ClCompile Include="..\..\Quake\sbar.c" />
-    <ClCompile Include="..\..\Quake\snd_codec.c" />
-    <ClCompile Include="..\..\Quake\snd_dma.c" />
-    <ClCompile Include="..\..\Quake\snd_flac.c" />
-    <ClCompile Include="..\..\Quake\snd_mem.c" />
-    <ClCompile Include="..\..\Quake\snd_mikmod.c" />
-    <ClCompile Include="..\..\Quake\snd_mix.c" />
-    <ClCompile Include="..\..\Quake\snd_modplug.c" />
-    <ClCompile Include="..\..\Quake\snd_mp3tag.c" />
-    <ClCompile Include="..\..\Quake\snd_mp3.c">
+    <ClCompile Include="..\..\Quake\renderer\alias.c" />
+    <ClCompile Include="..\..\Quake\renderer\brush.c" />
+    <ClCompile Include="..\..\Quake\renderer\particles.c" />
+    <ClCompile Include="..\..\Quake\renderer\particles_fte.c" />
+    <ClCompile Include="..\..\Quake\renderer\draw_sprite.c" />
+    <ClCompile Include="..\..\Quake\renderer\draw_world.c" />
+    <ClCompile Include="..\..\Quake\client\statusbar.c" />
+    <ClCompile Include="..\..\Quake\sound\codec.c" />
+    <ClCompile Include="..\..\Quake\sound\dma.c" />
+    <ClCompile Include="..\..\Quake\sound\flac.c" />
+    <ClCompile Include="..\..\Quake\sound\memory.c" />
+    <ClCompile Include="..\..\Quake\sound\mikmod.c" />
+    <ClCompile Include="..\..\Quake\sound\mix.c" />
+    <ClCompile Include="..\..\Quake\sound\modplug.c" />
+    <ClCompile Include="..\..\Quake\sound\mp3tag.c" />
+    <ClCompile Include="..\..\Quake\sound\mp3.c">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mpg123.c" />
-    <ClCompile Include="..\..\Quake\snd_opus.c" />
-    <ClCompile Include="..\..\Quake\snd_sdl.c" />
-    <ClCompile Include="..\..\Quake\snd_sdl3.c" />
-    <ClCompile Include="..\..\Quake\snd_umx.c" />
-    <ClCompile Include="..\..\Quake\snd_vorbis.c" />
-    <ClCompile Include="..\..\Quake\snd_wave.c" />
-    <ClCompile Include="..\..\Quake\steam.c" />
-    <ClCompile Include="..\..\Quake\snd_xmp.c" />
-    <ClCompile Include="..\..\Quake\strlcat.c">
+    <ClCompile Include="..\..\Quake\sound\mpg123.c" />
+    <ClCompile Include="..\..\Quake\sound\opus.c" />
+    <ClCompile Include="..\..\Quake\sound\audio_sdl2.c" />
+    <ClCompile Include="..\..\Quake\sound\audio_sdl3.c" />
+    <ClCompile Include="..\..\Quake\sound\umx.c" />
+    <ClCompile Include="..\..\Quake\sound\vorbis.c" />
+    <ClCompile Include="..\..\Quake\sound\wave.c" />
+    <ClCompile Include="..\..\Quake\platform\steam.c" />
+    <ClCompile Include="..\..\Quake\sound\xmp.c" />
+    <ClCompile Include="..\..\Quake\core\strlcat.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\strlcpy.c">
+    <ClCompile Include="..\..\Quake\core\strlcpy.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sv_main.c" />
-    <ClCompile Include="..\..\Quake\sv_move.c" />
-    <ClCompile Include="..\..\Quake\sv_phys.c" />
-    <ClCompile Include="..\..\Quake\sv_user.c" />
-    <ClCompile Include="..\..\Quake\sys_sdl.c" />
-    <ClCompile Include="..\..\Quake\sys_sdl_unix.c">
+    <ClCompile Include="..\..\Quake\server\server.c" />
+    <ClCompile Include="..\..\Quake\server\move.c" />
+    <ClCompile Include="..\..\Quake\server\physics.c" />
+    <ClCompile Include="..\..\Quake\server\user.c" />
+    <ClCompile Include="..\..\Quake\platform\sys_sdl.c" />
+    <ClCompile Include="..\..\Quake\platform\sys_sdl_unix.c">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sys_sdl_win.c" />
-    <ClCompile Include="..\..\Quake\tasks.c" />
-    <ClCompile Include="..\..\Quake\view.c" />
-    <ClCompile Include="..\..\Quake\wad.c" />
-    <ClCompile Include="..\..\Quake\world.c" />
+    <ClCompile Include="..\..\Quake\platform\sys_sdl_win.c" />
+    <ClCompile Include="..\..\Quake\core\tasks.c" />
+    <ClCompile Include="..\..\Quake\client\view.c" />
+    <ClCompile Include="..\..\Quake\content\wad.c" />
+    <ClCompile Include="..\..\Quake\server\world.c" />
     <ClCompile Include="..\..\Shaders\Compiled\Debug\alias.frag.c">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
@@ -1061,84 +1076,96 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\Quake\addons.h" />
-    <ClInclude Include="..\..\Quake\anorms.h" />
-    <ClInclude Include="..\..\Quake\anorm_dots.h" />
-    <ClInclude Include="..\..\Quake\arch_def.h" />
-    <ClInclude Include="..\..\Quake\atomics.h" />
-    <ClInclude Include="..\..\Quake\bgmusic.h" />
-    <ClInclude Include="..\..\Quake\bspfile.h" />
-    <ClInclude Include="..\..\Quake\cdaudio.h" />
-    <ClInclude Include="..\..\Quake\cfgfile.h" />
-    <ClInclude Include="..\..\Quake\client.h" />
-    <ClInclude Include="..\..\Quake\cmd.h" />
-    <ClInclude Include="..\..\Quake\common.h" />
-    <ClInclude Include="..\..\Quake\console.h" />
-    <ClInclude Include="..\..\Quake\crc.h" />
-    <ClInclude Include="..\..\Quake\cvar.h" />
-    <ClInclude Include="..\..\Quake\draw.h" />
-    <ClInclude Include="..\..\Quake\filenames.h" />
-    <ClInclude Include="..\..\Quake\glquake.h" />
-    <ClInclude Include="..\..\Quake\r_passes.h" />
-    <ClInclude Include="..\..\Quake\r_ssao.h" />
-    <ClInclude Include="..\..\Quake\gl_heap.h" />
-    <ClInclude Include="..\..\Quake\gl_model.h" />
-    <ClInclude Include="..\..\Quake\gl_texmgr.h" />
-    <ClInclude Include="..\..\Quake\gl_warp_sin.h" />
-    <ClInclude Include="..\..\Quake\hash_map.h" />
-    <ClInclude Include="..\..\Quake\image.h" />
-    <ClInclude Include="..\..\Quake\jsmn.h" />
-    <ClInclude Include="..\..\Quake\json.h" />
-    <ClInclude Include="..\..\Quake\input.h" />
-    <ClInclude Include="..\..\Quake\keys.h" />
-    <ClInclude Include="..\..\Quake\mathlib.h" />
-    <ClInclude Include="..\..\Quake\mem.h" />
-    <ClInclude Include="..\..\Quake\menu.h" />
-    <ClInclude Include="..\..\Quake\modelgen.h" />
-    <ClInclude Include="..\..\Quake\net.h" />
-    <ClInclude Include="..\..\Quake\net_defs.h" />
-    <ClInclude Include="..\..\Quake\net_dgrm.h" />
-    <ClInclude Include="..\..\Quake\net_loop.h" />
-    <ClInclude Include="..\..\Quake\net_sys.h" />
-    <ClInclude Include="..\..\Quake\net_wins.h" />
-    <ClInclude Include="..\..\Quake\net_wipx.h" />
-    <ClInclude Include="..\..\Quake\palette.h" />
-    <ClInclude Include="..\..\Quake\platform.h" />
-    <ClInclude Include="..\..\Quake\progdefs.h" />
-    <ClInclude Include="..\..\Quake\progs.h" />
-    <ClInclude Include="..\..\Quake\protocol.h" />
-    <ClInclude Include="..\..\Quake\pr_comp.h" />
-    <ClInclude Include="..\..\Quake\qs_bmp.h" />
+    <ClInclude Include="..\..\Quake\content\addons.h" />
+    <ClInclude Include="..\..\Quake\renderer\anorms.h" />
+    <ClInclude Include="..\..\Quake\core\arch_def.h" />
+    <ClInclude Include="..\..\Quake\core\atomics.h" />
+    <ClInclude Include="..\..\Quake\sound\bgmusic.h" />
+    <ClInclude Include="..\..\Quake\model\bspfile.h" />
+    <ClInclude Include="..\..\Quake\sound\cdaudio.h" />
+    <ClInclude Include="..\..\Quake\core\cfgfile.h" />
+    <ClInclude Include="..\..\Quake\client\client.h" />
+    <ClInclude Include="..\..\Quake\core\cmd.h" />
+    <ClInclude Include="..\..\Quake\core\common.h" />
+    <ClInclude Include="..\..\Quake\renderer\memory.h" />
+    <ClInclude Include="..\..\Quake\renderer\screenshot.h" />
+    <ClInclude Include="..\..\Quake\renderer\vulkan_proc.h" />
+    <ClInclude Include="..\..\Quake\renderer\swapchain.h" />
+    <ClInclude Include="..\..\Quake\model\load.h" />
+    <ClInclude Include="..\..\Quake\model\skin.h" />
+    <ClInclude Include="..\..\Quake\core\q_endian.h" />
+    <ClInclude Include="..\..\Quake\menu\list.h" />
+    <ClInclude Include="..\..\Quake\menu\mods.h" />
+    <ClInclude Include="..\..\Quake\menu\maps.h" />
+    <ClInclude Include="..\..\Quake\content\lists.h" />
+    <ClInclude Include="..\..\Quake\renderer\targets.h" />
+    <ClInclude Include="..\..\Quake\net\msg.h" />
+    <ClInclude Include="..\..\Quake\core\console.h" />
+    <ClInclude Include="..\..\Quake\core\crc.h" />
+    <ClInclude Include="..\..\Quake\core\cvar.h" />
+    <ClInclude Include="..\..\Quake\renderer\draw.h" />
+    <ClInclude Include="..\..\Quake\core\filenames.h" />
+    <ClInclude Include="..\..\Quake\renderer\vulkan.h" />
+    <ClInclude Include="..\..\Quake\renderer\passes.h" />
+    <ClInclude Include="..\..\Quake\renderer\ssao.h" />
+    <ClInclude Include="..\..\Quake\renderer\heap.h" />
+    <ClInclude Include="..\..\Quake\model\model.h" />
+    <ClInclude Include="..\..\Quake\renderer\texmgr.h" />
+    <ClInclude Include="..\..\Quake\renderer\warp_sin.h" />
+    <ClInclude Include="..\..\Quake\core\hash_map.h" />
+    <ClInclude Include="..\..\Quake\content\image.h" />
+    <ClInclude Include="..\..\Quake\third_party\jsmn.h" />
+    <ClInclude Include="..\..\Quake\core\json.h" />
+    <ClInclude Include="..\..\Quake\input\input.h" />
+    <ClInclude Include="..\..\Quake\input\keys.h" />
+    <ClInclude Include="..\..\Quake\core\mathlib.h" />
+    <ClInclude Include="..\..\Quake\core\mem.h" />
+    <ClInclude Include="..\..\Quake\menu\menu.h" />
+    <ClInclude Include="..\..\Quake\model\modelgen.h" />
+    <ClInclude Include="..\..\Quake\net\net.h" />
+    <ClInclude Include="..\..\Quake\net\defs.h" />
+    <ClInclude Include="..\..\Quake\net\datagram.h" />
+    <ClInclude Include="..\..\Quake\net\loopback.h" />
+    <ClInclude Include="..\..\Quake\net\sys.h" />
+    <ClInclude Include="..\..\Quake\net\wins.h" />
+    <ClInclude Include="..\..\Quake\net\wipx.h" />
+    <ClInclude Include="..\..\Quake\renderer\palette.h" />
+    <ClInclude Include="..\..\Quake\platform\platform.h" />
+    <ClInclude Include="..\..\Quake\quakec\progdefs.h" />
+    <ClInclude Include="..\..\Quake\quakec\progs.h" />
+    <ClInclude Include="..\..\Quake\net\protocol.h" />
+    <ClInclude Include="..\..\Quake\quakec\bytecode.h" />
+    <ClInclude Include="..\..\Quake\platform\qs_bmp.h" />
     <ClInclude Include="..\..\Quake\quakever.h" />
     <ClInclude Include="..\..\Quake\quakedef.h" />
-    <ClInclude Include="..\..\Quake\q_sound.h" />
-    <ClInclude Include="..\..\Quake\q_stdinc.h" />
-    <ClInclude Include="..\..\Quake\render.h" />
-    <ClInclude Include="..\..\Quake\resource.h" />
-    <ClInclude Include="..\..\Quake\sbar.h" />
-    <ClInclude Include="..\..\Quake\screen.h" />
-    <ClInclude Include="..\..\Quake\server.h" />
-    <ClInclude Include="..\..\Quake\snd_codec.h" />
-    <ClInclude Include="..\..\Quake\snd_codeci.h" />
-    <ClInclude Include="..\..\Quake\snd_flac.h" />
-    <ClInclude Include="..\..\Quake\snd_mikmod.h" />
-    <ClInclude Include="..\..\Quake\snd_modplug.h" />
-    <ClInclude Include="..\..\Quake\snd_mp3.h" />
-    <ClInclude Include="..\..\Quake\snd_opus.h" />
-    <ClInclude Include="..\..\Quake\snd_umx.h" />
-    <ClInclude Include="..\..\Quake\snd_vorbis.h" />
-    <ClInclude Include="..\..\Quake\snd_wave.h" />
-    <ClInclude Include="..\..\Quake\snd_xmp.h" />
-    <ClInclude Include="..\..\Quake\spritegn.h" />
-    <ClInclude Include="..\..\Quake\strl_fn.h" />
-    <ClInclude Include="..\..\Quake\steam.h" />
-    <ClInclude Include="..\..\Quake\sys.h" />
-    <ClInclude Include="..\..\Quake\tasks.h" />
-    <ClInclude Include="..\..\Quake\vid.h" />
-    <ClInclude Include="..\..\Quake\view.h" />
-    <ClInclude Include="..\..\Quake\wad.h" />
-    <ClInclude Include="..\..\Quake\world.h" />
-    <ClInclude Include="..\..\Quake\wsaerror.h" />
+    <ClInclude Include="..\..\Quake\sound\sound.h" />
+    <ClInclude Include="..\..\Quake\core\q_stdinc.h" />
+    <ClInclude Include="..\..\Quake\renderer\render.h" />
+    <ClInclude Include="..\..\Quake\platform\resource.h" />
+    <ClInclude Include="..\..\Quake\client\statusbar.h" />
+    <ClInclude Include="..\..\Quake\renderer\screen.h" />
+    <ClInclude Include="..\..\Quake\server\server.h" />
+    <ClInclude Include="..\..\Quake\sound\codec.h" />
+    <ClInclude Include="..\..\Quake\sound\codec_internal.h" />
+    <ClInclude Include="..\..\Quake\sound\flac.h" />
+    <ClInclude Include="..\..\Quake\sound\mikmod.h" />
+    <ClInclude Include="..\..\Quake\sound\modplug.h" />
+    <ClInclude Include="..\..\Quake\sound\mp3.h" />
+    <ClInclude Include="..\..\Quake\sound\opus.h" />
+    <ClInclude Include="..\..\Quake\sound\umx.h" />
+    <ClInclude Include="..\..\Quake\sound\vorbis.h" />
+    <ClInclude Include="..\..\Quake\sound\wave.h" />
+    <ClInclude Include="..\..\Quake\sound\xmp.h" />
+    <ClInclude Include="..\..\Quake\model\spritegn.h" />
+    <ClInclude Include="..\..\Quake\core\strl_fn.h" />
+    <ClInclude Include="..\..\Quake\platform\steam.h" />
+    <ClInclude Include="..\..\Quake\platform\sys.h" />
+    <ClInclude Include="..\..\Quake\core\tasks.h" />
+    <ClInclude Include="..\..\Quake\renderer\vid.h" />
+    <ClInclude Include="..\..\Quake\client\view.h" />
+    <ClInclude Include="..\..\Quake\content\wad.h" />
+    <ClInclude Include="..\..\Quake\server\world.h" />
+    <ClInclude Include="..\..\Quake\net\wsaerror.h" />
     <ClInclude Include="..\..\Shaders\shaders.h" />
   </ItemGroup>
   <ItemGroup>

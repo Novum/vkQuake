@@ -11,6 +11,15 @@
     <Filter Include="Network">
       <UniqueIdentifier>{63a23ea6-c0f7-45eb-a79e-af73554b43b1}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Model">
+      <UniqueIdentifier>{e6b5d8b9-d33a-4052-bfbb-9b1edbe5284d}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Menu">
+      <UniqueIdentifier>{62bacc76-b7d0-4003-922f-79940e75692f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Content">
+      <UniqueIdentifier>{13e473a3-31cf-4201-a744-69b23b3a9721}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Renderer">
       <UniqueIdentifier>{cddbc565-1943-4bf8-acf1-e26d4a11ecb3}</UniqueIdentifier>
     </Filter>
@@ -68,277 +77,340 @@
     <Filter Include="Shaders\Release\Sky">
       <UniqueIdentifier>{f85c6827-1320-40e3-acbe-13f5c2495aed}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Core">
+      <UniqueIdentifier>{2011dc7c-5c61-58da-8463-9e28aebc5066}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Host">
+      <UniqueIdentifier>{ec9ab352-9510-5649-beef-2f7c3eb004fc}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Input">
+      <UniqueIdentifier>{497ff3e4-3db2-57d9-8447-50f58293bb1b}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Platform">
+      <UniqueIdentifier>{f362a079-5e5b-5f54-a111-99218c7e6d97}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="QuakeC">
+      <UniqueIdentifier>{02428597-7a07-5ac6-b506-4a7817a5e886}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Third Party">
+      <UniqueIdentifier>{3ac6de43-598c-50f1-b8f0-1b12e1bc159b}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\Quake\snd_codec.c">
+    <ClCompile Include="..\..\Quake\sound\codec.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_dma.c">
+    <ClCompile Include="..\..\Quake\sound\dma.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_flac.c">
+    <ClCompile Include="..\..\Quake\sound\flac.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mem.c">
+    <ClCompile Include="..\..\Quake\sound\memory.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mikmod.c">
+    <ClCompile Include="..\..\Quake\sound\mikmod.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mix.c">
+    <ClCompile Include="..\..\Quake\sound\mix.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_modplug.c">
+    <ClCompile Include="..\..\Quake\sound\modplug.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mp3.c">
+    <ClCompile Include="..\..\Quake\sound\mp3.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_opus.c">
+    <ClCompile Include="..\..\Quake\sound\opus.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_sdl.c">
+    <ClCompile Include="..\..\Quake\sound\audio_sdl2.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_sdl3.c">
+    <ClCompile Include="..\..\Quake\sound\audio_sdl3.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_umx.c">
+    <ClCompile Include="..\..\Quake\sound\umx.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_vorbis.c">
+    <ClCompile Include="..\..\Quake\sound\vorbis.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_wave.c">
+    <ClCompile Include="..\..\Quake\sound\wave.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_xmp.c">
+    <ClCompile Include="..\..\Quake\sound\xmp.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_dgrm.c">
+    <ClCompile Include="..\..\Quake\net\datagram.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_loop.c">
+    <ClCompile Include="..\..\Quake\net\loopback.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_main.c">
+    <ClCompile Include="..\..\Quake\net\net.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_win.c">
+    <ClCompile Include="..\..\Quake\net\win.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_wins.c">
+    <ClCompile Include="..\..\Quake\net\wins.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\net_wipx.c">
+    <ClCompile Include="..\..\Quake\net\wipx.c">
       <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_draw.c">
+    <ClCompile Include="..\..\Quake\renderer\draw.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_fog.c">
+    <ClCompile Include="..\..\Quake\renderer\fog.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_mesh.c">
+    <ClCompile Include="..\..\Quake\renderer\mesh.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_model.c">
+    <ClCompile Include="..\..\Quake\model\model.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\skin.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\md3.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\md5.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\sprite.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\mdl.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model\bsp.c">
+      <Filter>Model</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\efrag.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_refrag.c">
+    <ClCompile Include="..\..\Quake\renderer\light.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_rlight.c">
+    <ClCompile Include="..\..\Quake\renderer\render.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_rmain.c">
+    <ClCompile Include="..\..\Quake\renderer\misc.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_rmisc.c">
+    <ClCompile Include="..\..\Quake\renderer\staging.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_passes.c">
+    <ClCompile Include="..\..\Quake\renderer\pipeline.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_ssao.c">
+    <ClCompile Include="..\..\Quake\renderer\passes.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_screen.c">
+    <ClCompile Include="..\..\Quake\renderer\ssao.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_sky.c">
+    <ClCompile Include="..\..\Quake\renderer\screen.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_texmgr.c">
+    <ClCompile Include="..\..\Quake\renderer\sky.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_vidsdl.c">
+    <ClCompile Include="..\..\Quake\renderer\texmgr.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_warp.c">
+    <ClCompile Include="..\..\Quake\renderer\video_sdl.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cd_sdl.c">
+    <ClCompile Include="..\..\Quake\renderer\screenshot.c">
+      <Filter>Renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\swapchain.c">
+      <Filter>Renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\targets.c">
+      <Filter>Renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\warp.c">
+      <Filter>Renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sound\cd_sdl.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\bgmusic.c">
+    <ClCompile Include="..\..\Quake\sound\bgmusic.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_alias.c">
+    <ClCompile Include="..\..\Quake\renderer\alias.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_brush.c">
+    <ClCompile Include="..\..\Quake\renderer\brush.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_part.c">
+    <ClCompile Include="..\..\Quake\renderer\particles.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_part_fte.c">
+    <ClCompile Include="..\..\Quake\renderer\particles_fte.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_sprite.c">
+    <ClCompile Include="..\..\Quake\renderer\draw_sprite.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\r_world.c">
+    <ClCompile Include="..\..\Quake\renderer\draw_world.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cfgfile.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\core\cfgfile.c">
+      <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\chase.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\cmd.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\addons.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\common.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\console.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\crc.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\cvar.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\host.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\host_cmd.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\image.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\json.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\steam.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\in_sdl.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\in_sdl2.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\in_sdl3.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\keys.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\main_sdl.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\mathlib.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\menu.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\pl_win.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\pr_cmds.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\pr_edict.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\pr_exec.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\sbar.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\strlcat.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\strlcpy.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\sys_sdl_win.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\sys_sdl_unix.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-   <ClCompile Include="..\..\Quake\pl_linux.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\view.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\wad.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\world.c">
-      <Filter>Main</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\cl_tent.c">
+    <ClCompile Include="..\..\Quake\client\chase.c">
       <Filter>Client</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cl_demo.c">
+    <ClCompile Include="..\..\Quake\core\cmd.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\content\addons.c">
+      <Filter>Content</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\common.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\net\msg.c">
+      <Filter>Network</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\console.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\crc.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\cvar.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\host\host.c">
+      <Filter>Host</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\host\commands.c">
+      <Filter>Host</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\content\lists.c">
+      <Filter>Content</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\content\image.c">
+      <Filter>Content</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\json.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\platform\steam.c">
+      <Filter>Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\input\sdl.c">
+      <Filter>Input</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\input\sdl2.c">
+      <Filter>Input</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\input\sdl3.c">
+      <Filter>Input</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\input\keys.c">
+      <Filter>Input</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\platform\main.c">
+      <Filter>Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\mathlib.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\menu\menu.c">
+      <Filter>Menu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\menu\mods.c">
+      <Filter>Menu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\menu\maps.c">
+      <Filter>Menu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\platform\windows.c">
+      <Filter>Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\quakec\builtins.c">
+      <Filter>QuakeC</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\quakec\edict.c">
+      <Filter>QuakeC</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\quakec\exec.c">
+      <Filter>QuakeC</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\statusbar.c">
       <Filter>Client</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cl_input.c">
+    <ClCompile Include="..\..\Quake\core\strlcat.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\core\strlcpy.c">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\platform\sys_sdl_win.c">
+      <Filter>Platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\platform\sys_sdl_unix.c">
+      <Filter>Platform</Filter>
+    </ClCompile>
+   <ClCompile Include="..\..\Quake\platform\linux.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\view.c">
       <Filter>Client</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cl_main.c">
-      <Filter>Client</Filter>
+    <ClCompile Include="..\..\Quake\content\wad.c">
+      <Filter>Content</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\cl_parse.c">
-      <Filter>Client</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\Quake\sv_main.c">
+    <ClCompile Include="..\..\Quake\server\world.c">
       <Filter>Server</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sv_move.c">
+    <ClCompile Include="..\..\Quake\client\temp_entities.c">
+      <Filter>Client</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\demo.c">
+      <Filter>Client</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\input.c">
+      <Filter>Client</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\client.c">
+      <Filter>Client</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\client\parse.c">
+      <Filter>Client</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\server\server.c">
       <Filter>Server</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sv_phys.c">
+    <ClCompile Include="..\..\Quake\server\move.c">
       <Filter>Server</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sv_user.c">
+    <ClCompile Include="..\..\Quake\server\physics.c">
       <Filter>Server</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\gl_heap.c">
+    <ClCompile Include="..\..\Quake\server\user.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\heap.c">
       <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mp3tag.c">
+    <ClCompile Include="..\..\Quake\sound\mp3tag.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\mdfour.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\core\mdfour.c">
+      <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\pr_ext.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\quakec\extensions.c">
+      <Filter>QuakeC</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\world.vert.c">
       <Filter>Shaders\Debug\World</Filter>
@@ -658,23 +730,23 @@
     <ClCompile Include="..\..\Shaders\Compiled\Debug\update_lightmap_10bit.comp.c">
       <Filter>Shaders\Debug\Update Lightmap</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\snd_mpg123.c">
+    <ClCompile Include="..\..\Quake\sound\mpg123.c">
       <Filter>Sound</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\tasks.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\core\tasks.c">
+      <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\palette.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\renderer\palette.c">
+      <Filter>Renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\mem.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\core\mem.c">
+      <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Quake\embedded_pak.c">
       <Filter>Resource Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\sys_sdl.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\platform\sys_sdl.c">
+      <Filter>Platform</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Quake\quakedef.c">
       <Filter>Main</Filter>
@@ -715,8 +787,8 @@
     <ClCompile Include="..\..\Shaders\Compiled\Debug\update_lightmap_10bit_rt.comp.c">
       <Filter>Shaders\Debug\Update Lightmap</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\Quake\hash_map.c">
-      <Filter>Main</Filter>
+    <ClCompile Include="..\..\Quake\core\hash_map.c">
+      <Filter>Core</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\md5.vert.c">
       <Filter>Shaders\Release\Alias</Filter>
@@ -846,149 +918,185 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\Quake\snd_codec.h">
+    <ClInclude Include="..\..\Quake\sound\codec.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_codeci.h">
+    <ClInclude Include="..\..\Quake\sound\codec_internal.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_flac.h">
+    <ClInclude Include="..\..\Quake\sound\flac.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_mikmod.h">
+    <ClInclude Include="..\..\Quake\sound\mikmod.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_modplug.h">
+    <ClInclude Include="..\..\Quake\sound\modplug.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_mp3.h">
+    <ClInclude Include="..\..\Quake\sound\mp3.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_opus.h">
+    <ClInclude Include="..\..\Quake\sound\opus.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_umx.h">
+    <ClInclude Include="..\..\Quake\sound\umx.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_vorbis.h">
+    <ClInclude Include="..\..\Quake\sound\vorbis.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_wave.h">
+    <ClInclude Include="..\..\Quake\sound\wave.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\snd_xmp.h">
+    <ClInclude Include="..\..\Quake\sound\xmp.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net.h">
+    <ClInclude Include="..\..\Quake\net\net.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_defs.h">
+    <ClInclude Include="..\..\Quake\net\defs.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_dgrm.h">
+    <ClInclude Include="..\..\Quake\net\datagram.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_loop.h">
+    <ClInclude Include="..\..\Quake\net\loopback.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_sys.h">
+    <ClInclude Include="..\..\Quake\net\sys.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_wins.h">
+    <ClInclude Include="..\..\Quake\net\wins.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\net_wipx.h">
+    <ClInclude Include="..\..\Quake\net\wipx.h">
       <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\gl_model.h">
+    <ClInclude Include="..\..\Quake\model\model.h">
+      <Filter>Model</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\texmgr.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\gl_texmgr.h">
+    <ClInclude Include="..\..\Quake\renderer\warp_sin.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\gl_warp_sin.h">
+    <ClInclude Include="..\..\Quake\renderer\anorms.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\anorm_dots.h">
+    <ClInclude Include="..\..\Quake\core\arch_def.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\model\bspfile.h">
+      <Filter>Model</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sound\cdaudio.h">
+      <Filter>Sound</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\core\cfgfile.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\client\client.h">
+      <Filter>Client</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\core\cmd.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\content\addons.h">
+      <Filter>Content</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\core\common.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\memory.h">
+      <Filter>Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\screenshot.h">
+      <Filter>Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\vulkan_proc.h">
+      <Filter>Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\swapchain.h">
+      <Filter>Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\model\load.h">
+      <Filter>Model</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\model\skin.h">
+      <Filter>Model</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\core\q_endian.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\menu\list.h">
+      <Filter>Menu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\menu\mods.h">
+      <Filter>Menu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\menu\maps.h">
+      <Filter>Menu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\content\lists.h">
+      <Filter>Content</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\renderer\targets.h">
+      <Filter>Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\net\msg.h">
+      <Filter>Network</Filter>
+    </ClInclude>
+	<ClInclude Include="..\..\Quake\core\filenames.h">
       <Filter>Main</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\anorms.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\console.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\arch_def.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\crc.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\bspfile.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\cvar.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\cdaudio.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\content\image.h">
+      <Filter>Content</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\cfgfile.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\input\input.h">
+      <Filter>Input</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\client.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\input\keys.h">
+      <Filter>Input</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\cmd.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\mathlib.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\addons.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\menu\menu.h">
+      <Filter>Menu</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\common.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\model\modelgen.h">
+      <Filter>Model</Filter>
     </ClInclude>
-	<ClInclude Include="..\..\Quake\filenames.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\platform\platform.h">
+      <Filter>Platform</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\console.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\quakec\bytecode.h">
+      <Filter>QuakeC</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\crc.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\quakec\progdefs.h">
+      <Filter>QuakeC</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\cvar.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\quakec\progs.h">
+      <Filter>QuakeC</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\image.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\net\protocol.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\input.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\q_stdinc.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\keys.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\mathlib.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\menu.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\modelgen.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\platform.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\pr_comp.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\progdefs.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\progs.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\protocol.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\q_stdinc.h">
-      <Filter>Main</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\Quake\qs_bmp.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\platform\qs_bmp.h">
+      <Filter>Platform</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\quakever.h">
       <Filter>Main</Filter>
@@ -996,92 +1104,92 @@
     <ClInclude Include="..\..\Quake\quakedef.h">
       <Filter>Main</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\resource.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\platform\resource.h">
+      <Filter>Platform</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\sbar.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\client\statusbar.h">
+      <Filter>Client</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\server.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\server\server.h">
+      <Filter>Server</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\spritegn.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\model\spritegn.h">
+      <Filter>Model</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\strl_fn.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\strl_fn.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\sys.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\platform\sys.h">
+      <Filter>Platform</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\vid.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\renderer\vid.h">
+      <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\view.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\client\view.h">
+      <Filter>Client</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\wad.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\content\wad.h">
+      <Filter>Content</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\world.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\server\world.h">
+      <Filter>Server</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\wsaerror.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\net\wsaerror.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\bgmusic.h">
+    <ClInclude Include="..\..\Quake\sound\bgmusic.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\q_sound.h">
+    <ClInclude Include="..\..\Quake\sound\sound.h">
       <Filter>Sound</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\render.h">
+    <ClInclude Include="..\..\Quake\renderer\render.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\glquake.h">
+    <ClInclude Include="..\..\Quake\renderer\vulkan.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\r_passes.h">
+    <ClInclude Include="..\..\Quake\renderer\passes.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\r_ssao.h">
+    <ClInclude Include="..\..\Quake\renderer\ssao.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\draw.h">
+    <ClInclude Include="..\..\Quake\renderer\draw.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\screen.h">
+    <ClInclude Include="..\..\Quake\renderer\screen.h">
       <Filter>Renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Shaders\shaders.h">
       <Filter>Shaders</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\gl_heap.h">
+    <ClInclude Include="..\..\Quake\renderer\heap.h">
       <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\tasks.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\tasks.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\atomics.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\atomics.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\palette.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\renderer\palette.h">
+      <Filter>Renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\mem.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\mem.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\hash_map.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\hash_map.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\jsmn.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\third_party\jsmn.h">
+      <Filter>Third Party</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\json.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\core\json.h">
+      <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\Quake\steam.h">
-      <Filter>Main</Filter>
+    <ClInclude Include="..\..\Quake\platform\steam.h">
+      <Filter>Platform</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

@@ -7,7 +7,7 @@
 // MBOIT writes power moments, MBOIT + MBOIT_COMPOSITE reconstructs transmittance
 // from them and MSAA reads multisampled moment buffers
 
-// keep in sync with glquake.h
+// keep in sync with renderer/vulkan.h
 #define LMBLOCK_WIDTH  1024
 #define LMBLOCK_HEIGHT 1024
 

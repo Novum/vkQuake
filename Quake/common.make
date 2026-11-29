@@ -17,7 +17,7 @@ endif
 
 CHECK_GCC = $(shell if echo | $(CC) $(1) -Werror -S -o /dev/null -xc - > /dev/null 2>&1; then echo "$(1)"; else echo "$(2)"; fi;)
 
-CFLAGS += -MMD -Wall -Wno-trigraphs -Werror -std=gnu11 -fno-common
+CFLAGS += -I. -MMD -Wall -Wno-trigraphs -Werror -std=gnu11 -fno-common
 ifneq ($(HOST_OS),darwin)
 CFLAGS += -D_FILE_OFFSET_BITS=64
 endif
@@ -65,11 +65,11 @@ $(error Invalid MP3LIB setting)
 endif
 endif
 ifeq ($(MP3LIB),mad)
-mp3_obj = snd_mp3
+mp3_obj = sound/mp3
 lib_mp3dec = -lmad
 endif
 ifeq ($(MP3LIB),mpg123)
-mp3_obj = snd_mpg123
+mp3_obj = sound/mpg123
 lib_mp3dec = -lmpg123
 endif
 ifeq ($(VORBISLIB),vorbis)
@@ -115,35 +115,34 @@ endif
 ifeq ($(USE_CODEC_UMX),1)
 CFLAGS += -DUSE_CODEC_UMX
 endif
-CFLAGS += -Imimalloc
+CFLAGS += -Ithird_party/mimalloc
 
 # ---------------------------
 # objects
 # ---------------------------
 
-MUSIC_OBJS:= bgmusic.o \
-	snd_codec.o \
-	snd_flac.o \
-	snd_wave.o \
-	snd_vorbis.o \
-	snd_opus.o \
+MUSIC_OBJS:= sound/bgmusic.o \
+	sound/codec.o \
+	sound/flac.o \
+	sound/wave.o \
+	sound/vorbis.o \
+	sound/opus.o \
 	$(mp3_obj).o \
-	snd_mp3tag.o \
-	snd_mikmod.o \
-	snd_modplug.o \
-	snd_xmp.o \
-	snd_umx.o
-COMOBJ_SND := snd_dma.o snd_mix.o snd_mem.o $(MUSIC_OBJS)
-SYSOBJ_SND := snd_sdl.o snd_sdl3.o
-SYSOBJ_CDA := cd_sdl.o
-SYSOBJ_INPUT := in_sdl.o in_sdl2.o in_sdl3.o
+	sound/mp3tag.o \
+	sound/mikmod.o \
+	sound/modplug.o \
+	sound/xmp.o \
+	sound/umx.o
+COMOBJ_SND := sound/dma.o sound/mix.o sound/memory.o $(MUSIC_OBJS)
+SYSOBJ_SND := sound/audio_sdl2.o sound/audio_sdl3.o
+SYSOBJ_CDA := sound/cd_sdl.o
+SYSOBJ_INPUT := input/sdl.o input/sdl2.o input/sdl3.o
 ifeq ($(HOST_OS),darwin)
 ifeq ($(USE_SDL3),1)
-SYSOBJ_INPUT += in_mac.o
+SYSOBJ_INPUT += input/mac.o
 endif
 endif
-SYSOBJ_GL_VID:= gl_vidsdl.o
-SYSOBJ_MAIN:= main_sdl.o
+SYSOBJ_MAIN:= platform/main.o
 
 SHADER_OBJS = \
 	alias_frag.o \
@@ -227,81 +226,95 @@ SHADER_OBJS = \
 	skinning_comp.o \
 	skinning_8_comp.o
 
-GLOBJS = \
-	palette.o \
-	gl_refrag.o \
-	gl_rlight.o \
-	gl_rmain.o \
-	gl_fog.o \
-	gl_rmisc.o \
-	r_passes.o \
-	r_ssao.o \
-	r_part.o \
-	r_part_fte.o \
-	r_world.o \
-	gl_screen.o \
-	gl_sky.o \
-	gl_warp.o \
-	$(SYSOBJ_GL_VID) \
-	gl_draw.o \
-	image.o \
-	gl_texmgr.o \
-	gl_mesh.o \
-	gl_heap.o \
-	r_sprite.o \
-	r_alias.o \
-	r_brush.o \
-	gl_model.o
-
-OBJS := strlcat.o \
-	strlcpy.o \
-	$(GLOBJS) \
+OBJS := \
+	client/chase.o \
+	client/client.o \
+	client/demo.o \
+	client/input.o \
+	client/parse.o \
+	client/statusbar.o \
+	client/temp_entities.o \
+	client/view.o \
+	content/addons.o \
+	content/lists.o \
+	content/image.o \
+	content/wad.o \
+	core/cfgfile.o \
+	core/cmd.o \
+	core/common.o \
+	core/console.o \
+	core/crc.o \
+	core/cvar.o \
+	core/hash_map.o \
+	core/json.o \
+	core/mathlib.o \
+	core/mdfour.o \
+	core/mem.o \
+	core/strlcat.o \
+	core/strlcpy.o \
+	core/tasks.o \
+	embedded_pak.o \
+	host/commands.o \
+	host/host.o \
+	input/keys.o \
+	menu/maps.o \
+	menu/menu.o \
+	menu/mods.o \
+	model/bsp.o \
+	model/md3.o \
+	model/md5.o \
+	model/mdl.o \
+	model/model.o \
+	model/skin.o \
+	model/sprite.o \
+	net/datagram.o \
+	net/loopback.o \
+	net/msg.o \
+	net/net.o \
+	platform/steam.o \
+	quakec/builtins.o \
+	quakec/edict.o \
+	quakec/exec.o \
+	quakec/extensions.o \
+	renderer/alias.o \
+	renderer/brush.o \
+	renderer/draw.o \
+	renderer/draw_sprite.o \
+	renderer/draw_world.o \
+	renderer/efrag.o \
+	renderer/fog.o \
+	renderer/heap.o \
+	renderer/light.o \
+	renderer/mesh.o \
+	renderer/misc.o \
+	renderer/palette.o \
+	renderer/particles.o \
+	renderer/particles_fte.o \
+	renderer/passes.o \
+	renderer/pipeline.o \
+	renderer/render.o \
+	renderer/screen.o \
+	renderer/screenshot.o \
+	renderer/sky.o \
+	renderer/ssao.o \
+	renderer/staging.o \
+	renderer/swapchain.o \
+	renderer/targets.o \
+	renderer/texmgr.o \
+	renderer/video_sdl.o \
+	renderer/warp.o \
+	server/move.o \
+	server/physics.o \
+	server/server.o \
+	server/user.o \
+	server/world.o \
 	$(SYSOBJ_INPUT) \
 	$(COMOBJ_SND) \
 	$(SYSOBJ_SND) \
 	$(SYSOBJ_CDA) \
 	$(SYSOBJ_NET) \
-	net_dgrm.o \
-	net_loop.o \
-	net_main.o \
-	chase.o \
-	cl_demo.o \
-	cl_input.o \
-	cl_main.o \
-	cl_parse.o \
-	cl_tent.o \
-	console.o \
-	keys.o \
-	menu.o \
-	sbar.o \
-	view.o \
-	wad.o \
-	cmd.o \
-	common.o \
-	crc.o \
-	cvar.o \
-	cfgfile.o \
-	json.o \
-	steam.o \
-	host.o \
-	host_cmd.o \
-	addons.o \
-	mathlib.o \
-	mdfour.o \
-	pr_cmds.o \
-	pr_ext.o \
-	pr_edict.o \
-	pr_exec.o \
-	sv_main.o \
-	sv_move.o \
-	sv_phys.o \
-	sv_user.o \
-	world.o \
-	mem.o \
-	tasks.o \
-	hash_map.o \
-	embedded_pak.o \
-	$(SYSOBJ_SYS) $(SYSOBJ_MAIN)
+	$(SYSOBJ_SYS) \
+	$(SYSOBJ_MAIN)
 
 PAK_DIR := ../Misc/vq_pak
 QUAKE_DIR := .
@@ -349,8 +362,8 @@ ifeq ($(USE_SDL3),1)
 	$(CC) $(DFLAGS) -c $(CFLAGS) $(SDL_CFLAGS) -fblocks -o $@ $<
 endif
 
-# mem.c includes mimalloc which has warnings that don't apply to MinGW/GCC
-mem.o: mem.c
+# core/mem.c includes mimalloc which has warnings that don't apply to MinGW/GCC
+core/mem.o: core/mem.c
 	$(CC) $(DFLAGS) -c $(CFLAGS) $(SDL_CFLAGS) -Wno-unused-function -Wno-attributes -o $@ $<
 
 embedded_pak.o:  embedded_pak.c

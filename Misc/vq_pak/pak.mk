@@ -1,7 +1,7 @@
 PAK_MANIFEST := $(PAK_DIR)/vq_pak_contents.txt
 PAK_ASSETS := $(addprefix $(PAK_DIR)/,$(shell cat $(PAK_MANIFEST)))
 
-$(BINTOC_EXE): $(PAK_DIR)/../../Shaders/bintoc.c $(QUAKE_DIR)/miniz.c $(QUAKE_DIR)/miniz.h
+$(BINTOC_EXE): $(PAK_DIR)/../../Shaders/bintoc.c $(QUAKE_DIR)/third_party/miniz.c $(QUAKE_DIR)/third_party/miniz.h
 	$(HOST_CC) -std=gnu11 -o $@ $<
 
 $(PAK_DIR)/mkpak: $(PAK_DIR)/mkpak.c

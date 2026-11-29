@@ -1,2 +1,4 @@
-#/bin/sh
-docker run --user $(id -u):$(id -g) -v `pwd`:`pwd` -w `pwd` -i --rm ghcr.io/jidicula/clang-format:18 -i Quake/*.c Quake/*.h Quake/*.m Shaders/*.frag Shaders/*.vert Shaders/*.comp Shaders/*.inc Shaders/*.c Shaders/*.h
+#!/bin/sh
+git ls-files -co --exclude-standard -z -- 'Quake/*.[chm]' ':!Quake/third_party/**' \
+    'Shaders/*.frag' 'Shaders/*.vert' 'Shaders/*.comp' 'Shaders/*.inc' 'Shaders/*.[ch]' ':!Shaders/Compiled/**' |
+    xargs -0 docker run --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" --rm ghcr.io/jidicula/clang-format:18 -i

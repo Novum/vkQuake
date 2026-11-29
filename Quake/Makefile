@@ -41,8 +41,8 @@ endif
 # ---------------------------
 # objects
 # ---------------------------
-SYSOBJ_NET := net_bsd.o net_udp.o
-SYSOBJ_SYS := pl_linux.o sys_sdl.o sys_sdl_unix.o
+SYSOBJ_NET := net/bsd.o net/udp.o
+SYSOBJ_SYS := platform/linux.o platform/sys_sdl.o platform/sys_sdl_unix.o
 DEFAULT_TARGET := vkquake
 BINTOC_EXE = ../Shaders/bintoc
 
@@ -113,7 +113,7 @@ debug:
 
 clean:
 	make -C ../Misc/vq_pak clean
-	$(RM) *.o *.d $(DEFAULT_TARGET) \
+	$(RM) $(OBJS) $(OBJS:.o=.d) *.o *.d $(DEFAULT_TARGET) \
 	../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/*.c \
 	../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/*.spv \
 	../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/*.d

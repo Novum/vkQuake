@@ -2,8 +2,8 @@
 vkquake.VC*
 Quake/*.dll
 Quake/curl-LICENSE.txt
-Quake/*.o
-Quake/*.d
+Quake/**/*.o
+Quake/**/*.d
 Quake/id1/
 Quake/vkquake
 Quake/vkquake.pak

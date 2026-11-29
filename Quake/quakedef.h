@@ -39,7 +39,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define BSP29_VALVE // enable Half-Life map support
 
-#include "q_stdinc.h"
+#include "core/q_stdinc.h"
 
 #ifndef USE_SDL3
 #define SDL_Mutex SDL_mutex
@@ -72,8 +72,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 // fall over
 #define ROLL 2
-
-#define MAX_QPATH 64 // max length of a quake game pathname
 
 #define ON_EPSILON 0.1 // point on plane side epsilon
 
@@ -342,9 +340,9 @@ static inline int FindLastBitNonZero64 (const uint64_t mask)
 #define UNREACHABLE() __builtin_unreachable ()
 #endif
 
-#include "sys.h"
-#include "filenames.h"
-#include "common.h"
+#include "platform/sys.h"
+#include "core/filenames.h"
+#include "core/common.h"
 
 // Our customized assert_always() output stack traces either on the console with Host_Error
 // if we are on the main thread, else print on stdout and abort()
@@ -353,53 +351,53 @@ static inline int FindLastBitNonZero64 (const uint64_t mask)
 #define assert_always(e) ((e) ? (void)0 : COM_Assert_Failed (#e, __FILE__, __LINE__))
 #endif
 
-#include "mem.h"
-#include "bspfile.h"
-#include "mathlib.h"
-#include "cvar.h"
+#include "core/mem.h"
+#include "model/bspfile.h"
+#include "core/mathlib.h"
+#include "core/cvar.h"
 
-#include "protocol.h"
-#include "net.h"
+#include "net/protocol.h"
+#include "net/net.h"
 
-#include "cmd.h"
-#include "crc.h"
+#include "core/cmd.h"
+#include "core/crc.h"
 
-#include "progs.h"
-#include "server.h"
+#include "quakec/progs.h"
+#include "server/server.h"
 
-#include "platform.h"
+#include "platform/platform.h"
 
 #include <vulkan/vulkan_core.h>
 #if VK_HEADER_VERSION < 162
 #error Vulkan SDK too old
 #endif
 
-#include "console.h"
-#include "wad.h"
-#include "vid.h"
-#include "screen.h"
-#include "draw.h"
-#include "render.h"
-#include "view.h"
-#include "sbar.h"
-#include "q_sound.h"
-#include "client.h"
+#include "core/console.h"
+#include "content/wad.h"
+#include "renderer/vid.h"
+#include "renderer/screen.h"
+#include "renderer/draw.h"
+#include "renderer/render.h"
+#include "client/view.h"
+#include "client/statusbar.h"
+#include "sound/sound.h"
+#include "client/client.h"
 
-#include "gl_model.h"
-#include "world.h"
+#include "model/model.h"
+#include "server/world.h"
 
-#include "image.h"	   //johnfitz
-#include "gl_texmgr.h" //johnfitz
-#include "input.h"
-#include "keys.h"
-#include "menu.h"
-#include "cdaudio.h"
-#include "glquake.h"
+#include "content/image.h"	 //johnfitz
+#include "renderer/texmgr.h" //johnfitz
+#include "input/input.h"
+#include "input/keys.h"
+#include "menu/menu.h"
+#include "sound/cdaudio.h"
+#include "renderer/vulkan.h"
 #include "../Shaders/shaders.h"
 
-#include "tasks.h"
-#include "atomics.h"
-#include "hash_map.h"
+#include "core/tasks.h"
+#include "core/atomics.h"
+#include "core/hash_map.h"
 
 //=============================================================================
 
@@ -428,60 +426,9 @@ extern int		host_framecount; // incremented every frame, never reset
 extern double	realtime;		 // not bounded in any way, changed at
 								 // start of every frame, never reset
 
-typedef struct filelist_item_s
-{
-	char					name[MAX_QPATH];
-	struct filelist_item_s *next;
-} filelist_item_t;
-
-extern filelist_item_t *modlist;
-extern filelist_item_t *extralevels;
-extern filelist_item_t *demolist;
-extern filelist_item_t *savelist;
-extern filelist_item_t *skylist;
-
-typedef enum
-{
-	MAPTYPE_CUSTOM_MOD_START,
-	MAPTYPE_CUSTOM_MOD_LEVEL,
-	MAPTYPE_CUSTOM_MOD_END,
-	MAPTYPE_CUSTOM_MOD_DM,
-
-	MAPTYPE_MOD_START,
-	MAPTYPE_MOD_LEVEL,
-	MAPTYPE_MOD_END,
-	MAPTYPE_MOD_DM,
-
-	MAPTYPE_CUSTOM_ID_START,
-	MAPTYPE_CUSTOM_ID_LEVEL,
-	MAPTYPE_CUSTOM_ID_END,
-	MAPTYPE_CUSTOM_ID_DM,
-
-	MAPTYPE_ID_START,
-	MAPTYPE_ID_EP1_LEVEL,
-	MAPTYPE_ID_EP2_LEVEL,
-	MAPTYPE_ID_EP3_LEVEL,
-	MAPTYPE_ID_EP4_LEVEL,
-	MAPTYPE_ID_END,
-	MAPTYPE_ID_DM,
-	MAPTYPE_ID_LEVEL,
-
-	MAPTYPE_BMODEL,
-
-	MAPTYPE_COUNT,
-} maptype_t;
-
-maptype_t		 ExtraMaps_GetType (const filelist_item_t *item);
-qboolean		 ExtraMaps_IsStart (maptype_t type);
-const char		*ExtraMaps_GetMessage (const filelist_item_t *item);
-filelist_item_t *ExtraMaps_NextLevel (int *index);
-qboolean		 ExtraMaps_Match (const filelist_item_t *item, const char *substr);
-
-// friendly display name for a mod list entry (only valid for modlist items), NULL if unknown
-const char *Modlist_GetFullName (const filelist_item_t *item);
-
 void			   Host_ClearMemory (void);
 void			   Host_ServerFrame (void);
+void			   Host_SwitchGame (const char *paths);
 void			   Host_InitCommands (void);
 void			   Host_Init (void);
 void			   Host_Shutdown (void);
@@ -498,19 +445,6 @@ void			   Host_ShutdownSave (void);
 qboolean		   Host_IsSaving (void);
 void			   Host_CheckSaveResult (void);
 void			   Host_Resetdemos (void);
-
-void ExtraMaps_Init (void);
-void Modlist_Init (void);
-void DemoList_Init (void);
-void SaveList_Init (void);
-void SkyList_Init (void);
-
-void ExtraMaps_NewGame (void);
-void ExtraMaps_Clear (void);
-void ExtraMaps_ShutDown (void);
-void DemoList_Rebuild (void);
-void SaveList_Rebuild (void);
-void SkyList_Rebuild (void);
 
 void M_CheckMods (void);
 
