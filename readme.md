@@ -85,9 +85,7 @@ vkQuake wouldn't even start on an big-endian system, outputting a fatal error.
 
 ## Building
 > **Note**\
-> For Windows, you will need at least Vulkan SDK version 1.4.321.1 or newer.
-> 
-> For Linux, you will need at least Vulkan SDK version 1.2.162 or newer. When building for Linux this is not always the case for the SDK provided by the distribution. Install the latest LunarG SDK if necessary.
+> Windows and Linux Meson builds require Vulkan development files version 1.4.341 or newer. The Windows and Linux release builds use Vulkan SDK 1.4.341.1 or newer. Install the LunarG SDK if your distribution's development files or shader tools are too old.
 
 ### Windows
 
@@ -102,6 +100,8 @@ Prerequisites:
 #### Visual Studio
 
 * Install [Visual Studio Community](https://www.visualstudio.com/products/free-developer-offers-vs) with Visual C++ component.
+
+The Visual Studio and Windows Make builds also enable XMP and UMX music playback. Meson builds support WAV, MP3, FLAC, Vorbis and Opus through their codec options.
 
 The Windows builds include libcurl 8.23.0 (official Windows build 8.23.0_10).
 Its DLL and license are copied alongside the executable automatically.
