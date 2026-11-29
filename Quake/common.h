@@ -219,7 +219,7 @@ int				   MSG_ReadLong (void);
 unsigned long long MSG_ReadUInt64 (void);
 long long		   MSG_ReadInt64 (void);
 float			   MSG_ReadFloat (void);
-float			   MSG_ReadDouble (void);
+double			   MSG_ReadDouble (void);
 const char		  *MSG_ReadString (void);
 
 float		 MSG_ReadCoord (unsigned int flags);
