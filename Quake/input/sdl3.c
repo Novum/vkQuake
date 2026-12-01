@@ -153,10 +153,13 @@ void IN_SendKeyEvents (void)
 		// data1/data2 are in pixels, matching vid.width/height, and this also
 		// fires when only the display scale changes
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-			vid.width = event.window.data1;
-			vid.height = event.window.data2;
-			vid.restart_next_frame = true;
-			Cvar_FindVar ("scr_conscale")->callback (NULL);
+			if (vid.width != event.window.data1 || vid.height != event.window.data2)
+			{
+				vid.width = event.window.data1;
+				vid.height = event.window.data2;
+				vid.restart_next_frame = true;
+				Cvar_FindVar ("scr_conscale")->callback (NULL);
+			}
 			break;
 		case SDL_EVENT_TEXT_INPUT:
 			IN_SetGamepadInputActive (false);

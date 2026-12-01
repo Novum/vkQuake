@@ -459,7 +459,7 @@ qboolean R_AcquireSwapchainImage (uint32_t frame_index, float vsync, float max_l
 	}
 	else if (err == VK_SUBOPTIMAL_KHR)
 	{
-		vid.restart_next_frame = true;
+		// Swapchain is still valid; avoid restarting & recompiling all pipelines on Wayland
 	}
 	else if (err != VK_SUCCESS)
 		Sys_Error ("Couldn't acquire next image with code %i", (int)err);
@@ -500,19 +500,19 @@ void R_PresentSwapchainImage (const swapchain_frame_t *frame)
 		current_present_id = next_present_id;
 #endif
 #if defined(VK_EXT_full_screen_exclusive)
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) || (err == VK_SUBOPTIMAL_KHR) ||
+	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) ||
 		(err == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT))
 #else
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) || (err == VK_SUBOPTIMAL_KHR))
+	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR))
 #endif
 	{
 		vid.restart_next_frame = true;
 		if (err == VK_ERROR_SURFACE_LOST_KHR)
 			vid.surface_lost = true;
 	}
-	else if (err != VK_SUCCESS)
+	else if (err != VK_SUCCESS && err != VK_SUBOPTIMAL_KHR)
 		Sys_Error ("vkQueuePresentKHR failed with code %i", (int)err);
 
-	if (err == VK_SUCCESS || err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_ERROR_SURFACE_LOST_KHR)
+	if (err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR || err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_ERROR_SURFACE_LOST_KHR)
 		num_images_acquired -= 1;
 }
