@@ -1101,8 +1101,10 @@ static void GL_InitDevice (void)
 
 	qboolean shader_float16_available = false;
 	qboolean driver_properties_available = false;
+#if defined(VK_KHR_present_wait2)
 	qboolean present_id = false;
 	qboolean present_wait = false;
+#endif
 	uint32_t device_extension_count;
 	err = vkEnumerateDeviceExtensionProperties (vulkan_physical_device, NULL, &device_extension_count, NULL);
 
@@ -1383,7 +1385,7 @@ static void GL_InitDevice (void)
 		CHAIN_PNEXT (device_create_info_next, acceleration_structure_features);
 		CHAIN_PNEXT (device_create_info_next, ray_query_features);
 	}
-#if defined(VK_KHR_present_wait)
+#if defined(VK_KHR_present_wait2)
 	if (vulkan_globals.present_wait)
 	{
 		CHAIN_PNEXT (device_create_info_next, present_id_features);
