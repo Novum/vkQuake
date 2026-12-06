@@ -2,12 +2,12 @@
 """Blender entry point. Geometry extraction and file formats live separately."""
 
 bl_info = {
-    "name": "Quiver / vkQuake MD5 Exporter",
+    "name": "Quiver / vkQuake MD5",
     "author": "Quiver contributors",
-    "version": (0, 6, 0),
+    "version": (0, 7, 0),
     "blender": (4, 2, 0),
-    "location": "File > Export > Quiver / vkQuake MD5",
-    "description": "Export MD5 meshes, PNG skins, and bind skeletons for vkQuake",
+    "location": "File > Import / Export > Quiver / vkQuake MD5",
+    "description": "Import and export MD5 meshes, PNG skins, skeletons and animations for vkQuake",
     "category": "Import-Export",
 }
 
@@ -16,17 +16,19 @@ import importlib
 import sys
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty
 from bpy.props import IntProperty, PointerProperty, StringProperty
-from bpy_extras.io_utils import ExportHelper
+from bpy_extras.io_utils import ExportHelper, ImportHelper
 
 # Blender can reload only this entry point when replacing an enabled add-on.
 # Refresh our already-loaded dependencies first so the UI and backend APIs stay
 # in sync, including when Blender recreated the parent package object.
-for _module_name in ('model', 'geometry', 'md5', 'sizing', 'bake_cache', 'baking', 'bake_inputs',
-                     'bake_manager', 'exporter'):
+for _module_name in ('model', 'geometry', 'md5', 'md5_read', 'sizing', 'bake_cache', 'baking', 'bake_inputs',
+                     'bake_manager', 'exporter', 'importer'):
     _cached_module = sys.modules.get(f'{__name__}.{_module_name}')
     if _cached_module is not None:
         globals()[_module_name] = importlib.reload(_cached_module)
 exporter = importlib.import_module(f'{__name__}.exporter')
+importer = importlib.import_module(f'{__name__}.importer')
+MD5ReadError = importlib.import_module(f'{__name__}.md5_read').MD5ReadError
 ExportError = importlib.import_module(f'{__name__}.model').ExportError
 bake_cache = importlib.import_module(f'{__name__}.bake_cache')
 
@@ -137,6 +139,14 @@ class QUIVER_PT_md5_material(bpy.types.Panel):
             layout.label(text="Add entries for explicit skins 0, 1, 2...")
 
 
+_FORWARD_AXES = [
+    ('NEG_Y', "-Y", "Blender -Y becomes Quake +X"),
+    ('POS_Y', "+Y", "Blender +Y becomes Quake +X"),
+    ('POS_X', "+X", "Keep Blender axes"),
+    ('NEG_X', "-X", "Blender -X becomes Quake +X"),
+]
+
+
 class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
     bl_idname = "export_scene.quiver_md5"
     bl_label = "Export Quiver MD5"
@@ -146,12 +156,7 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
     filter_glob: StringProperty(default="*.md5mesh", options={'HIDDEN'})
     selected_only: BoolProperty(name="Selected Meshes Only", default=True)
     scale: FloatProperty(name="Scale", description="Game units per Blender unit", default=1, min=0.000001, max=1000000)
-    forward_axis: EnumProperty(name="Blender Forward", default='NEG_Y', items=[
-        ('NEG_Y', "-Y", "Blender -Y becomes Quake +X"),
-        ('POS_Y', "+Y", "Blender +Y becomes Quake +X"),
-        ('POS_X', "+X", "Keep Blender axes"),
-        ('NEG_X', "-X", "Blender -X becomes Quake +X"),
-    ])
+    forward_axis: EnumProperty(name="Blender Forward", default='NEG_Y', items=_FORWARD_AXES)
     export_rig: BoolProperty(name="Export Armature Bind Pose", default=False,
                             description="Export rest skeleton and vertex weights; animation clips are not yet exported")
     apply_modifiers: BoolProperty(name="Apply Modifiers", default=True,
@@ -261,14 +266,98 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
         return {'FINISHED'}
 
 
+class IMPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ImportHelper):
+    bl_idname = "import_scene.quiver_md5"
+    bl_label = "Import Quiver MD5"
+    bl_options = {'PRESET', 'UNDO'}
+    filename_ext = ".md5mesh"
+
+    filter_glob: StringProperty(default="*.md5mesh", options={'HIDDEN'})
+    scale: FloatProperty(name="Scale", description="Game units per Blender unit, as in the exporter",
+                         default=1, min=0.000001, max=1000000)
+    forward_axis: EnumProperty(name="Blender Forward", default='NEG_Y', items=_FORWARD_AXES,
+                               description="The Blender axis Quake's +X becomes, as in the exporter")
+    skeleton: EnumProperty(name="Skeleton", default='AUTO', items=[
+        ('AUTO', "Automatic", "An armature unless the model is static: one joint and no animation"),
+        ('ALWAYS', "Always", "An armature even for a static model's single joint"),
+        ('NEVER', "Never", "Meshes only, in the bind pose"),
+    ])
+    merge_vertices: BoolProperty(name="Join Split Vertices", default=True,
+                                 description="Join the vertices the format splits at UV and normal seams back "
+                                             "into one, where their position and weights are the same")
+    import_normals: BoolProperty(name="Import Normals", default=True,
+                                 description="Use the file's own normals as custom normals, where it gives them")
+    import_textures: BoolProperty(name="Skins and Materials", default=True,
+                                  description="Load each surface's skin images, fullbrights and .openpbr material, "
+                                              "beside the model or under the folders above it")
+    import_animation: BoolProperty(name="Import Animation", default=True,
+                                   description="Key the .md5anim beside the model onto the armature; "
+                                               "file frame N becomes Blender frame N")
+    update_scene: BoolProperty(name="Set Scene Frames", default=True,
+                               description="Set the scene's frame range and rate to the animation's")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "scale")
+        layout.prop(self, "forward_axis")
+        layout.label(text="Use the settings the model was exported with.")
+        layout.prop(self, "skeleton")
+        layout.prop(self, "merge_vertices")
+        layout.prop(self, "import_normals")
+        layout.prop(self, "import_textures")
+        layout.prop(self, "import_animation")
+        row = layout.row()
+        row.enabled = self.import_animation
+        row.prop(self, "update_scene")
+
+    def invoke(self, context, event):
+        # A file dropped on the window has its path set already: ask only for the options.
+        return self.invoke_popup(context)
+
+    def execute(self, context):
+        try:
+            result = importer.import_md5(
+                context, self.filepath, scale=self.scale, forward_axis=self.forward_axis,
+                skeleton=self.skeleton, merge_vertices=self.merge_vertices, import_normals=self.import_normals,
+                import_textures=self.import_textures, import_animation=self.import_animation,
+                update_scene=self.update_scene,
+            )
+        except (MD5ReadError, importer.ImportFailure, ExportError, OSError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        for warning in result.warnings:
+            self.report({'WARNING'}, warning)
+        message = (f"Imported {len(result.objects)} object(s), {result.vertices} vertices, "
+                   f"{result.triangles} triangles, {result.images} skin(s)")
+        if result.frames:
+            message += f", {result.frames} animation frames"
+        self.report({'INFO'}, message)
+        return {'FINISHED'}
+
+
+class QUIVER_FH_md5mesh(bpy.types.FileHandler):
+    bl_idname = "QUIVER_FH_md5mesh"
+    bl_label = "Quiver / vkQuake MD5"
+    bl_import_operator = IMPORT_SCENE_OT_quiver_md5.bl_idname
+    bl_file_extensions = ".md5mesh"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return context.area is not None and context.area.type in {'VIEW_3D', 'OUTLINER'}
+
+
 _CLASSES = (QuiverMD5Skin, QuiverMD5Material, QUIVER_UL_md5_skins,
             QUIVER_OT_md5_skin_add, QUIVER_OT_md5_skin_remove, QUIVER_OT_md5_clear_bake_cache,
             QUIVER_PT_md5_material,
-            EXPORT_SCENE_OT_quiver_md5)
+            EXPORT_SCENE_OT_quiver_md5, IMPORT_SCENE_OT_quiver_md5, QUIVER_FH_md5mesh)
 
 
 def _export_menu(self, context):
     self.layout.operator(EXPORT_SCENE_OT_quiver_md5.bl_idname, text="Quiver / vkQuake MD5 (.md5mesh)")
+
+
+def _import_menu(self, context):
+    self.layout.operator(IMPORT_SCENE_OT_quiver_md5.bl_idname, text="Quiver / vkQuake MD5 (.md5mesh)")
 
 
 def register():
@@ -276,9 +365,11 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Material.quiver_md5 = PointerProperty(type=QuiverMD5Material)
     bpy.types.TOPBAR_MT_file_export.append(_export_menu)
+    bpy.types.TOPBAR_MT_file_import.append(_import_menu)
 
 
 def unregister():
+    bpy.types.TOPBAR_MT_file_import.remove(_import_menu)
     bpy.types.TOPBAR_MT_file_export.remove(_export_menu)
     del bpy.types.Material.quiver_md5
     for cls in reversed(_CLASSES):

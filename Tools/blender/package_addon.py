@@ -13,7 +13,7 @@ def build_archive(output: Path, *, legacy: bool = False) -> Path:
     tool_dir = Path(__file__).resolve().parent
     source_dir = tool_dir / "io_export_quiver_md5"
     required = [source_dir / name for name in (
-        "__init__.py", "exporter.py", "model.py", "md5.py", "baking.py", "geometry.py",
+        "__init__.py", "exporter.py", "importer.py", "model.py", "md5.py", "md5_read.py", "baking.py", "geometry.py",
         "sizing.py", "bake_cache.py", "bake_inputs.py", "bake_manager.py",
     )]
     if not legacy:

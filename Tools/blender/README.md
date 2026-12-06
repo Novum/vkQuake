@@ -1,6 +1,6 @@
-# Quiver / vkQuake MD5 exporter
+# Quiver / vkQuake MD5 importer and exporter
 
-A Blender 4.2+ exporter for vkQuake's Quake rerelease variant of MD5 version 10. Version 0.6 exports meshes with their materials as authored: source textures with the mesh's own UVs, which may repeat outside the 0–1 tile, plus an OpenPBR material file and its normal and roughness/metalness maps for `r_openpbr`. Material baking onto generated UVs remains as a legacy option for procedural materials. Rest skeletons and skin weights are optional; animation clips are a later step.
+A Blender 4.2+ importer and exporter for vkQuake's Quake rerelease variant of MD5 version 10. Version 0.7 adds the importer: meshes, skeletons, weights, normals, skins, OpenPBR materials and animations come back into Blender, so a model can be exported, edited and exported again. The exporter writes meshes with their materials as authored: source textures with the mesh's own UVs, which may repeat outside the 0–1 tile, plus an OpenPBR material file and its normal and roughness/metalness maps for `r_openpbr`. Material baking onto generated UVs remains as a legacy option for procedural materials. Rest skeletons and skin weights are optional; exporting animation clips is a later step.
 
 ## Install
 
@@ -45,6 +45,19 @@ Each MD5 mesh surface's `shader` contains `progs/props/<surface-stem>`. Textures
 The companion `.md5anim` contains one bind frame and must be installed with the mesh even for a static prop. There are no animation clips in this version. Use frame `0` for static models.
 
 The exporter also keeps a hidden `.crate.md5mesh.quiver.json` ownership file beside the bundle. Keep it in your working export directory: subsequent exports use it to remove obsolete generated PNG skins and fullbrights, including after changing texture stems. Unrelated images are preserved. Texture stems must be unique across exported models in the same directory; ownership conflicts are reported before writing. This file is not needed by the engine and does not need to ship with the model. Output files are staged first, and existing files are restored if publishing fails.
+
+## Import a model
+
+Choose **File → Import → Quiver / vkQuake MD5**, or drop an `.md5mesh` file on the 3D viewport or outliner. Use the **Scale** and **Blender Forward** the model was exported with: the importer undoes exactly what the exporter did with them, so importing and exporting again with the same settings gives back the same triangles, UVs, normals, weights, joints and texture names.
+
+- **Objects and materials:** the exporter writes `// Surface: Object:Material` before each mesh, and the importer rebuilds those objects with their materials in slots. Files from other tools have no such comments: their meshes become one object with a material per shader.
+- **Vertices:** MD5 splits a vertex wherever its UV or normal differs. **Join Split Vertices** (on by default) joins corners with the same position and weights back into one vertex; UVs and normals stay per corner, so seams and hard edges are kept. A triangle that would then lie on another, such as the back of a two-sided card, keeps vertices of its own. Vertices no triangle uses are left out, as the engine does not draw them.
+- **Normals:** a file's `numnormals` block becomes custom normals. Without one, faces are smooth-shaded.
+- **Skeleton:** the joints become an armature in its rest pose, each mesh parented to it with an Armature modifier and a vertex group per joint, so it exports again with **Export Armature Bind Pose**. Bone lengths are made up (the format has none). **Skeleton → Automatic** leaves out the armature of a static model, one joint and no animation, which is what the exporter writes for props.
+- **Animation:** the `.md5anim` beside the mesh becomes an action on the armature, keyed linearly at every frame. File frame N is Blender frame N, the number QuakeC uses. **Set Scene Frames** sets the scene's frame range and frame rate to the animation's. The exporter's one-frame bind pose is recognised and not imported. Joints are matched by name, and joints the animation leaves out follow their parent, as in the engine.
+- **Skins:** for each shader the importer looks where the engine looks: beside the model, then under each folder above it, directly and in `progs/` and `textures/`, for `<shader>_<skin>_00` as PNG, TGA, JPEG or EXR. Skin 0 is wired into the Principled BSDF's Base Color, its alpha into Alpha where the image has clear texels, and a `_glow` or `_luma` fullbright into Emission. With more than one skin the material's **Quiver MD5 Skins** list is filled. A shader that names an image file itself, as many non-Quake tools write, is the fallback.
+- **OpenPBR:** a `<shader>_00_00.openpbr` file sets the Principled BSDF's metalness, roughness, IOR, specular, coat, sheen, thin film, subsurface and transmission, Casts Shadow, and the normal and roughness/metalness maps. Settings Blender has no input for are listed in a warning.
+- **Texture Stem:** a shader whose name the exporter would not make itself, such as the rerelease's `progs/player`, is kept as the material's **Texture Stem**, so the exported skins keep their names.
 
 ## Skins and fullbright textures
 
@@ -235,6 +248,28 @@ exporter.export(
 
 The returned result's `bakes` field lists each surface's size, status, world area, UV coverage, and achieved density.
 
+The importer is called the same way:
+
+```python
+from io_export_quiver_md5 import importer
+
+result = importer.import_md5(
+    bpy.context,
+    "/path/to/my_mod/progs/crate.md5mesh",
+    scale=1.0,
+    forward_axis="NEG_Y",
+    skeleton="AUTO",  # or "ALWAYS", "NEVER"
+    merge_vertices=True,
+    import_normals=True,
+    import_textures=True,
+    import_animation=True,
+    update_scene=True,
+)
+print(result.objects, result.armature, result.frames, result.warnings)
+```
+
+`md5_read.py` reads `.md5mesh` and `.md5anim` text into the same `model.py` structures without Blender; it accepts Doom 3's files too, with any number of weights per vertex.
+
 Add `import bpy` to your script. Extension installations use Blender's extension namespace; obtain the `exporter` module through that installed package instead of the legacy import shown above.
 
 The format-neutral structures in `model.py` are separate from Blender extraction and the MD5 writer in `md5.py`. Extend those structures for animation clips and richer material data, then add a writer for Quiver's own asset format while retaining MD5 as an interchange/export target.
@@ -249,8 +284,9 @@ blender --background --factory-startup --python-exit-code 1 --python tests/blend
 blender --background --factory-startup --python-exit-code 1 --python tests/blender_md5_bake_test.py
 blender --background --factory-startup --python-exit-code 1 --python tests/blender_md5_bake_cache_test.py
 blender --background --factory-startup --python-exit-code 1 --python tests/blender_md5_uv_test.py
+blender --background --factory-startup --python-exit-code 1 --python tests/blender_md5_import_test.py
 python3 Tools/blender/package_addon.py
 blender --factory-startup --command extension validate /tmp/quiver-md5-exporter.zip
 ```
 
-The integration tests create temporary scenes and verify exported geometry and bind transforms using an independent MD5 reader. They use throwaway caches, and the bake cache test includes a real Blender restart. No Quake assets are required. This version was exercised with Blender 5.4.0 Alpha; the minimum supported API target is Blender 4.2.
+The integration tests create temporary scenes and verify exported geometry and bind transforms using an independent MD5 reader. The import tests export a scene, import it and export it again, comparing the two exports, and check an imported animation against MD5 skinning computed in the test. They use throwaway caches, and the bake cache test includes a real Blender restart. No Quake assets are required. This version was exercised with Blender 5.4.0 Alpha; the minimum supported API target is Blender 4.2.
