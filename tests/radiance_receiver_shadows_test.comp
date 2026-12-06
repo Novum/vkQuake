@@ -13,6 +13,8 @@ bool RC_EmissiveBasis(RCLight light,out vec3 axis,out vec3 tangent,out vec3 bita
  axis=vec3(0,0,-1); tangent=vec3(1,0,0); bitangent=vec3(0,1,0);
  return light.area_axis.w>0 && light.direction_cone.w>0;
 }
+/* The emitters here are flat: a ray toward one keeps its whole length. */
+float RC_EmissiveRayReach(RCLight light,vec3 p,vec3 direction,float distance) { return distance; }
 bool RC_LightVisible(vec3 p,vec3 n,vec3 direction,float distance,bool sun) {
  ++queries;
  if(queryMode==1) return true;

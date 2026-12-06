@@ -6,10 +6,26 @@
 
 typedef struct {
 	uint32_t material, surface, instance, dynamic;
-	double area, center[3], normal[3], tangent[3], extents[4], score;
+	double area, center[3], normal[3], tangent[3], extents[4], depth, score;
 	uint32_t order;
 	bool selected, one_sided;
 } rc_emit_group_t;
+
+/* How far an emitter's own surfaces reach off its rectangle's plane, kept in
+ * metadata[3] as float bits. The low three bits stay zero: they are where a
+ * map light has its falloff formula, which no emitter has. */
+static float RCEmit_Depth(const radiance_light_t *light)
+{
+	uint32_t bits=light->metadata[3]&~UINT32_C(7); float depth;
+	memcpy(&depth,&bits,sizeof(depth));
+	return isfinite(depth) && depth>0 ? depth : 0;
+}
+static void RCEmit_SetDepth(radiance_light_t *light, double depth)
+{
+	float value=isfinite(depth) && depth>0 ? (float)depth : 0; uint32_t bits;
+	memcpy(&bits,&value,sizeof(bits));
+	light->metadata[3]=bits&~UINT32_C(7);
+}
 typedef struct { double score; uint32_t index; } rc_emit_rank_t;
 typedef struct { uint32_t material, surface, instance, dynamic; } rc_emit_key_t;
 
@@ -130,10 +146,12 @@ static bool RCEmit_BuildWithColors(rc_scene_t *s, const radiance_material_atlas_
 		while(slots[slot]) { rc_emit_group_t *g=&groups[slots[slot]-1];
 			if(g->material==m && g->surface==surface && g->instance==instance && g->dynamic==dynamic) {
 				double v[3]={g->normal[1]*g->tangent[2]-g->normal[2]*g->tangent[1],g->normal[2]*g->tangent[0]-g->normal[0]*g->tangent[2],g->normal[0]*g->tangent[1]-g->normal[1]*g->tangent[0]};
-				for(int p=0;p<3;++p) { double ucoord=0,vcoord=0;
-					for(int c=0;c<3;++c) {double d=t->position[p][c]-g->center[c];ucoord+=d*g->tangent[c];vcoord+=d*v[c];}
+				for(int p=0;p<3;++p) { double ucoord=0,vcoord=0,wcoord=0;
+					for(int c=0;c<3;++c) {double d=t->position[p][c]-g->center[c];ucoord+=d*g->tangent[c];vcoord+=d*v[c];wcoord+=d*g->normal[c];}
 					g->extents[0]=fmin(g->extents[0],ucoord);g->extents[1]=fmax(g->extents[1],ucoord);
 					g->extents[2]=fmin(g->extents[2],vcoord);g->extents[3]=fmax(g->extents[3],vcoord);
+					/* A bulb or a tube is not flat: its surfaces are on both sides of the plane. */
+					g->depth=fmax(g->depth,fabs(wcoord));
 				} break;
 			} slot=(slot+1)&(slot_count-1);
 		}
@@ -157,6 +175,7 @@ static bool RCEmit_BuildWithColors(rc_scene_t *s, const radiance_material_atlas_
 		light->direction_cone[3]=(float)(.5*(g->extents[3]-g->extents[2]));
 		light->metadata[0]=RADIANCE_LIGHT_EMISSIVE; light->metadata[2]=RADIANCE_LIGHT_SOURCE_TEXTURE |
 			(g->one_sided ? RADIANCE_LIGHT_SOURCE_ONE_SIDED : 0);
+		RCEmit_SetDepth(light,g->depth);
 	}
 	bool flags_changed=false;
 	for(uint32_t i=0;i<s->triangle_count;++i) {
@@ -327,7 +346,7 @@ static bool RCEmit_MergeLine(radiance_light_t *lights,const uint32_t *chain,uint
 		if(d>length) {length=d;a=chain[i];b=chain[j];}
 	}
 	if(length<=1e-3) return false;
-	double axis[3],center[3],normal[3],half_height=1.0,radius=0,intensity=0,half_width=0;
+	double axis[3],center[3],normal[3],half_height=1.0,radius=0,intensity=0,half_width=0,depth=0;
 	for(int c=0;c<3;++c) {
 		axis[c]=((double)lights[b].position_radius[c]-lights[a].position_radius[c])/length;
 		center[c]=.5*((double)lights[a].position_radius[c]+lights[b].position_radius[c]);
@@ -340,6 +359,8 @@ static bool RCEmit_MergeLine(radiance_light_t *lights,const uint32_t *chain,uint
 		half_height=fmax(half_height,fmax(l->direction_cone[3],sqrt(off2)));
 		half_width=fmax(half_width,l->area_axis[3]);
 		radius=fmax(radius,l->position_radius[3]); intensity+=l->color_intensity[3];
+		/* The line's plane is not any link's: a link that is not flat may reach off it by any of its sizes. */
+		if(RCEmit_Depth(l)>0) depth=fmax(depth,fmax(RCEmit_Depth(l),fmax(l->area_axis[3],l->direction_cone[3])));
 	}
 	*out=lights[chain[0]];
 	double projection=0; for(int c=0;c<3;++c) {normal[c]=out->direction_cone[c];projection+=normal[c]*axis[c];}
@@ -357,6 +378,7 @@ static bool RCEmit_MergeLine(radiance_light_t *lights,const uint32_t *chain,uint
 	out->position_radius[3]=(float)radius; out->area_axis[3]=(float)(.5*length+half_width); out->direction_cone[3]=(float)half_height;
 	out->color_intensity[3]=(float)(intensity/count*fmin((double)count,radius/spacing));
 	out->metadata[2]&=~(uint32_t)RADIANCE_LIGHT_SOURCE_ONE_SIDED;
+	RCEmit_SetDepth(out,depth);
 	return true;
 }
 

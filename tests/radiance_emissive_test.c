@@ -98,10 +98,35 @@ static void dynamic_line_emitters(void)
 	float scattered[3]={0,500,1000}; assert(dynamic_emitters(scattered,3,lights,32)==3);
 }
 
+/* A bulb is not flat. Its light says how far its surfaces are from the plane
+ * its rectangle is in, so that a shadow ray toward it ends before it meets
+ * them; a flat emitter says zero and keeps its whole ray. */
+static void solid_emitter_depth(void)
+{
+	rc_scene_triangle_t triangles[2]; triangle(&triangles[0],0,1); triangle(&triangles[1],0,1);
+	for(int p=0;p<3;++p) triangles[1].position[p][2]=8;
+	rc_scene_t scene={.triangles=triangles,.triangle_count=2};
+	uint8_t pixels[]={255,0,0,255};
+	radiance_material_t material={0};
+	material.layers_flags[2]=RADIANCE_MATERIAL_EMISSION_TEXTURE;
+	material.emission_rect[2]=material.emission_rect[3]=1;
+	for(unsigned c=0;c<4;++c)material.emission[c]=1;
+	radiance_material_atlas_t atlas={.materials=&material,.material_count=1,.rgba=pixels,.bytes=sizeof(pixels),.width=1,.height=1,.layers=1};
+	radiance_light_t lights[2]; radiance_emissive_stats_t stats; bool changed; float camera[3]={0}, depth;
+	assert(Radiance_BuildEmissiveLights(&scene,&atlas,camera,lights,2,&stats,&changed));
+	assert(stats.emitted_lights==1 && fabsf(lights[0].position_radius[2]-4)<1e-5f);
+	memcpy(&depth,&lights[0].metadata[3],sizeof(depth));
+	assert(!(lights[0].metadata[3]&7u) && fabsf(depth-4)<1e-5f);
+	scene.triangle_count=1;
+	assert(Radiance_BuildEmissiveLights(&scene,&atlas,camera,lights,2,&stats,&changed));
+	assert(stats.emitted_lights==1 && lights[0].metadata[3]==0);
+}
+
 int main(void)
 {
 	persistent_material_dependencies();
 	dynamic_line_emitters();
+	solid_emitter_depth();
 	/* One red emitting texel and one dark texel: half the surface emits. */
 	uint8_t pixels[]={255,0,0,255, 0,0,0,0};
 	radiance_material_t materials[1]={0};

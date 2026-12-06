@@ -45,7 +45,10 @@ typedef struct
 	 * attenuation descriptor. For map lights,
 	 * metadata[3] has the Quake delay in bits 0..2 and the positive `wait`
 	 * float bits in 3..31 (three insignificant mantissa bits are discarded).
-	 * Non-map lights leave it zero and use the bounded dynamic-light falloff. */
+	 * Other non-emissive lights leave it zero and use the bounded dynamic-light
+	 * falloff. An emissive light has in bits 3..31 the float bits of how far
+	 * its own surfaces reach off its rectangle's plane (zero for a flat one):
+	 * a shadow ray toward it ends where it enters the box that holds them. */
 	uint32_t metadata[4];
 	/* Emissive area lights: tangent U and half-width; direction_cone.xyz is
 	 * surface normal and direction_cone.w is half-height. Compiler-style map

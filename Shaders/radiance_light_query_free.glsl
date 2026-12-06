@@ -37,6 +37,29 @@ vec3 RC_ClosestEmissionPoint (RCLight light, vec3 position)
 	return light.position_radius.xyz + tangent * x + bitangent * y;
 }
 
+/* How far a shadow ray from `position` toward a point of an emitter goes.
+ * The emitter is a rectangle through the middle of what glows; for a bulb or
+ * a tube that is inside it, and a ray to the rectangle would be stopped by
+ * the emitter's own surface. metadata.w has how far those surfaces reach off
+ * the rectangle's plane (float bits, the low three zero): the ray ends where
+ * it enters the box that holds them. A flat emitter keeps its whole ray. */
+float RC_EmissiveRayReach (RCLight light, vec3 position, vec3 rayDirection, float rayDistance)
+{
+	float depth = uintBitsToFloat (light.metadata.w & ~7u);
+	vec3 axis, tangent, bitangent;
+	if (!(depth > 0.25) || isinf (depth) || !RC_EmissiveBasis (light, axis, tangent, bitangent)) return rayDistance;
+	vec3 halfSize = vec3 (light.area_axis.w, light.direction_cone.w, depth) + vec3 (0.1);
+	vec3 offset = position - light.position_radius.xyz;
+	vec3 local = vec3 (dot (offset, tangent), dot (offset, bitangent), dot (offset, axis));
+	vec3 along = vec3 (dot (rayDirection, tangent), dot (rayDirection, bitangent), dot (rayDirection, axis));
+	along = mix (along, vec3 (1e-6), lessThan (abs (along), vec3 (1e-6)));
+	vec3 first = (-halfSize - local) / along, second = (halfSize - local) / along;
+	vec3 nearer = min (first, second), farther = max (first, second);
+	float enter = max (nearer.x, max (nearer.y, nearer.z)), leave = min (farther.x, min (farther.y, farther.z));
+	if (enter > leave || leave <= 0.0) return rayDistance;
+	return clamp (enter, 0.0, rayDistance);
+}
+
 float RC_LightFalloff (RCLight light, float distance)
 {
 	uint formula = (light.metadata.z & 17u) == 1u ? light.metadata.w & 7u : 0u;

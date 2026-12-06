@@ -468,7 +468,10 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 				 * no blocker at all means the light reaches the surface. */
 				float kernel = source_radius;
 				bool  blocked = true;
-				const float search = directional ? distance : max (distance - source_radius, 0.01);
+				const bool emitter = rcLights[lightIndex].metadata.x == RC_LIGHT_EMISSIVE;
+				/* An emitter that is not flat is not its own blocker (RC_EmissiveRayReach). */
+				const float search = directional ? distance : max (min (distance - source_radius,
+					emitter ? RC_EmissiveRayReach (rcLights[lightIndex], position, specularL, distance) : distance), 0.01);
 				RCSceneHit blocker;
 				if (!RC_SceneTrace (position + normal * 0.05, specularL, 0.01, search, blocker))
 					blocked = false;
@@ -506,6 +509,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 							const vec3 target = source + across * (kernel * sqrt (u));
 							dir = normalize (target - position);
 							reach = length (target - position);
+							if (emitter) reach = RC_EmissiveRayReach (rcLights[lightIndex], position, dir, reach);
 						}
 						if (reach > 1e-4 && RC_LightVisible (position, side, dir, reach, directional)) ++lit;
 					}

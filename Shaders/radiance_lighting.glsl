@@ -255,7 +255,9 @@ vec3 RC_EmissiveVisibilitySamples (RCLight light, vec3 position, vec3 normal, bo
 			bitangent * clamp (dot (offset, bitangent), -halfHeight, halfHeight);
 		vec3 delta = target - position;
 		float distance = length (delta);
-		return distance > 1e-5 ? RC_LightTransmittance (position, normal, delta / distance, distance, false) : vec3 (0.0);
+		if (distance <= 1e-5) return vec3 (0.0);
+		vec3 toTarget = delta / distance;
+		return RC_LightTransmittance (position, normal, toTarget, RC_EmissiveRayReach (light, position, toTarget, distance), false);
 	}
 	const vec2 taps[4] = vec2[4](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(-0.5, 0.5), vec2(0.5, 0.5));
 	vec3 visible = vec3 (0.0);
@@ -264,7 +266,9 @@ vec3 RC_EmissiveVisibilitySamples (RCLight light, vec3 position, vec3 normal, bo
 		vec3 target = center + tangent * (halfWidth * taps[i].x) + bitangent * (halfHeight * taps[i].y);
 		vec3 delta = target - position;
 		float distance = length (delta);
-		if (distance > 1e-5) visible += 0.25 * RC_LightTransmittance (position, normal, delta / distance, distance, false);
+		if (distance <= 1e-5) continue;
+		vec3 toTarget = delta / distance;
+		visible += 0.25 * RC_LightTransmittance (position, normal, toTarget, RC_EmissiveRayReach (light, position, toTarget, distance), false);
 	}
 	return visible;
 }
@@ -428,6 +432,7 @@ bool RC_LightRay (RCLight light, vec3 position, uint mode, uint index, vec3 dire
 	rayDistance = length (delta);
 	if (rayDistance <= 1e-5) return false;
 	rayDirection = delta / rayDistance;
+	rayDistance = RC_EmissiveRayReach (light, position, rayDirection, rayDistance);
 	return true;
 }
 

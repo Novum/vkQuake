@@ -37,6 +37,7 @@ vec3 RC_ReceiverSoftVisibility(RCLight light,vec3 position,vec3 normal,vec3 dire
             rayDistance=length(delta);
             if(rayDistance<=1e-5) { visible+=center; continue; }
             rayDirection=delta/rayDistance;
+            if(area) rayDistance=RC_EmissiveRayReach(light,position,rayDirection,rayDistance);
         }
         visible+=RC_LightTransmittance(position,normal,rayDirection,rayDistance,sun);
     }
