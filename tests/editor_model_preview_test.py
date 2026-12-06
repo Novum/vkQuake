@@ -37,7 +37,7 @@ static gltexture_t base,other_phase,fullbright;
 gltexture_t *nulltexture=&base;
 static unsigned loads,draws,scissors,restores,canvases;
 static qboolean drawing,missing,pipelines=true;
-static VkRect2D last_scissor;
+static VkRect2D last_scissor,draw_scissor;
 static float last_matrix[16],last_projection[16];
 static aliashdr_t *last_header;
 static qboolean last_cutout;
@@ -48,6 +48,8 @@ qmodel_t *Mod_ForName(const char *path,qboolean crash) {
 static qmodel_t *Mod_LoadModel(qmodel_t *input,qboolean crash) {
  (void)crash;assert(!drawing);++loads;input->needload=false;return input;
 }
+/* Nothing in a preview is a ragdoll. */
+const struct jointpose_s *CL_RagdollPose(const entity_t *e,int numjoints) { (void)e;(void)numjoints;return NULL; }
 qboolean R_HasGraphicsPipeline(const cb_context_t *cbx,graphics_pipeline_t pipeline) {
  assert(cbx->subpass_type==SUBPASS_UI && pipeline>=PIPELINE_EDITOR_ALIAS && pipeline<=PIPELINE_EDITOR_MD5_8_ALPHATEST);
  return pipelines;
@@ -70,7 +72,7 @@ static void GL_DrawAliasFrame(cb_context_t *cbx,entity_t *entity,aliashdr_t *hea
  assert(color[0]>0 && color[1]==color[0] && color[2]==color[0]);
  for(unsigned a=0;a<3;++a)assert(isfinite(shade[a]));
  assert(projection);memcpy(last_matrix,matrix,sizeof(last_matrix));memcpy(last_projection,projection,sizeof(last_projection));
- last_header=header;last_cutout=cutout;++draws;
+ last_header=header;last_cutout=cutout;draw_scissor=last_scissor;++draws;
 }
 '''
 
@@ -95,7 +97,7 @@ static void clip(const editor_model_view_t *view,const float point[3],float out[
 }
 static void projection(void) {
  editor_model_view_t view;const vec3_t camera={11,23,37},forward={1,0,0},right={0,-1,0},up={0,0,1};
- assert(EditorModelPreview_Perspective(&view,641,361,48,329,camera,forward,right,up,182.65f));
+ assert(EditorModelPreview_Perspective(&view,641,361,0,48,641,329,camera,forward,right,up,182.65f));
  for(unsigned i=0;i<20;++i) {
   const float z=1+(float)i*16,rx=(float)i*.7f-4,uy=(float)i*.3f-2;
   float point[3]={camera[0]+z,camera[1]-rx,camera[2]+uy},out[4];clip(&view,point,out);
@@ -108,16 +110,37 @@ static void projection(void) {
  const int axes[3][3]={{0,1,2},{0,2,1},{1,2,0}};
  for(unsigned i=0;i<3;++i) {
   int h=axes[i][0],v=axes[i][1],depth=axes[i][2];
-  assert(EditorModelPreview_Ortho(&view,641,361,48,329,camera,h,v,depth,1.375f));
+  assert(EditorModelPreview_Ortho(&view,641,361,0,48,641,329,camera,h,v,depth,1.375f));
   float point[3];memcpy(point,camera,sizeof(point));point[h]+=31;point[v]-=17;point[depth]=64;
   clip(&view,point,out);near(out[3],1);
   near((out[0]+1)*641*.5f,641*.5f+31*1.375f);
   near((out[1]+1)*361*.5f,(48+329)*.5f+17*1.375f);
   float old_depth=out[2];point[depth]+=100;clip(&view,point,out);assert(out[2]>old_depth);
  }
- assert(!EditorModelPreview_Ortho(&view,641,361,48,329,camera,0,0,2,1));
- assert(!EditorModelPreview_Ortho(&view,641,361,48,329,camera,0,1,2,0));
- assert(!EditorModelPreview_Perspective(&view,641,361,329,48,camera,forward,right,up,1));
+ assert(!EditorModelPreview_Ortho(&view,641,361,0,48,641,329,camera,0,0,2,1));
+ assert(!EditorModelPreview_Ortho(&view,641,361,0,48,641,329,camera,0,1,2,0));
+ assert(!EditorModelPreview_Perspective(&view,641,361,0,329,641,48,camera,forward,right,up,1));
+ assert(!EditorModelPreview_Perspective(&view,641,361,400,48,100,329,camera,forward,right,up,1));
+ assert(!EditorModelPreview_Ortho(&view,641,361,-1,48,641,329,camera,0,1,2,1));
+ assert(!EditorModelPreview_Ortho(&view,641,361,0,48,642,329,camera,0,1,2,1));
+ /* A viewport that is not centred in the window: its centre, (260, 190),
+  * is where the view axis and the ortho focus land. */
+ assert(EditorModelPreview_Perspective(&view,641,361,100,60,420,320,camera,forward,right,up,169));
+ for(unsigned i=0;i<20;++i) {
+  const float z=1+(float)i*16,rx=(float)i*.7f-4,uy=(float)i*.3f-2;
+  float point[3]={camera[0]+z,camera[1]-rx,camera[2]+uy};clip(&view,point,out);
+  near(out[3],z);near(out[2]/out[3],1/z);
+  near((out[0]/out[3]+1)*641*.5f,260+rx*169/z);
+  near((out[1]/out[3]+1)*361*.5f,190-uy*169/z);
+ }
+ for(unsigned i=0;i<3;++i) {
+  int h=axes[i][0],v=axes[i][1],depth=axes[i][2];
+  assert(EditorModelPreview_Ortho(&view,641,361,100,60,420,320,camera,h,v,depth,1.375f));
+  float point[3];memcpy(point,camera,sizeof(point));point[h]+=31;point[v]-=17;point[depth]=64;
+  clip(&view,point,out);near(out[3],1);
+  near((out[0]+1)*641*.5f,260+31*1.375f);
+  near((out[1]+1)*361*.5f,190+17*1.375f);
+ }
 }
 static aliashdr_t *header(poseverttype_t format) {
  aliashdr_t *h=calloc(1,sizeof(*h));assert(h);h->poseverttype=format;h->numframes=h->numposes=1;h->numskins=2;
@@ -130,7 +153,7 @@ static qboolean record(cb_context_t *cbx,const editor_map_model_t *placement,con
  assert(loads==old_loads);return result;
 }
 static void assets_and_draw(void) {
- editor_model_view_t view;vec3_t center={0};assert(EditorModelPreview_Ortho(&view,641,361,48,329,center,0,1,2,1));
+ editor_model_view_t view;vec3_t center={0};assert(EditorModelPreview_Ortho(&view,641,361,100,48,420,329,center,0,1,2,1));
  editor_map_model_t placement={.model="progs/preview.mdl",.skin=1,.modelscale=1.375,.origin={10,20,30},.angles={0,90,0}};
  strcpy(model.name,placement.model);model.type=mod_alias;
  native_header=header(PV_QUAKE1);replacement_header=header(PV_MD5);replacement_header->numframes=9;
@@ -140,6 +163,8 @@ static void assets_and_draw(void) {
  EditorModelPreview_Prepare(&placement);assert(loads==old_loads); /* prepare deduplicates assets/skins */
  gl_fullbrights.value=1;assert(record(&cbx,&placement,&view));
  assert(draws==1 && last_header==native_header && scissors==2 && restores==1 && canvases==1);
+ /* The model draws scissored to the viewport, then the full window is restored. */
+ assert(draw_scissor.offset.x==100 && draw_scissor.offset.y==48 && draw_scissor.extent.width==320 && draw_scissor.extent.height==281);
  assert(last_scissor.offset.x==0 && last_scissor.offset.y==0 && last_scissor.extent.width==641 && last_scissor.extent.height==361);
  assert(!memcmp(last_projection,view.projection,sizeof(last_projection)));
  near(last_matrix[0],0);near(last_matrix[1],1.375f);near(last_matrix[4],-1.375f);
@@ -157,7 +182,7 @@ static void assets_and_draw(void) {
  EditorModelPreview_BeginFrame();assert(!record(&cbx,&placement,&view));
  missing=true;EditorModelPreview_Prepare(&placement);assert(!record(&cbx,&placement,&view));missing=false;
  native_header->numframes=2;EditorModelPreview_BeginFrame();EditorModelPreview_Prepare(&placement);
- assert(!record(&cbx,&placement,&view));native_header->numframes=1;
+ assert(record(&cbx,&placement,&view));native_header->numframes=1;
  /* Native MD3 and both MD5 streams retain frame0/materialphase0 without
   * an enhanced preference dependency. */
  for(unsigned kind=0;kind<3;++kind) {

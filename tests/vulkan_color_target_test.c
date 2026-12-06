@@ -42,6 +42,15 @@ VkResult R_TryCreateSSAO (VkImage depth)
 void R_FinalizeSSAO (void)
 { assert (ssao_live && passes_live && framebuffers_live && pipelines_live && render_resources_created); ++finalizations; }
 void R_DestroySSAO (void) { ssao_live = false; }
+/* The glow's images are made after the picture's own and let go with them. */
+static int post_made, post_let_go;
+void R_Post_Create (VkImageView scene, int width, int height) { ++post_made; }
+void R_Post_Destroy (void) { ++post_let_go; }
+/* The picture here is never drawn larger than it is wanted, so nothing is brought down through the tent. */
+qboolean R_Post_CreateTent (VkImageView picture, VkImage picture_image, int width, int height) { return false; }
+VkImageView R_Post_TentView (void) { return VK_NULL_HANDLE; }
+qboolean R_Post_BloomTexture (VkImageView *view, VkSampler *sampler) { return false; }
+qboolean R_Post_DofTexture (VkImageView *view, VkSampler *sampler) { return false; }
 VkResult R_TryCreateRenderPasses (void)
 { assert (ssao_live && !passes_live); if (fault ()) return VK_ERROR_OUT_OF_DEVICE_MEMORY; passes_live = true; return VK_SUCCESS; }
 void R_DestroyRenderPasses (void) { assert (passes_live); passes_live = false; }

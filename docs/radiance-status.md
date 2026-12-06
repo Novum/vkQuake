@@ -8,6 +8,23 @@ path are unavailable, the frame falls back to classic lighting;
 `radiance_stats` reports the active path and any failure reason. CPU
 QuakeC light-at-point behavior remains unchanged.
 
+`r_openpbr 1` adds OpenPBR Surface materials (specular, metal, coat, fuzz,
+thin film, normal maps) to opaque world and model surfaces from per-texture
+`.openpbr` files; see [OpenPBR materials](openpbr.md). It defaults to `0`.
+
+The deferred full-resolution lighting path (`r_radiance_deferred 1`) now uses
+forward shader variants built with the hardware ray-query backend whenever the
+device supports one. Without that, every OpenPBR specular shadow and reflection
+in the deferred path walked the software BVH: 25.4 ms of GPU time became 4.3 ms
+on the editor hallway, and the frame rate went from about 38 to about 190 FPS
+once the pipelines were warm. The traced specular work is also gated by what it
+can contribute: a lobe below 0.4% normal-incidence reflectance traces nothing,
+per-light specular shadows only run below
+`r_openpbr_specular_shadow_roughness` (default 0.5), and the reflection cone
+drops from 8 to 2 rays as roughness rises. The first launch after shader
+changes still spends time creating the new pipeline variants; the per-frame
+times above are measured once those are warm.
+
 The frame integration includes camera-centered sparse probes, runtime map
 lights and lightstyles, emissive surfaces and dynamic lights, a software BVH
 and optional Vulkan ray-query backend, and lighting receivers for world and
@@ -19,7 +36,13 @@ instances are included in the candidates and their count is reported separately;
 instances beyond the shared limit are included in the capacity omission count.
 Static, single-frame MD5 models now retain their skinned geometry and can cast
 through either tracing backend, including multi-surface models and cutout
-materials. Animated MD5 casters remain unsupported. The actual Sponza export
+materials. MD5 models that move cast as well: a monster, a player, a ragdoll.
+Such a mesh is kept as it is before any pose, each vertex with the joints it
+hangs from and its place in each, and is skinned on the processor to the pose
+it is between when the scene is made, as the vertex shader skins it for
+drawing. A ragdoll is skinned with its body's joints, which are in the world
+already. It is among the bounded dynamic occluders, and is taken again each
+frame its pose changes. The actual Sponza export
 and its material/geometry caching checks are documented in
 [the static MD5 caster report](radiance-static-md5-casters.md).
 Texture sources in memory-backed embedded packages are reopened through the
@@ -86,6 +109,28 @@ from unavailable client state. Brush emissive surfaces use the BSP face plane
 to emit only from the visible side, including when the emitter budget omits a
 direct-light proxy. Unoriented model emitters remain two-sided. The user can tune `r_radiance_point_gain`,
 `r_radiance_emissive_gain` and `r_radiance_bounce_gain` independently.
+`r_radiance_world_gain` (default `0.3`) is how bright the map itself is: its
+lights, its lit surfaces and glowing textures, and its sky are multiplied by
+it, and what they bounce with them. Lights the game makes as it runs, a
+flashlight, a muzzle flash, a rocket, are left as they are, so a dark map is
+still lit by them. `1` is the map as it was made. It has no effect on the
+classic lightmapped renderer.
+
+`r_radiance_sky_gain` (default `1`) is how bright the sky is as a light on
+the map, besides that: `2` is twice the light from the sky with the map's
+lights as they were. It multiplies both halves of a sky a map sets up, and
+the light taken from the sky's texture where a map sets none up
+(`r_radiance_sky_fallback`). That share is held to all of the texture's
+colour, 1, however much is asked for; the sky's setting comes after it and is
+not held to anything. The sky is the map's light too, so it has
+`r_radiance_world_gain` as well: with the two as they come, the sky gives
+0.3 of what the map says. A sun is a light of the map and not the sky: this
+does not change it. Nor does it change how bright the sky is drawn.
+
+Quake never lets the weapon in the hand be darker than a certain grey, so
+that it is seen in the dark. That floor is off by default: in the dark the
+weapon is dark, and it is seen by what lights it. `r_viewmodel_minlight 1`
+puts Quake's floor back, in both renderers.
 The bounce gain has no fixed upper limit for receiver lighting; negative or
 non-finite values do not produce negative or non-finite gain. The gain used
 inside the recursive probe feedback remains capped at 0.95 to keep repeated
@@ -517,3 +562,136 @@ a performance change from the earlier measurement. The 2 ms incremental
 target remains unmet. Captures and full results, including wall-clock times,
 are in `build/radiance-e4-shaft-followup/`. The benchmark accepts the full
 continuous `--probe-gaussian` range `0..2`.
+
+## Software backend traversal
+
+The software BVH (`radiance_scene.c`) uses a 16-bin surface-area split for
+the world and base entities; the moving partition, rebuilt almost every
+frame, keeps the cheaper median split. The world's tree is built once per map
+and joined to the persistent entities' tree with `RCScene_Compose`, so a
+selection change re-sorts only those entities. Traversal
+(`radiance_scene_trace.glsl`) uses a per-ray reciprocal direction for slab
+tests and builds the full hit record only for the winning triangle or a
+cutout candidate. At 1080p with full-resolution receivers
+(`r_radiance_resolution_scale 1`) on an RTX 4080, `r_radiance_backend 1` went from 22–53 FPS to 73–110 FPS on the
+id1 shareware spawns (start, e1m1, e1m5, e1m8); receiver shading fell from
+15–33 ms to 5–9.5 ms. Frozen-time screenshots match the previous build except
+for isolated grazing-ray pixels and 1–2/255 GI convergence differences.
+
+The GPU reads the CPU tree's own buffers (nodes, indices, triangles). Two
+packed layouts were tried and withdrawn: a 4-wide tree with a 48-entry stack
+refused to upload model-heavy scenes (the_sponza), which disabled radiance,
+and a compact stackless layout had to be rebuilt on the CPU whenever moving
+entities changed the scene. The software queries share one traversal, `RC_SceneQuery`. The light loop
+evaluates each light once (`RC_LightSetup`, which soft-shadow scoring reuses)
+and traces all of its rays through one call site, so the receiver shader
+inlines the traversal twice instead of about fourteen times.
+
+Light-grid entries can carry `RADIANCE_GRID_HIDDEN` (bit 31): the map's PVS
+proves that no leaf a shadow ray from that cell could start in sees any leaf
+the light's rays could end in (`RCPVS_*`, `radiance_engine.c`). Receiver
+shaders (`RC_LIGHT_GRID_HIDDEN`) skip those rays; the light still scores for
+soft-shadow selection. Shadow rays pass through liquids, while maps vised
+without transparent water close liquid boundaries, so each cell's set is
+closed over liquid leaves and their bounding-box neighbours. Maps with world
+fence textures or without vis data are not culled. Probe tracing ignores the
+mark, because a probe ray can shade the back of a face, where shadow rays
+start in solid space. `r_radiance_shadow_pvs 0` disables it for comparison,
+and `radiance_pvs_verify` casts CPU rays from front-facing world surfaces to
+every hidden light: all nine shareware maps report none unblocked (about one
+million rays).
+
+With the 4-wide layout these cut receiver shading on backend 1 at full
+resolution from 8.7/5.1/6.5/9.6 ms to 5.2/3.2/4.2/7.4 ms (start, e1m1, e1m5,
+e1m8); the stackless layout gives back roughly 1 ms of that (not yet remeasured). Lighting
+captures at equal frame rate (`host_maxfps 50`) match the previous build
+within 1/255, except 0.3% of e1m5 and 0.07% of e1m8 pixels, which are within 3/255. Captures at different
+frame rates are not comparable: the probe field's state after a fixed time
+depends on the number of frames rendered.
+
+## Split Radiance Cascades (`r_radiance 2`)
+
+An implementation of Freeman, Sannikov and Pitt-Francis, "Split Radiance
+Cascades" (2026), replaces the probe field as the receivers' indirect light
+(`radiance_split.c`, `Shaders/radiance_split_*`). Probes live in per-cascade
+GPU hash tables next to visible receivers, at a level of detail chosen by
+Chebyshev distance to the camera. Rays start at receivers (one per
+`r_radiance_split_stride`² pixels) in R2 directions, are split by hit distance
+across the cascade intervals, merged from the top, and cascade 0 is convolved
+into 6x6 octahedral irradiance per probe. Stored radiance and irradiance are
+RGB9_E5; the per-frame atomic sums are 32-bit fixed point. The passes run
+after the receiver direct pass, which skips its probe lookup (`counts.w` bit
+256), and the probe field's world-space Gaussian is off. Settings:
+`r_radiance_split_spacing`, `_t0`, `_lod`, `_stride`, `_probe_rays`,
+`_hit_lights`, `_bounces`.
+
+The receiver filter (`r_radiance_receiver_filter 1`) can blur the split
+indirect light separately from the probe field: `r_radiance_split_blur` is the
+strength, 0 to 2, measured in `r_radiance_split_spacing` cells (`1` gives the
+same 1.5-cell kernel as a probe gaussian at strength 1). The split pass shades
+every receiver texel, so checkerboard parity no longer marks half of its
+indirect as missing, and the blur is the same depth- and normal-aware
+separable filter used elsewhere. `0` leaves the cascade output unfiltered.
+
+The direct pass skips its probe lookup only while the split pass has recorded
+in this frame or the two before. When the receiver cannot capture a map's
+geometry — for example a map built from static models rather than world
+surfaces — or the split pipelines are unavailable, no split indirect is
+produced; `r_radiance 2` then keeps the probe lookup and uses the world-space
+probe field, so the scene falls back to `r_radiance 1` indirect light instead
+of rendering with none. `radiance_stats` reports this as
+`split indirect=probe fallback (the receiver did not record)`.
+
+A surface never has less indirect light than the sky's own, whether or not a
+probe or cascade reached it: that floor fills distant geometry and enclosed
+rooms the probes do not cover, using the sky's colour (a very dark sky is
+raised to a small ambient of its own hue). It is
+`r_radiance_sky_ambient` times the sky's average, 0.5 by default; `0` leaves
+unlit surfaces black. It applies to the forward receivers and to rays inside
+the cascades, so it also feeds the GI.
+
+Ray hits get their light three ways. A hit on a visible receiver reuses that
+receiver's direct light (soft shadows included). Other hits evaluate every
+light unshadowed and trace two shadow rays: one for the strongest light and
+one for a light picked in proportion to the others' luminance, which scales
+their sum (unbiased; `r_radiance_split_hit_lights 1` traces one ray per light
+instead). With `r_radiance_split_bounces 2` (default) a hit's indirect light is
+last frame's split irradiance where a cascade 0 probe existed (its hash table
+and irradiance are copied after shading, 2.9 MB), else the world-space probe
+field, which r_radiance 2 keeps updating: most hits land on surfaces the
+camera does not see (gallery undersides), where no split probe exists.
+
+Rays: one per `_stride`² pixels, at most `r_radiance_split_probe_rays` (64)
+per cascade 0 probe, kept at random among its pixels, so near probes covering
+thousands of pixels stop wasting rays. The trace dispatches one lane per
+stride square in 8x8 tiles. A compacted ray list was tried: no faster on
+hardware (1.38 vs 1.34 ms), slower on software (warps cost the union of their
+rays' node visits). Shading looks up only its own cell and reads its eight
+trilinear neighbours from a per-probe 27-entry table; the merge pass clears
+each deposit it reads, so the 100 MB deposit buffer is filled only once.
+
+Capacities are 32768/8192/4096/1024 probes per cascade with 131072 hash slots.
+At the previous 16384/4096/1024/512 the_sponza needed 25193/6629/1781 and
+dropped 12100 probes, so 35% of rays were never traced; earlier mode 2 timings
+and images include that. `radiance_stats` prints probe counts and per-pass GPU
+times.
+
+the_sponza 3440x1371, lighting view, against the reference (one shadow ray per
+light, single bounce, no ray cap, same capacities): backend 2 trace 1.83 ->
+1.28 ms, receiver shading 5.67 -> 5.16 ms, frame 10.7 -> 9.1 ms (r_radiance 1:
+3.3 ms shading, 8.3 ms frame). Backend 1 trace 19.0 -> 8.9 ms, shading 40.9 ->
+29.2 ms, frame 44.6 -> 34.4 ms (r_radiance 1: 28.0). The second bounce costs
+0.07 ms on backend 2. Images at `host_maxfps 50`, four-frame means: mean
+absolute difference 1.4/255 from the reference, 0.9% of pixels above 16/255,
+0.34/255 brighter; frame-to-frame std 0.42 -> 0.50.
+
+Not yet done: LOD seam blending. Pixels whose prepass left no primitive
+identity used to keep alpha zero through the light pass, so the forward shaded
+them as sky ambient: along trim, moldings and edges that read as dark dashed
+lines. They are now scheduled into the miss pass, which evaluates both fields
+from depth and normal (the forward itself stays lookup-free). That fallback
+still reads the old probe field when split cascades are live. Per-pixel and 1D
+stages index with group IDs: `gl_WorkGroupSize` read in an include before the
+shader's local-size declaration is 1, which twice limited a pass to a fraction
+of its work (first the pixel stages, then a folded ray-list trace).
+

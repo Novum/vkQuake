@@ -145,7 +145,7 @@ int main (int argc, char **argv)
     const uint32_t offsets[]={0,1}, indices[]={0};
     radiance_input_snapshot_t snapshot={.lights=&light,.light_count=1,.materials=materials,.material_count=2,
        .grid_offsets=offsets,.grid_offset_count=2,.grid_indices=indices,.grid_index_count=1,
-       .atlas_rgba=pixels,.atlas_width=1,.atlas_height=1,.atlas_layers=1};
+       .atlas_rgba=pixels,.atlas_width=1,.atlas_height=1,.atlas_layers=1,.atlas_page_layers={1}};
     snapshot.parameters.counts[0]=1; snapshot.parameters.counts[1]=2; snapshot.parameters.counts[2]=1;
     snapshot.parameters.bounce_parameters[1]=1; /* deterministic center visibility ray */
     const char *emissive_gain_string = getenv("QUIVER_TEST_EMISSIVE_GAIN");

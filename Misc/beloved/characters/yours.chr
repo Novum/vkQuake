@@ -1,0 +1,11 @@
+# Yours: what is behind the bedroom door, which has studied people. Stand-in parts.
+name "Yours"
+skeleton parts/human
+skin 0.90 0.86 0.90
+part head parts/head_mask
+part hair parts/hair_long tint 0.14 0.02 0.05
+part top parts/top_shroud tint 0.52 0.07 0.11
+expression smile
+expression adoring
+expression hurt
+expression wrong

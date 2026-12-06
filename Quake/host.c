@@ -23,10 +23,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "sv_nav.h"
+#include "sv_ragdoll.h"
+#include "sv_mannequin.h"
+#include "sv_humanoid.h"
 #include "bgmusic.h"
 #include "steam.h"
 #include "tasks.h"
 #include "editor.h"
+#include "model_editor.h"
 #include "static_models_engine.h"
 #include <setjmp.h>
 #ifdef ECS_LEVEL_STRESS
@@ -75,7 +80,7 @@ cvar_t host_maxfps = {"host_maxfps", "200", CVAR_ARCHIVE};	// johnfitz
 cvar_t host_phys_max_ticrate = {"host_phys_max_ticrate", "0", CVAR_NONE}; // vso = [0 = disabled; MAX_PHYSICS_FREQ]
 
 cvar_t host_timescale = {"host_timescale", "0", CVAR_NONE}; // johnfitz
-cvar_t max_edicts = {"max_edicts", "32000", CVAR_NONE};		// default capacity; larger worlds can opt in to more memory
+cvar_t max_edicts = {"max_edicts", "1048576", CVAR_NONE};	// the most the engine supports (MAX_EDICTS); a smaller value saves memory
 cvar_t cl_nocsqc = {"cl_nocsqc", "0", CVAR_NONE};			// spike -- blocks the loading of any csqc modules
 
 cvar_t sys_ticrate = {"sys_ticrate", "0.025", CVAR_NONE}; // dedicated server
@@ -683,6 +688,10 @@ void Host_ShutdownServer (qboolean crash)
 		return;
 
 	sv.active = false;
+	SV_Nav_Reset ();
+	SV_Ragdoll_Reset ();
+	SV_Mannequin_Reset ();
+	SV_Humanoid_Reset ();
 
 	// stop all client sounds immediately
 	if (cls.state == ca_connected)
@@ -756,6 +765,7 @@ void Host_ClearMemory (void)
 	}
 
 	Con_DPrintf ("Clearing memory\n");
+	if (!isDedicated) CL_Smoke_Stop (); /* its step reads the map */
 	Sky_ClearAll ();
 	Mod_ClearAll ();
 	if (!isDedicated)
@@ -1085,7 +1095,8 @@ static void CL_LoadCSProgs (void)
 			(PR_LoadProgs ("progs.dat", false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && qcvm->extfuncs.CSQC_DrawHud))
 		{
 			qcvm->max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
-			qcvm->edicts = (edict_t *)Mem_Alloc (ED_EdictAllocSize (qcvm));
+			qcvm->edicts_reserved = ED_EdictAllocSize (qcvm);
+			qcvm->edicts = (edict_t *)Mem_Reserve (qcvm->edicts_reserved);
 			if (!qcvm->edicts)
 				Host_Error ("Unable to allocate %i client QuakeC edicts", qcvm->max_edicts);
 			qcvm->num_edicts = qcvm->reserved_edicts = 1;
@@ -1250,7 +1261,10 @@ static void _Host_Frame (double time)
 	// process console commands
 	Cbuf_Execute ();
 	if (!isDedicated)
+	{
 		Editor_Frame ();
+		ModelEditor_Frame ();
+	}
 	if (host_framecount == 0)
 		SCR_EndStartupLoadingPlaque ();
 
@@ -1478,6 +1492,7 @@ void Host_Init (void)
 		Sbar_Init ();
 		CL_Init ();
 		Editor_Init ();
+		ModelEditor_Init ();
 		Tests_Init ();
 	}
 

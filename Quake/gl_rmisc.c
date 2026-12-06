@@ -25,10 +25,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "r_ssao.h"
+#include "r_godrays.h"
 #include "gl_heap.h"
 #include "meshlet_hiz.h"
 #include "radiance_runtime.h"
 #include "radiance_graphics.h"
+#include "openpbr.h"
+#include "radiance_receiver_layouts.h"
+#include "radiance_receiver_model.h"
+#include "radiance_receiver_shaders.h"
 #include "radiance_receiver_live.h"
 #include "radiance_receiver_experimental.h"
 #include "radiance_receiver_diagnostics.h"
@@ -72,6 +77,7 @@ extern cvar_t gl_zfix; // QuakeSpasm z-fighting fix
 extern cvar_t r_alphasort;
 
 extern cvar_t r_gpulightmapupdate;
+extern cvar_t r_world_smooth_normals, r_world_smooth_angle;
 extern cvar_t r_rtshadows;
 extern cvar_t r_indirect;
 extern cvar_t r_meshlets, r_meshlet_occlusion, r_meshlet_occlusion_stats, r_meshlet_task;
@@ -1017,6 +1023,8 @@ static void R_InitDynamicUniformBuffers (void)
 	}
 }
 
+static int joints_set_count; /* see R_JointsAllocate */
+
 /*
 ===============
 R_InitDynamicStorageBuffers
@@ -1033,6 +1041,9 @@ static void R_InitDynamicStorageBuffers (void)
 	}
 
 	R_InitDynamicBuffers (dyn_storage_buffers, &dyn_storage_buffer_memory, &current_dyn_storage_buffer_size, usage_flags, get_device_address, "storage buffer");
+	/* New buffers: the sets by which the old were read as joints are no
+	 * use, and a new buffer may have an old one's handle. */
+	joints_set_count = 0;
 }
 
 /*
@@ -1311,6 +1322,61 @@ byte *R_StorageAllocate (int size, VkBuffer *buffer, VkDeviceSize *buffer_offset
 		dyn_storage_buffers, &dyn_storage_buffer_memory, &current_dyn_storage_buffer_size, NULL, NULL, &R_InitDynamicStorageBuffers);
 }
 
+/* The descriptor sets by which this frame's storage buffers are read as
+ * joints. One is made for each buffer the first time joints are put in it; a
+ * buffer that is replaced leaves its set behind, which is not freed, since
+ * commands already recorded may still name it: there are few such. */
+#define JOINTS_SET_CACHE 32
+static struct
+{
+	VkBuffer		buffer;
+	VkDescriptorSet set;
+} joints_sets[JOINTS_SET_CACHE];
+static int joints_set_count;
+
+jointpose_t *R_JointsAllocate (int count, VkDescriptorSet *set, uint32_t *first, VkDeviceAddress *address)
+{
+	if (count < 1 || count > 65536 || !set || !first) return NULL;
+	const VkDeviceSize each = sizeof (jointpose_t);
+	VkBuffer		   buffer;
+	VkDeviceSize	   offset;
+	VkDeviceAddress	   base = 0;
+	/* One more than asked, so that the first can be moved up to a whole
+	 * number of joints from the buffer's start: shaders count in joints. */
+	byte *data = R_StorageAllocate ((int)((count + 1) * each), &buffer, &offset, &base);
+	if (!data) return NULL;
+	const VkDeviceSize start = (offset + each - 1) / each * each;
+	SDL_LockMutex (storage_allocate_mutex);
+	VkDescriptorSet found = VK_NULL_HANDLE;
+	for (int i = 0; i < joints_set_count; ++i)
+		if (joints_sets[i].buffer == buffer) found = joints_sets[i].set;
+	if (found == VK_NULL_HANDLE && joints_set_count < JOINTS_SET_CACHE)
+	{
+		found = R_AllocateDescriptorSet (&vulkan_globals.joints_buffer_set_layout);
+		ZEROED_STRUCT (VkDescriptorBufferInfo, buffer_info);
+		buffer_info.buffer = buffer;
+		buffer_info.offset = 0;
+		buffer_info.range = VK_WHOLE_SIZE;
+		ZEROED_STRUCT (VkWriteDescriptorSet, write);
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet = found;
+		write.dstBinding = 0;
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		write.pBufferInfo = &buffer_info;
+		vkUpdateDescriptorSets (vulkan_globals.device, 1, &write, 0, NULL);
+		joints_sets[joints_set_count].buffer = buffer;
+		joints_sets[joints_set_count++].set = found;
+	}
+	SDL_UnlockMutex (storage_allocate_mutex);
+	if (found == VK_NULL_HANDLE) return NULL;
+	*set = found;
+	*first = (uint32_t)(start / each);
+	/* The address is the buffer's when ray queries are on, and nothing otherwise. */
+	if (address) *address = base ? base - offset + start : 0;
+	return (jointpose_t *)(data + (start - offset));
+}
+
 /*
 ===============
 R_UniformAllocate
@@ -1500,7 +1566,7 @@ void R_CreateDescriptorSetLayouts ()
 	}
 
 	{
-		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, screen_effects_layout_bindings, 5);
+		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, screen_effects_layout_bindings, 7);
 		screen_effects_layout_bindings[0].binding = 0;
 		screen_effects_layout_bindings[0].descriptorCount = 1;
 		screen_effects_layout_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1521,18 +1587,77 @@ void R_CreateDescriptorSetLayouts ()
 		screen_effects_layout_bindings[4].descriptorCount = 1;
 		screen_effects_layout_bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		screen_effects_layout_bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		// The glow about what is bright
+		screen_effects_layout_bindings[5].binding = 5;
+		screen_effects_layout_bindings[5].descriptorCount = 1;
+		screen_effects_layout_bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		screen_effects_layout_bindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		// The picture out of focus
+		screen_effects_layout_bindings[6].binding = 6;
+		screen_effects_layout_bindings[6].descriptorCount = 1;
+		screen_effects_layout_bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		screen_effects_layout_bindings[6].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
 		descriptor_set_layout_create_info.bindingCount = countof (screen_effects_layout_bindings);
 		descriptor_set_layout_create_info.pBindings = screen_effects_layout_bindings;
 
 		memset (&vulkan_globals.screen_effects_set_layout, 0, sizeof (vulkan_globals.screen_effects_set_layout));
-		vulkan_globals.screen_effects_set_layout.num_combined_image_samplers = 2;
+		vulkan_globals.screen_effects_set_layout.num_combined_image_samplers = 4;
 		vulkan_globals.screen_effects_set_layout.num_storage_images = 1;
 
 		err = vkCreateDescriptorSetLayout (vulkan_globals.device, &descriptor_set_layout_create_info, NULL, &vulkan_globals.screen_effects_set_layout.handle);
 		if (err != VK_SUCCESS)
 			Sys_Error ("vkCreateDescriptorSetLayout failed with code %i", (int)err);
 		GL_SetObjectName ((uint64_t)vulkan_globals.screen_effects_set_layout.handle, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "screen effects");
+	}
+
+	{
+		// Bloom: something to read, and a level of the glow to write
+		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, post_bloom_layout_bindings, 2);
+		post_bloom_layout_bindings[0].binding = 0;
+		post_bloom_layout_bindings[0].descriptorCount = 1;
+		post_bloom_layout_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		post_bloom_layout_bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		post_bloom_layout_bindings[1].binding = 1;
+		post_bloom_layout_bindings[1].descriptorCount = 1;
+		post_bloom_layout_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		post_bloom_layout_bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+		descriptor_set_layout_create_info.bindingCount = countof (post_bloom_layout_bindings);
+		descriptor_set_layout_create_info.pBindings = post_bloom_layout_bindings;
+
+		memset (&vulkan_globals.post_bloom_set_layout, 0, sizeof (vulkan_globals.post_bloom_set_layout));
+		vulkan_globals.post_bloom_set_layout.num_combined_image_samplers = 1;
+		vulkan_globals.post_bloom_set_layout.num_storage_images = 1;
+
+		err = vkCreateDescriptorSetLayout (vulkan_globals.device, &descriptor_set_layout_create_info, NULL, &vulkan_globals.post_bloom_set_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateDescriptorSetLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.post_bloom_set_layout.handle, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "bloom");
+	}
+
+	{
+		// Depth of field: the picture, what is written, and the distance the lens is set to
+		ZEROED_STRUCT_ARRAY (VkDescriptorSetLayoutBinding, post_dof_layout_bindings, 3);
+		for (int i = 0; i < 3; ++i)
+		{
+			post_dof_layout_bindings[i].binding = i;
+			post_dof_layout_bindings[i].descriptorCount = 1;
+			post_dof_layout_bindings[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			post_dof_layout_bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+		}
+
+		descriptor_set_layout_create_info.bindingCount = countof (post_dof_layout_bindings);
+		descriptor_set_layout_create_info.pBindings = post_dof_layout_bindings;
+
+		memset (&vulkan_globals.post_dof_set_layout, 0, sizeof (vulkan_globals.post_dof_set_layout));
+		vulkan_globals.post_dof_set_layout.num_combined_image_samplers = 2;
+		vulkan_globals.post_dof_set_layout.num_storage_images = 1;
+
+		err = vkCreateDescriptorSetLayout (vulkan_globals.device, &descriptor_set_layout_create_info, NULL, &vulkan_globals.post_dof_set_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreateDescriptorSetLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.post_dof_set_layout.handle, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "depth of field");
 	}
 
 	{
@@ -1792,6 +1917,7 @@ void R_CreateDescriptorPool ()
 	descriptor_pool_create_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
 	vkCreateDescriptorPool (vulkan_globals.device, &descriptor_pool_create_info, NULL, &vulkan_globals.descriptor_pool);
+	OpenPBR_CreateDeviceObjects ();
 }
 
 /*
@@ -1837,6 +1963,44 @@ void R_CreatePipelineLayouts ()
 		GL_SetObjectName ((uint64_t)vulkan_globals.fte_particle_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "fte_particle_pipeline_layout");
 		vulkan_globals.fte_particle_pipeline_layout.push_constant_range = push_constant_range;
 		vulkan_globals.fte_particle_pipeline_layout.mboit_input_attachment_set = -1;
+	}
+
+	{
+		// What hangs in the air: its cells, its blocks, its curls, the depth of what is drawn, and how it is to be drawn
+		VkDescriptorSetLayout volume_descriptor_set_layouts[5] = {
+			vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle,
+			vulkan_globals.input_attachment_set_layout.handle, vulkan_globals.ubo_set_layout.handle};
+
+		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
+		pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		pipeline_layout_create_info.setLayoutCount = countof (volume_descriptor_set_layouts);
+		pipeline_layout_create_info.pSetLayouts = volume_descriptor_set_layouts;
+
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.volume_pipeline_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.volume_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "volume_pipeline_layout");
+		vulkan_globals.volume_pipeline_layout.mboit_input_attachment_set = -1;
+	}
+
+	{
+		// A lens flare: squares laid on the screen, with nothing to read but the time and how much grain they have
+		ZEROED_STRUCT (VkPushConstantRange, push_constant_range);
+		push_constant_range.offset = 0;
+		push_constant_range.size = 4 * sizeof (float);
+		push_constant_range.stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS;
+
+		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
+		pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		pipeline_layout_create_info.pushConstantRangeCount = 1;
+		pipeline_layout_create_info.pPushConstantRanges = &push_constant_range;
+
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.flare_pipeline_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.flare_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "flare_pipeline_layout");
+		vulkan_globals.flare_pipeline_layout.push_constant_range = push_constant_range;
+		vulkan_globals.flare_pipeline_layout.mboit_input_attachment_set = -1;
 	}
 
 	{
@@ -2007,6 +2171,19 @@ void R_CreatePipelineLayouts ()
 			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
 		GL_SetObjectName ((uint64_t)vulkan_globals.sky_pipeline_layout[1].handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "sky_layer_pipeline_layout");
 		vulkan_globals.sky_pipeline_layout[1].push_constant_range = push_constant_range;
+
+		// A sky with clouds that are a volume: the far layer, the clouds' cells, their curls, and how they are to be drawn
+		VkDescriptorSetLayout sky_cloud_descriptor_set_layouts[4] = {
+			vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle,
+			vulkan_globals.ubo_set_layout.handle};
+		pipeline_layout_create_info.setLayoutCount = countof (sky_cloud_descriptor_set_layouts);
+		pipeline_layout_create_info.pSetLayouts = sky_cloud_descriptor_set_layouts;
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.sky_cloud_pipeline_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.sky_cloud_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "sky_cloud_pipeline_layout");
+		vulkan_globals.sky_cloud_pipeline_layout.push_constant_range = push_constant_range;
+		vulkan_globals.sky_cloud_pipeline_layout.mboit_input_attachment_set = -1;
 	}
 
 	{
@@ -2017,7 +2194,7 @@ void R_CreatePipelineLayouts ()
 
 		ZEROED_STRUCT (VkPushConstantRange, push_constant_range);
 		push_constant_range.offset = 0;
-		push_constant_range.size = 2 * sizeof (float);
+		push_constant_range.size = 4 * sizeof (float);
 		push_constant_range.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
 		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
@@ -2145,7 +2322,7 @@ void R_CreatePipelineLayouts ()
 
 		ZEROED_STRUCT (VkPushConstantRange, push_constant_range);
 		push_constant_range.offset = 0;
-		push_constant_range.size = 3 * sizeof (uint32_t) + 10 * sizeof (float);
+		push_constant_range.size = 3 * sizeof (uint32_t) + 18 * sizeof (float);
 		push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
 		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
@@ -2160,6 +2337,40 @@ void R_CreatePipelineLayouts ()
 			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
 		GL_SetObjectName ((uint64_t)vulkan_globals.screen_effects_pipeline.layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "screen_effects_pipeline_layout");
 		vulkan_globals.screen_effects_pipeline.layout.push_constant_range = push_constant_range;
+
+		// Bloom
+		VkDescriptorSetLayout post_bloom_descriptor_set_layouts[1] = {vulkan_globals.post_bloom_set_layout.handle};
+		push_constant_range.size = 6 * sizeof (float);
+		pipeline_layout_create_info.pSetLayouts = post_bloom_descriptor_set_layouts;
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.post_bloom_pipeline.layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.post_bloom_pipeline.layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "post_bloom_pipeline_layout");
+		vulkan_globals.post_bloom_pipeline.layout.push_constant_range = push_constant_range;
+		/* The tent reads one picture and writes one, as a step of the glow does. */
+		vulkan_globals.post_tent_pipeline.layout = vulkan_globals.post_bloom_pipeline.layout;
+
+		// Depth of field
+		VkDescriptorSetLayout post_dof_descriptor_set_layouts[1] = {vulkan_globals.post_dof_set_layout.handle};
+		push_constant_range.size = 13 * sizeof (float);
+		pipeline_layout_create_info.pSetLayouts = post_dof_descriptor_set_layouts;
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.post_dof_pipeline.layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.post_dof_pipeline.layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "post_dof_pipeline_layout");
+		vulkan_globals.post_dof_pipeline.layout.push_constant_range = push_constant_range;
+
+		// How far each point of the picture is, written into its fourth part: the depth of what is drawn to read
+		VkDescriptorSetLayout dof_depth_descriptor_set_layouts[1] = {vulkan_globals.input_attachment_set_layout.handle};
+		push_constant_range.size = 4 * sizeof (float);
+		push_constant_range.stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS;
+		pipeline_layout_create_info.pSetLayouts = dof_depth_descriptor_set_layouts;
+		err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.dof_depth_pipeline_layout.handle);
+		if (err != VK_SUCCESS)
+			Sys_Error ("vkCreatePipelineLayout failed with code %i", (int)err);
+		GL_SetObjectName ((uint64_t)vulkan_globals.dof_depth_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "dof_depth_pipeline_layout");
+		vulkan_globals.dof_depth_pipeline_layout.push_constant_range = push_constant_range;
+		vulkan_globals.dof_depth_pipeline_layout.mboit_input_attachment_set = -1;
 	}
 
 	{
@@ -2648,7 +2859,7 @@ static VkVertexInputAttributeDescription basic_vertex_input_attribute_descriptio
 static VkVertexInputBindingDescription	 basic_vertex_binding_description;
 static VkVertexInputAttributeDescription draw_pic_vertex_input_attribute_descriptions[4];
 static VkVertexInputBindingDescription	 draw_pic_vertex_binding_description;
-static VkVertexInputAttributeDescription world_vertex_input_attribute_descriptions[3];
+static VkVertexInputAttributeDescription world_vertex_input_attribute_descriptions[4];
 static VkVertexInputBindingDescription	 world_vertex_binding_description;
 static VkVertexInputAttributeDescription alias_vertex_input_attribute_descriptions[5];
 static VkVertexInputBindingDescription	 alias_vertex_binding_descriptions[3];
@@ -2680,12 +2891,16 @@ DECLARE_SHADER_MODULE (basic_vert);
 DECLARE_SHADER_MODULE (basic_frag);
 DECLARE_SHADER_MODULE (fte_particles_frag);
 DECLARE_SHADER_MODULE (fte_particles_msaa_frag);
+DECLARE_SHADER_MODULE (volume_vert);
+DECLARE_SHADER_MODULE (volume_frag);
+DECLARE_SHADER_MODULE (volume_msaa_frag);
 DECLARE_SHADER_MODULE (basic_oit_frag);
 DECLARE_SHADER_MODULE (basic_mboit_moment_frag);
 DECLARE_SHADER_MODULE (basic_mboit_composite_frag);
 DECLARE_SHADER_MODULE (basic_mboit_composite_msaa_frag);
 DECLARE_SHADER_MODULE (basic_alphatest_frag);
 DECLARE_SHADER_MODULE (basic_notex_frag);
+DECLARE_SHADER_MODULE (basic_msdf_frag);
 DECLARE_SHADER_MODULE (draw_pic_frag);
 DECLARE_SHADER_MODULE (draw_pic_alphatest_frag);
 DECLARE_SHADER_MODULE (draw_pic_xbr_frag);
@@ -2718,6 +2933,9 @@ DECLARE_SHADER_MODULE (md5_8_vert);
 DECLARE_SHADER_MODULE (md5_debug_vert);
 DECLARE_SHADER_MODULE (sky_layer_vert);
 DECLARE_SHADER_MODULE (sky_layer_frag);
+DECLARE_SHADER_MODULE (sky_cloud_frag);
+DECLARE_SHADER_MODULE (flare_vert);
+DECLARE_SHADER_MODULE (flare_frag);
 DECLARE_SHADER_MODULE (sky_box_frag);
 DECLARE_SHADER_MODULE (sky_cube_vert);
 DECLARE_SHADER_MODULE (sky_cube_frag);
@@ -2743,6 +2961,11 @@ DECLARE_SHADER_MODULE (mboit_resolve_msaa_frag);
 DECLARE_SHADER_MODULE (screen_effects_8bit_comp);
 DECLARE_SHADER_MODULE (screen_effects_10bit_comp);
 DECLARE_SHADER_MODULE (screen_effects_hdr_comp);
+DECLARE_SHADER_MODULE (post_bloom_comp);
+DECLARE_SHADER_MODULE (post_dof_comp);
+DECLARE_SHADER_MODULE (post_tent_comp);
+DECLARE_SHADER_MODULE (dof_depth_frag);
+DECLARE_SHADER_MODULE (dof_depth_msaa_frag);
 DECLARE_SHADER_MODULE (cs_tex_warp_comp);
 DECLARE_SHADER_MODULE (indirect_comp);
 DECLARE_SHADER_MODULE (indirect_clear_comp);
@@ -2883,10 +3106,14 @@ static void R_InitVertexAttributes ()
 		world_vertex_input_attribute_descriptions[2].format = VK_FORMAT_R32G32_SFLOAT;
 		world_vertex_input_attribute_descriptions[2].location = 2;
 		world_vertex_input_attribute_descriptions[2].offset = 20;
+		world_vertex_input_attribute_descriptions[3].binding = 0;
+		world_vertex_input_attribute_descriptions[3].format = VK_FORMAT_R32G32B32_SFLOAT;
+		world_vertex_input_attribute_descriptions[3].location = 3;
+		world_vertex_input_attribute_descriptions[3].offset = 28;
 
 		world_vertex_binding_description.binding = 0;
 		world_vertex_binding_description.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-		world_vertex_binding_description.stride = 28;
+		world_vertex_binding_description.stride = VERTEXSIZE * sizeof (float);
 	}
 
 	{
@@ -3276,14 +3503,19 @@ bool R_ReceiverExperimentalPrepare(uint32_t slot,VkRenderPass pass,uint32_t widt
 	memcpy(a->mapped,&data,sizeof(data));
 	rc_receiver_slot_config_t c={.physical=GL_RadiancePhysicalDevice(),.device=vulkan_globals.device,.memory=&vulkan_globals.memory_properties,
 		.revision=(uint64_t)(uintptr_t)pass ^ ((uint64_t)(uintptr_t)bindings->graphics<<1) ^ (bindings->hardware ? UINT64_C(1)<<63 : 0) ^
-			(texture_filter ? UINT64_C(1)<<62 : 0),
+			(texture_filter ? UINT64_C(1)<<62 : 0) ^ (r_radiance_light_loop.value > 0 ? UINT64_C(1)<<61 : 0) ^
+				(OpenPBR_PipelineVariants () ? UINT64_C(1)<<60 : 0),
 		.width=width,.height=height,.samples=(VkSampleCountFlagBits)R_ReceiverDepthSamples(),.hardware=bindings->hardware,
 		.texture_filter=texture_filter,
 		.full_light=texture_filter && r_radiance_full_light.value>0 && vulkan_globals.sample_count==VK_SAMPLE_COUNT_1_BIT,
 		.soft_shadows=soft_shadows,
+		.split=r_radiance.value>=2,
 		.geometry_enabled=true,.ray_query_enabled=vulkan_globals.ray_query,.nearest=a->sampler,
 		.viewport_buffer=a->buffer,.viewport_range=32,.radiance=bindings->graphics,.cascade=bindings->cascade,.light=bindings->lighting,.cache=R_PipelineCache()};
 	if (!c.revision) c.revision=1;
+	RCReceiverShaders_SetLightLoop(r_radiance_light_loop.value > 0);
+	RCReceiverShaders_SetOpenPBR(OpenPBR_PipelineVariants ());
+	RCReceiverLayouts_SetMaterialLayout(OpenPBR_SetLayout ());
 	for(int i=0;i<3;++i)c.world[i]=vulkan_globals.single_texture_set_layout.handle;
 	c.world[3]=vulkan_globals.mboit_input_attachment_set_layout.handle;
 	c.world[4]=vulkan_globals.bmodel_instances_set_layout.handle;
@@ -3300,7 +3532,7 @@ bool R_ReceiverExperimentalPrepare(uint32_t slot,VkRenderPass pass,uint32_t widt
 		}
 		state[i].rasterization_state.depthBiasEnable=VK_TRUE;
 		state[i].dynamic_states[state[i].dynamic_state.dynamicStateCount++]=VK_DYNAMIC_STATE_DEPTH_BIAS;
-		state[i].vertex_input_state.vertexAttributeDescriptionCount=3;
+		state[i].vertex_input_state.vertexAttributeDescriptionCount=4;
 		state[i].vertex_input_state.pVertexAttributeDescriptions=world_vertex_input_attribute_descriptions;
 		state[i].vertex_input_state.vertexBindingDescriptionCount=1;
 		state[i].vertex_input_state.pVertexBindingDescriptions=&world_vertex_binding_description;
@@ -3347,7 +3579,8 @@ bool R_ReceiverExperimentalModelsPrepare(uint32_t slot,VkRenderPass pass,uint32_
 	rc_receiver_slot_t *s=slot<RC_RECEIVER_LIVE_SLOTS?RCReceiverLive_Get(slot):NULL;
 	if(!s || !s->ready || !s->texture_filter || !pass || s->last_fence)return false;
 	rc_receiver_model_pipelines_t *models=&s->resources.models;
-	uint64_t revision=(uint64_t)(uintptr_t)pass ^ ((uint64_t)subpass<<48) ^ ((uint64_t)s->hardware<<63);
+	const bool openpbr=OpenPBR_PipelineVariants ();
+	uint64_t revision=(uint64_t)(uintptr_t)pass ^ ((uint64_t)subpass<<48) ^ ((uint64_t)s->hardware<<63) ^ ((uint64_t)openpbr<<62);
 	if(!revision)revision=1;
 	if(models->attempted_revision==revision)return models->device && models->forward_pass==pass && models->forward_subpass==subpass;
 	models->attempted_revision=revision;
@@ -3358,8 +3591,24 @@ bool R_ReceiverExperimentalModelsPrepare(uint32_t slot,VkRenderPass pass,uint32_
 #define MODEL_MODULE(dst,name) do { dst=R_TryCreateShaderModule(name##_spv,name##_spv_size,#name);if(!dst)goto cleanup; } while(0)
 	MODEL_MODULE(vertex[0],alias_radiance_vert);MODEL_MODULE(vertex[1],md5_radiance_vert);MODEL_MODULE(vertex[2],md5_8_radiance_vert);
 	MODEL_MODULE(prepass[0],radiance_receiver_model_frag);MODEL_MODULE(prepass[1],radiance_receiver_model_alphatest_frag);
-	if(s->full_light) {
-		MODEL_MODULE(forward[0],alias_receiver_forward_lit_frag);MODEL_MODULE(forward[1],alias_receiver_forward_lit_alphatest_frag);
+	if(openpbr) {
+		if(s->full_light) {
+			if(s->hardware) {
+				MODEL_MODULE(forward[0],alias_receiver_forward_lit_rt_pbr_frag);MODEL_MODULE(forward[1],alias_receiver_forward_lit_rt_alphatest_pbr_frag);
+			} else {
+				MODEL_MODULE(forward[0],alias_receiver_forward_lit_pbr_frag);MODEL_MODULE(forward[1],alias_receiver_forward_lit_alphatest_pbr_frag);
+			}
+		} else if(s->hardware) {
+			MODEL_MODULE(forward[0],alias_receiver_forward_fast_rt_pbr_frag);MODEL_MODULE(forward[1],alias_receiver_forward_fast_rt_alphatest_pbr_frag);
+		} else {
+			MODEL_MODULE(forward[0],alias_receiver_forward_fast_sw_pbr_frag);MODEL_MODULE(forward[1],alias_receiver_forward_fast_sw_alphatest_pbr_frag);
+		}
+	} else if(s->full_light) {
+		if(s->hardware) {
+			MODEL_MODULE(forward[0],alias_receiver_forward_lit_rt_frag);MODEL_MODULE(forward[1],alias_receiver_forward_lit_rt_alphatest_frag);
+		} else {
+			MODEL_MODULE(forward[0],alias_receiver_forward_lit_frag);MODEL_MODULE(forward[1],alias_receiver_forward_lit_alphatest_frag);
+		}
 	} else if(s->hardware) {
 		MODEL_MODULE(forward[0],alias_receiver_forward_fast_rt_frag);MODEL_MODULE(forward[1],alias_receiver_forward_fast_rt_alphatest_frag);
 	} else {
@@ -3394,6 +3643,7 @@ bool R_ReceiverExperimentalModelsPrepare(uint32_t slot,VkRenderPass pass,uint32_
 		 vulkan_globals.mboit_input_attachment_set_layout.handle,VK_NULL_HANDLE},
 		{vulkan_globals.single_texture_set_layout.handle,vulkan_globals.single_texture_set_layout.handle,vulkan_globals.ubo_set_layout.handle,
 		 vulkan_globals.joints_buffer_set_layout.handle,vulkan_globals.mboit_input_attachment_set_layout.handle}};
+	RCReceiverModelPipelines_SetMaterialLayout(OpenPBR_SetLayout ());
 	ready=RCReceiverModelPipelines_Create(models,vulkan_globals.device,R_PipelineCache(),sets,bindings.graphics,
 		s->resources.descriptors.layouts[2],s->resources.targets.pass,pass,subpass,pre,fwd);
 	models->attempted_revision=revision;
@@ -3548,8 +3798,17 @@ void R_PipelineCacheShutdown (void)
 {
 	if (!pipeline_cache) { pipeline_cache_attempted = false; return; }
 	size_t size = 0;
-	if (pipeline_cache_path[0] && vkGetPipelineCacheData (vulkan_globals.device, pipeline_cache, &size, NULL) == VK_SUCCESS &&
-		size >= sizeof (VkPipelineCacheHeaderVersionOne) && size <= PIPELINE_CACHE_LIMIT)
+	bool queried = pipeline_cache_path[0] && vkGetPipelineCacheData (vulkan_globals.device, pipeline_cache, &size, NULL) == VK_SUCCESS;
+	/* Caches only grow: entries for shaders edited away are never dropped. Once
+	 * past the limit, keeping the old file would freeze it and recompile every
+	 * newer pipeline on each launch. Drop it so the next launch saves a cache of
+	 * only the pipelines it uses. */
+	if (queried && size > PIPELINE_CACHE_LIMIT)
+	{
+		Sys_Printf ("Vulkan pipeline cache exceeded %u MiB; discarding it, next launch rebuilds it\n", PIPELINE_CACHE_LIMIT >> 20);
+		Sys_remove (pipeline_cache_path);
+	}
+	else if (queried && size >= sizeof (VkPipelineCacheHeaderVersionOne))
 	{
 		void *data = malloc (size);
 		if (data && vkGetPipelineCacheData (vulkan_globals.device, pipeline_cache, &size, data) == VK_SUCCESS)
@@ -3810,6 +4069,21 @@ static bool R_CreateBasicPipelines ()
 			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_EDITOR_DEPTH][stage][variant], &infos, vulkan_globals.basic_pipeline_layout, "editor_depth");
 			infos.depth_stencil_state.depthWriteEnable = VK_FALSE;
 			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_EDITOR_DEPTH_READ][stage][variant], &infos, vulkan_globals.basic_pipeline_layout, "editor_depth_read");
+			/* The editor's world faces with their materials: textured and
+			 * opaque, with depth, seen from either side. */
+			infos.depth_stencil_state.depthWriteEnable = VK_TRUE;
+			infos.blend_attachment_states[0].blendEnable = VK_FALSE;
+			infos.rasterization_state.cullMode = VK_CULL_MODE_NONE;
+			infos.shader_stages[1].module = basic_alphatest_frag_module;
+			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_EDITOR_TEXTURED][stage][variant], &infos, vulkan_globals.basic_pipeline_layout, "editor_textured");
+			infos.depth_stencil_state.depthWriteEnable = VK_FALSE;
+			infos.blend_attachment_states[0].blendEnable = VK_TRUE;
+			infos.rasterization_state.cullMode = VK_CULL_MODE_BACK_BIT;
+			/* Distance-field UI text: textured, blended, no depth. */
+			infos.depth_stencil_state.depthTestEnable = VK_FALSE;
+			infos.skip_ssao_stencil = false;
+			infos.shader_stages[1].module = basic_msdf_frag_module;
+			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_BASIC_MSDF_BLEND][stage][variant], &infos, vulkan_globals.basic_pipeline_layout, "basic_msdf_blend");
 		}
 	}
 
@@ -4055,6 +4329,195 @@ static bool R_CreateFTEParticlesPipelines ()
 
 /*
 ===============
+R_CreateVolumePipelines
+
+What hangs in the air is drawn over the whole view where the soft particles
+are, with the depth of what has been drawn to read: it is laid over that as
+light with how much it hides.
+===============
+*/
+static bool R_CreateVolumePipelines ()
+{
+	pipeline_create_infos_t base, infos;
+	R_InitDefaultStates (&base);
+
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
+	base.vertex_input_state.vertexAttributeDescriptionCount = 0;
+	base.vertex_input_state.pVertexAttributeDescriptions = NULL;
+	base.vertex_input_state.vertexBindingDescriptionCount = 0;
+	base.vertex_input_state.pVertexBindingDescriptions = NULL;
+	base.blend_attachment_states[0].blendEnable = VK_TRUE;
+	base.blend_attachment_states[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	base.blend_attachment_states[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+	const uint32_t				   specialization_data[] = {vulkan_globals.sample_count};
+	const VkSpecializationMapEntry specialization_entries[] = {{0, 0, sizeof (uint32_t)}};
+	const VkSpecializationInfo	   specialization = {
+			.mapEntryCount = countof (specialization_entries),
+			.pMapEntries = specialization_entries,
+			.dataSize = sizeof (specialization_data),
+			.pData = specialization_data,
+	};
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
+		R_CopyPipelineCreateInfos (&infos, &base);
+		R_SetPipelineRenderPassVariant (&infos, SUBPASS_FTE_PARTICLES, variant);
+		infos.shader_stages[0].module = volume_vert_module;
+		infos.shader_stages[1].module = vulkan_globals.sample_count > VK_SAMPLE_COUNT_1_BIT ? volume_msaa_frag_module : volume_frag_module;
+		infos.shader_stages[1].pSpecializationInfo = &specialization;
+		R_CreateGraphicsPipeline (&vulkan_globals.volume_pipelines[variant], &infos, vulkan_globals.volume_pipeline_layout, variant ? "volume_main_oit" : "volume");
+	}
+
+	/* A lens flare is squares of light added to all that has been drawn: the last thing of all. */
+	R_InitDefaultStates (&base);
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
+	base.blend_attachment_states[0].blendEnable = VK_TRUE;
+	base.blend_attachment_states[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	base.blend_attachment_states[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
+		R_CopyPipelineCreateInfos (&infos, &base);
+		R_SetPipelineRenderPassVariant (&infos, SUBPASS_FTE_PARTICLES, variant);
+		infos.shader_stages[0].module = flare_vert_module;
+		infos.shader_stages[1].module = flare_frag_module;
+		R_CreateGraphicsPipeline (&vulkan_globals.flare_pipelines[variant], &infos, vulkan_globals.flare_pipeline_layout, variant ? "flare_main_oit" : "flare");
+	}
+
+	/* How far each point is goes into the picture's fourth part and nowhere else: over the whole view, last of all. */
+	R_InitDefaultStates (&base);
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
+	base.vertex_input_state.vertexAttributeDescriptionCount = 0;
+	base.vertex_input_state.pVertexAttributeDescriptions = NULL;
+	base.vertex_input_state.vertexBindingDescriptionCount = 0;
+	base.vertex_input_state.pVertexBindingDescriptions = NULL;
+	base.blend_attachment_states[0].colorWriteMask = VK_COLOR_COMPONENT_A_BIT;
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
+		R_CopyPipelineCreateInfos (&infos, &base);
+		R_SetPipelineRenderPassVariant (&infos, SUBPASS_FTE_PARTICLES, variant);
+		infos.shader_stages[0].module = volume_vert_module;
+		infos.shader_stages[1].module = vulkan_globals.sample_count > VK_SAMPLE_COUNT_1_BIT ? dof_depth_msaa_frag_module : dof_depth_frag_module;
+		infos.shader_stages[1].pSpecializationInfo = &specialization;
+		R_CreateGraphicsPipeline (&vulkan_globals.dof_depth_pipelines[variant], &infos, vulkan_globals.dof_depth_pipeline_layout, variant ? "dof_depth_main_oit" : "dof_depth");
+	}
+	return true;
+}
+
+/*
+===============
+R_CreateGodRayPipelines
+
+The sun's light scattered toward the eye, over the picture. Their layout reads
+the radiance scene's own set, so they can only be made once the ray-traced
+scene, and its descriptor set layout, are up; see r_godrays.c. The shader
+modules are made here and freed again, because the renderer's own are gone
+after startup.
+===============
+*/
+static VkShaderModule R_GodRayShaderModule (const unsigned char *code, int size)
+{
+	if (!code || size <= 0) return VK_NULL_HANDLE;
+	const VkShaderModuleCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)size, .pCode = (const uint32_t *)code};
+	VkShaderModule module = VK_NULL_HANDLE;
+	if (vkCreateShaderModule (vulkan_globals.device, &info, NULL, &module) != VK_SUCCESS) return VK_NULL_HANDLE;
+	return module;
+}
+
+bool R_CreateGodRayPipelines (VkDescriptorSetLayout scene_layout)
+{
+	if (!vulkan_globals.ray_query || !scene_layout || vulkan_globals.godray_pipeline_layout.handle) return false;
+
+	VkShaderModule vert = R_GodRayShaderModule (volume_vert_spv, volume_vert_spv_size);
+	VkShaderModule frag = R_GodRayShaderModule (vulkan_globals.sample_count > VK_SAMPLE_COUNT_1_BIT ? godray_msaa_frag_spv : godray_frag_spv,
+		vulkan_globals.sample_count > VK_SAMPLE_COUNT_1_BIT ? godray_msaa_frag_spv_size : godray_frag_spv_size);
+	if (!vert || !frag)
+	{
+		if (vert) vkDestroyShaderModule (vulkan_globals.device, vert, NULL);
+		if (frag) vkDestroyShaderModule (vulkan_globals.device, frag, NULL);
+		return false;
+	}
+
+	VkDescriptorSetLayout descriptor_set_layouts[3] = {
+		vulkan_globals.ubo_set_layout.handle, vulkan_globals.input_attachment_set_layout.handle, scene_layout};
+
+	ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
+	pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	pipeline_layout_create_info.setLayoutCount = countof (descriptor_set_layouts);
+	pipeline_layout_create_info.pSetLayouts = descriptor_set_layouts;
+
+	VkResult err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.godray_pipeline_layout.handle);
+	if (err != VK_SUCCESS)
+	{
+		Con_Warning ("vkCreatePipelineLayout failed (god_rays) with code %i\n", (int)err);
+		vulkan_globals.godray_pipeline_layout.handle = VK_NULL_HANDLE;
+		vkDestroyShaderModule (vulkan_globals.device, vert, NULL);
+		vkDestroyShaderModule (vulkan_globals.device, frag, NULL);
+		return false;
+	}
+	GL_SetObjectName ((uint64_t)vulkan_globals.godray_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "godray_pipeline_layout");
+	vulkan_globals.godray_pipeline_layout.mboit_input_attachment_set = -1;
+
+	pipeline_create_infos_t base, infos;
+	R_InitDefaultStates (&base);
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
+	base.vertex_input_state.vertexAttributeDescriptionCount = 0;
+	base.vertex_input_state.pVertexAttributeDescriptions = NULL;
+	base.vertex_input_state.vertexBindingDescriptionCount = 0;
+	base.vertex_input_state.pVertexBindingDescriptions = NULL;
+	/* Light is added to what is there; what is behind it is not darkened. */
+	base.blend_attachment_states[0].blendEnable = VK_TRUE;
+	base.blend_attachment_states[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	base.blend_attachment_states[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	base.blend_attachment_states[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+
+	const uint32_t				   specialization_data[] = {vulkan_globals.sample_count};
+	const VkSpecializationMapEntry specialization_entries[] = {{0, 0, sizeof (uint32_t)}};
+	const VkSpecializationInfo	   specialization = {
+			.mapEntryCount = countof (specialization_entries),
+			.pMapEntries = specialization_entries,
+			.dataSize = sizeof (specialization_data),
+			.pData = specialization_data,
+	};
+	bool created = true;
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
+		R_CopyPipelineCreateInfos (&infos, &base);
+		R_SetPipelineRenderPassVariant (&infos, SUBPASS_FTE_PARTICLES, variant);
+		infos.shader_stages[0].module = vert;
+		infos.shader_stages[1].module = frag;
+		infos.shader_stages[1].pSpecializationInfo = &specialization;
+		if (!R_TryCreateGraphicsPipeline (&vulkan_globals.godray_pipelines[variant], &infos, vulkan_globals.godray_pipeline_layout,
+				variant ? "god_rays_main_oit" : "god_rays"))
+			created = false;
+	}
+	vkDestroyShaderModule (vulkan_globals.device, vert, NULL);
+	vkDestroyShaderModule (vulkan_globals.device, frag, NULL);
+	if (!created) R_DestroyGodRayPipelines ();
+	return created;
+}
+
+void R_DestroyGodRayPipelines (void)
+{
+	if (!vulkan_globals.device) return;
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
+		if (vulkan_globals.godray_pipelines[variant].handle != VK_NULL_HANDLE)
+			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.godray_pipelines[variant].handle, NULL);
+		memset (&vulkan_globals.godray_pipelines[variant], 0, sizeof (vulkan_globals.godray_pipelines[variant]));
+	}
+	if (vulkan_globals.godray_pipeline_layout.handle != VK_NULL_HANDLE)
+		vkDestroyPipelineLayout (vulkan_globals.device, vulkan_globals.godray_pipeline_layout.handle, NULL);
+	memset (&vulkan_globals.godray_pipeline_layout, 0, sizeof (vulkan_globals.godray_pipeline_layout));
+}
+
+/*
+===============
 R_CreateSpritesPipelines
 ===============
 */
@@ -4114,16 +4577,20 @@ static bool R_CreateSkyPipelines ()
 		pipeline_create_infos_t base;
 		R_InitDefaultStates (&base);
 
-		if (i) // indirect vertex buffer has stride 28 (world) instead of 24 (basic)
+		if (i) // indirect vertex buffer has the world stride instead of 24 (basic)
 		{
-			base.vertex_input_state.vertexAttributeDescriptionCount = 3;
+			base.vertex_input_state.vertexAttributeDescriptionCount = 4;
 			base.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
 			base.vertex_input_state.vertexBindingDescriptionCount = 1;
 			base.vertex_input_state.pVertexBindingDescriptions = &world_vertex_binding_description;
 		}
 
 		base.depth_stencil_state.depthTestEnable = VK_TRUE;
-		base.depth_stencil_state.depthWriteEnable = VK_TRUE;
+		/* The sky is a backdrop at infinity: it is hidden by the opaque world
+		 * in front of it, but must not leave its own depth at the BSP sky
+		 * surface, or transparent surfaces between that surface and the
+		 * visible skybox would depth-fail and vanish. */
+		base.depth_stencil_state.depthWriteEnable = VK_FALSE;
 
 		pipeline_create_infos_t infos;
 		for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
@@ -4175,11 +4642,21 @@ static bool R_CreateSkyPipelines ()
 				&vulkan_globals.sky_layer_pipeline[variant][i], &infos, vulkan_globals.sky_pipeline_layout[1],
 				va (i ? "sky_layer_indirect%s" : "sky_layer%s", pass_suffix));
 
+			// The same sky with its near layer a volume of clouds
+			infos.shader_stages[1].module = sky_cloud_frag_module;
+			R_CreateGraphicsPipeline (
+				&vulkan_globals.sky_cloud_pipeline[variant][i], &infos, vulkan_globals.sky_cloud_pipeline_layout,
+				va (i ? "sky_cloud_indirect%s" : "sky_cloud%s", pass_suffix));
+
 			if (i == 0)
 			{
 				R_CopyPipelineCreateInfos (&infos, &base);
 				R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
-				infos.depth_stencil_state.depthTestEnable = VK_FALSE;
+				/* The box fills the stencilled sky area, but it sits at the far
+				 * clip: keep its depth test so it never paints over nearer
+				 * geometry (foliage, decals) that lies between the BSP sky
+				 * surface and the visible skybox. */
+				infos.depth_stencil_state.depthTestEnable = VK_TRUE;
 				infos.depth_stencil_state.depthWriteEnable = VK_FALSE;
 				infos.depth_stencil_state.stencilTestEnable = VK_TRUE;
 				infos.depth_stencil_state.front.compareOp = VK_COMPARE_OP_EQUAL;
@@ -4290,7 +4767,7 @@ static bool R_CreateShowTrisPipelines ()
 		R_CopyPipelineCreateInfos (&infos, &base);
 		R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
 		infos.shader_stages[0].module = world_vert_module;
-		infos.vertex_input_state.vertexAttributeDescriptionCount = 3;
+		infos.vertex_input_state.vertexAttributeDescriptionCount = 4;
 		infos.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
 		infos.vertex_input_state.vertexBindingDescriptionCount = 1;
 		infos.vertex_input_state.pVertexBindingDescriptions = &world_vertex_binding_description;
@@ -4300,7 +4777,7 @@ static bool R_CreateShowTrisPipelines ()
 		R_CopyPipelineCreateInfos (&infos, &base);
 		R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
 		infos.shader_stages[0].module = world_vert_module;
-		infos.vertex_input_state.vertexAttributeDescriptionCount = 3;
+		infos.vertex_input_state.vertexAttributeDescriptionCount = 4;
 		infos.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
 		infos.vertex_input_state.vertexBindingDescriptionCount = 1;
 		infos.vertex_input_state.pVertexBindingDescriptions = &world_vertex_binding_description;
@@ -4336,7 +4813,7 @@ static bool R_CreateWorldPipelines ()
 	base.rasterization_state.depthBiasEnable = VK_TRUE;
 	base.dynamic_states[base.dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
 
-	base.vertex_input_state.vertexAttributeDescriptionCount = 3;
+	base.vertex_input_state.vertexAttributeDescriptionCount = 4;
 	base.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
 	base.vertex_input_state.vertexBindingDescriptionCount = 1;
 	base.vertex_input_state.pVertexBindingDescriptions = &world_vertex_binding_description;
@@ -4529,6 +5006,9 @@ static bool R_CreateAliasPipelines ()
 
 	base.depth_stencil_state.depthTestEnable = VK_TRUE;
 	base.depth_stencil_state.depthWriteEnable = VK_TRUE;
+	/* Models carry thin, two-sided submeshes (fences, foliage, cloth); a
+	 * material's back face is part of the surface, not hidden geometry. */
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
 
 	base.vertex_input_state.vertexAttributeDescriptionCount = 5;
 	base.vertex_input_state.pVertexAttributeDescriptions = alias_vertex_input_attribute_descriptions;
@@ -4541,15 +5021,17 @@ static bool R_CreateAliasPipelines ()
 	if (!R_CreateEditorModelPipelines (&base, layout, PIPELINE_EDITOR_ALIAS, "alias")) return false;
 
 	/* The stress visualization contains many copies of a single opaque alias
-	 * model. Keep the ordinary alias shader/layout and feed origin and lighting
-	 * as a per-instance vertex stream, reducing them to one indexed draw. */
-	VkVertexInputAttributeDescription instanced_attributes[7];
+	 * model. Keep the ordinary alias shader/layout and feed origin, lighting
+	 * and stretch as a per-instance vertex stream, reducing them to one
+	 * indexed draw. */
+	VkVertexInputAttributeDescription instanced_attributes[8];
 	VkVertexInputBindingDescription instanced_bindings[4];
 	memcpy (instanced_attributes, alias_vertex_input_attribute_descriptions, sizeof (alias_vertex_input_attribute_descriptions));
 	memcpy (instanced_bindings, alias_vertex_binding_descriptions, sizeof (alias_vertex_binding_descriptions));
 	instanced_attributes[5] = (VkVertexInputAttributeDescription){5, 3, VK_FORMAT_R32G32B32_SFLOAT, 0};
 	instanced_attributes[6] = (VkVertexInputAttributeDescription){6, 3, VK_FORMAT_R32G32B32_SFLOAT, 3 * sizeof (float)};
-	instanced_bindings[3] = (VkVertexInputBindingDescription){3, 6 * sizeof (float), VK_VERTEX_INPUT_RATE_INSTANCE};
+	instanced_attributes[7] = (VkVertexInputAttributeDescription){7, 3, VK_FORMAT_R32G32B32_SFLOAT, 6 * sizeof (float)};
+	instanced_bindings[3] = (VkVertexInputBindingDescription){3, 9 * sizeof (float), VK_VERTEX_INPUT_RATE_INSTANCE};
 	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
 	{
 		pipeline_create_infos_t instances;
@@ -4658,6 +5140,8 @@ static bool R_TryCreateMD5PipelineSet (
 
 	base.depth_stencil_state.depthTestEnable = VK_TRUE;
 	base.depth_stencil_state.depthWriteEnable = VK_TRUE;
+	/* Thin, two-sided submeshes are drawn from either side. */
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
 
 	base.vertex_input_state.vertexAttributeDescriptionCount = vertex_attribute_count;
 	base.vertex_input_state.pVertexAttributeDescriptions = vertex_attributes;
@@ -4889,6 +5373,9 @@ static bool R_CreateScreenEffectsPipelines ()
 
 	R_CreateComputePipeline (
 		&vulkan_globals.screen_effects_pipeline, vulkan_globals.scene_hdr_active ? screen_effects_hdr_comp_module : ten_bit ? screen_effects_10bit_comp_module : screen_effects_8bit_comp_module, 0, NULL, "screen_effects", true);
+	R_CreateComputePipeline (&vulkan_globals.post_bloom_pipeline, post_bloom_comp_module, 0, NULL, "post_bloom", true);
+	R_CreateComputePipeline (&vulkan_globals.post_dof_pipeline, post_dof_comp_module, 0, NULL, "post_dof", true);
+	R_CreateComputePipeline (&vulkan_globals.post_tent_pipeline, post_tent_comp_module, 0, NULL, "post_tent", true);
 	return true;
 }
 
@@ -4955,12 +5442,16 @@ static bool R_TryCreateShaderModules ()
 	CREATE_SHADER_MODULE (basic_frag);
 	CREATE_SHADER_MODULE (fte_particles_frag);
 	CREATE_SHADER_MODULE (fte_particles_msaa_frag);
+	CREATE_SHADER_MODULE (volume_vert);
+	CREATE_SHADER_MODULE (volume_frag);
+	CREATE_SHADER_MODULE (volume_msaa_frag);
 	CREATE_SHADER_MODULE (basic_oit_frag);
 	CREATE_SHADER_MODULE (basic_mboit_moment_frag);
 	CREATE_SHADER_MODULE (basic_mboit_composite_frag);
 	CREATE_SHADER_MODULE_COND (basic_mboit_composite_msaa_frag, vulkan_globals.sample_count != VK_SAMPLE_COUNT_1_BIT);
 	CREATE_SHADER_MODULE (basic_alphatest_frag);
 	CREATE_SHADER_MODULE (basic_notex_frag);
+	CREATE_SHADER_MODULE (basic_msdf_frag);
 	CREATE_SHADER_MODULE (draw_pic_frag);
 	CREATE_SHADER_MODULE (draw_pic_alphatest_frag);
 	CREATE_SHADER_MODULE (draw_pic_xbr_frag);
@@ -4993,6 +5484,9 @@ static bool R_TryCreateShaderModules ()
 	CREATE_SHADER_MODULE (md5_debug_vert);
 	CREATE_SHADER_MODULE (sky_layer_vert);
 	CREATE_SHADER_MODULE (sky_layer_frag);
+	CREATE_SHADER_MODULE (sky_cloud_frag);
+	CREATE_SHADER_MODULE (flare_vert);
+	CREATE_SHADER_MODULE (flare_frag);
 	CREATE_SHADER_MODULE (sky_box_frag);
 	CREATE_SHADER_MODULE (sky_cube_vert);
 	CREATE_SHADER_MODULE (sky_cube_frag);
@@ -5029,6 +5523,11 @@ static bool R_TryCreateShaderModules ()
 	CREATE_SHADER_MODULE (screen_effects_8bit_comp);
 	CREATE_SHADER_MODULE (screen_effects_10bit_comp);
 	CREATE_SHADER_MODULE_COND (screen_effects_hdr_comp, vulkan_globals.scene_hdr_active);
+	CREATE_SHADER_MODULE (post_bloom_comp);
+	CREATE_SHADER_MODULE (post_dof_comp);
+	CREATE_SHADER_MODULE (post_tent_comp);
+	CREATE_SHADER_MODULE (dof_depth_frag);
+	CREATE_SHADER_MODULE (dof_depth_msaa_frag);
 	CREATE_SHADER_MODULE (cs_tex_warp_comp);
 	CREATE_SHADER_MODULE (indirect_comp);
 	CREATE_SHADER_MODULE (indirect_clear_comp);
@@ -5073,12 +5572,16 @@ static void R_DestroyShaderModules ()
 	DESTROY_SHADER_MODULE (basic_frag);
 	DESTROY_SHADER_MODULE (fte_particles_frag);
 	DESTROY_SHADER_MODULE (fte_particles_msaa_frag);
+	DESTROY_SHADER_MODULE (volume_vert);
+	DESTROY_SHADER_MODULE (volume_frag);
+	DESTROY_SHADER_MODULE (volume_msaa_frag);
 	DESTROY_SHADER_MODULE (basic_oit_frag);
 	DESTROY_SHADER_MODULE (basic_mboit_moment_frag);
 	DESTROY_SHADER_MODULE (basic_mboit_composite_frag);
 	DESTROY_SHADER_MODULE (basic_mboit_composite_msaa_frag);
 	DESTROY_SHADER_MODULE (basic_alphatest_frag);
 	DESTROY_SHADER_MODULE (basic_notex_frag);
+	DESTROY_SHADER_MODULE (basic_msdf_frag);
 	DESTROY_SHADER_MODULE (draw_pic_frag);
 	DESTROY_SHADER_MODULE (draw_pic_alphatest_frag);
 	DESTROY_SHADER_MODULE (draw_pic_xbr_frag);
@@ -5111,6 +5614,9 @@ static void R_DestroyShaderModules ()
 	DESTROY_SHADER_MODULE (md5_debug_vert);
 	DESTROY_SHADER_MODULE (sky_layer_vert);
 	DESTROY_SHADER_MODULE (sky_layer_frag);
+	DESTROY_SHADER_MODULE (sky_cloud_frag);
+	DESTROY_SHADER_MODULE (flare_vert);
+	DESTROY_SHADER_MODULE (flare_frag);
 	DESTROY_SHADER_MODULE (sky_box_frag);
 	DESTROY_SHADER_MODULE (sky_cube_vert);
 	DESTROY_SHADER_MODULE (sky_cube_frag);
@@ -5136,6 +5642,11 @@ static void R_DestroyShaderModules ()
 	DESTROY_SHADER_MODULE (screen_effects_8bit_comp);
 	DESTROY_SHADER_MODULE (screen_effects_10bit_comp);
 	DESTROY_SHADER_MODULE (screen_effects_hdr_comp);
+	DESTROY_SHADER_MODULE (post_bloom_comp);
+	DESTROY_SHADER_MODULE (post_dof_comp);
+	DESTROY_SHADER_MODULE (post_tent_comp);
+	DESTROY_SHADER_MODULE (dof_depth_frag);
+	DESTROY_SHADER_MODULE (dof_depth_msaa_frag);
 	DESTROY_SHADER_MODULE (cs_tex_warp_comp);
 	DESTROY_SHADER_MODULE (indirect_comp);
 	DESTROY_SHADER_MODULE (indirect_clear_comp);
@@ -5170,6 +5681,7 @@ R_CreatePipelines
 bool R_TryCreatePipelines (void)
 {
 	if (renderer_pipelines_created || active_pipeline_transaction) return false;
+	OpenPBR_LatchPipelines ();
 	pipeline_transaction_t transaction = {0};
 	const float previous_ssao = r_ssao.value;
 	const qboolean previous_ssao_broken = vulkan_globals.ssao_broken;
@@ -5184,7 +5696,7 @@ bool R_TryCreatePipelines (void)
 	R_InitVertexAttributes ();
 
 	if (!R_CreateBasicPipelines () || !R_CreateWarpPipelines () || !R_CreateParticlesPipelines () ||
-		!R_CreateFTEParticlesPipelines () || !R_CreateSpritesPipelines () || !R_CreateSkyPipelines () ||
+		!R_CreateFTEParticlesPipelines () || !R_CreateVolumePipelines () || !R_CreateSpritesPipelines () || !R_CreateSkyPipelines () ||
 		!R_CreateShowTrisPipelines () || !R_CreateWorldPipelines () || !R_CreateAliasPipelines () ||
 		!R_CreateMD5Pipelines () || !R_CreatePostprocessPipelines () || !R_CreateScreenEffectsPipelines () ||
 		!R_CreateUpdateLightmapPipelines () || !R_CreateIndirectComputePipelines () ||
@@ -5228,6 +5740,7 @@ void R_DestroyPipelines (void)
 	R_RadianceReset ("renderer resources being recreated");
 	/* The caller has waited for the device before destroying frame resources. */
 	R_ECSGPUShutdown ();
+	R_GodRays_Shutdown ();
 	vkDestroyPipeline (vulkan_globals.device, ssao_mip_pipeline.handle, NULL);
 	ssao_mip_pipeline.handle = VK_NULL_HANDLE;
 	vkDestroyPipeline (vulkan_globals.device, ssao_prepare_pipeline.handle, NULL);
@@ -5309,6 +5822,15 @@ void R_DestroyPipelines (void)
 		}
 	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
 	{
+		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.volume_pipelines[variant].handle, NULL);
+		vulkan_globals.volume_pipelines[variant].handle = VK_NULL_HANDLE;
+		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.flare_pipelines[variant].handle, NULL);
+		vulkan_globals.flare_pipelines[variant].handle = VK_NULL_HANDLE;
+		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.dof_depth_pipelines[variant].handle, NULL);
+		vulkan_globals.dof_depth_pipelines[variant].handle = VK_NULL_HANDLE;
+	}
+	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
+	{
 		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.sprite_pipeline[variant].handle, NULL);
 		vulkan_globals.sprite_pipeline[variant].handle = VK_NULL_HANDLE;
 	}
@@ -5331,6 +5853,8 @@ void R_DestroyPipelines (void)
 			vulkan_globals.sky_cube_pipeline[variant][i].handle = VK_NULL_HANDLE;
 			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.sky_layer_pipeline[variant][i].handle, NULL);
 			vulkan_globals.sky_layer_pipeline[variant][i].handle = VK_NULL_HANDLE;
+			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.sky_cloud_pipeline[variant][i].handle, NULL);
+			vulkan_globals.sky_cloud_pipeline[variant][i].handle = VK_NULL_HANDLE;
 		}
 		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.sky_box_pipeline[variant].handle, NULL);
 		vulkan_globals.sky_box_pipeline[variant].handle = VK_NULL_HANDLE;
@@ -5384,6 +5908,12 @@ void R_DestroyPipelines (void)
 	}
 	vkDestroyPipeline (vulkan_globals.device, vulkan_globals.screen_effects_pipeline.handle, NULL);
 	vulkan_globals.screen_effects_pipeline.handle = VK_NULL_HANDLE;
+	vkDestroyPipeline (vulkan_globals.device, vulkan_globals.post_bloom_pipeline.handle, NULL);
+	vulkan_globals.post_bloom_pipeline.handle = VK_NULL_HANDLE;
+	vkDestroyPipeline (vulkan_globals.device, vulkan_globals.post_dof_pipeline.handle, NULL);
+	vulkan_globals.post_dof_pipeline.handle = VK_NULL_HANDLE;
+	vkDestroyPipeline (vulkan_globals.device, vulkan_globals.post_tent_pipeline.handle, NULL);
+	vulkan_globals.post_tent_pipeline.handle = VK_NULL_HANDLE;
 
 	vkDestroyPipeline (vulkan_globals.device, vulkan_globals.cs_tex_warp_pipeline.handle, NULL);
 	vulkan_globals.cs_tex_warp_pipeline.handle = VK_NULL_HANDLE;
@@ -5466,6 +5996,8 @@ void R_Init (void)
 {
 	cmd_function_t *cmd;
 	R_RadianceInit ();
+	OpenPBR_Init ();
+	R_GodRays_Init ();
 
 	Cmd_AddCommand ("timerefresh", R_TimeRefresh_f);
 	Cmd_AddCommand ("meshlet_stats", R_MeshletStats_f);
@@ -5482,6 +6014,7 @@ void R_Init (void)
 
 	Cvar_RegisterVariable (&r_fullbright);
 	Cvar_RegisterVariable (&r_lightmap);
+	Cvar_RegisterVariable (&r_screenshot_after);
 	Cvar_RegisterVariable (&r_drawentities);
 	Cvar_RegisterVariable (&r_drawviewmodel);
 	Cvar_RegisterVariable (&r_wateralpha);
@@ -5514,6 +6047,8 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_entdlightscale);
 	Cvar_RegisterVariable (&r_oldskyleaf);
 	Cvar_RegisterVariable (&r_drawworld);
+	Cvar_RegisterVariable (&r_world_smooth_normals);
+	Cvar_RegisterVariable (&r_world_smooth_angle);
 	Cvar_RegisterVariable (&r_showtris);
 	Cvar_RegisterVariable (&r_ecs_batch);
 	Cvar_RegisterVariable (&r_ecs_gpu_cull);

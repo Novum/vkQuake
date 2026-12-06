@@ -46,6 +46,7 @@ typedef enum
 	TEXPREF_WARPIMAGE       = 0x0800,   // resize this texture when warpimagesize changes
 	TEXPREF_PREMULTIPLY     = 0x1000,   // rgb = rgb*a; a=a;
 	TEXPREF_ALPHAPIXELS     = 0x2000,   // has demonstratable alpha pixels, mostly used for md3/md5
+	TEXPREF_ALPHACUTOUT     = 0x4000,   // with ALPHAPIXELS: every pixel is fully opaque or fully transparent
 } textureflags_t;
 // clang-format on
 
@@ -61,19 +62,23 @@ enum srcformat
 
 typedef struct glheapallocation_s glheapallocation_t;
 
+/* Room for "textures/<map>/<material>_normal": a material's name may be 255
+ * characters with folders (texture_names.h), a map's 63. */
+#define TEXMGR_NAME_MAX 352
+
 typedef struct gltexture_s
 {
 	// managed by texture manager
 	struct gltexture_s *next;
 	qmodel_t		   *owner;
 	// managed by image loading
-	char				name[64];
+	char				name[TEXMGR_NAME_MAX];
 	unsigned int		path_id; // path id of the game directory
 								 // that owner came from, if owner != NULL, else 0
 	unsigned int		width;	 // size of image as it exists in opengl
 	unsigned int		height;	 // size of image as it exists in opengl
 	textureflags_t		flags;
-	char				source_file[MAX_QPATH]; // relative filepath to data source, or "" if source is in memory
+	char				source_file[TEXMGR_NAME_MAX]; // relative filepath to data source, or "" if source is in memory
 	src_offset_t		source_offset;			// byte offset into file, or memory address
 	enum srcformat		source_format;			// format of pixel data (indexed, lightmap, or rgba)
 	unsigned int		source_width;			// size of image in source data
@@ -89,6 +94,12 @@ typedef struct gltexture_s
 	VkDescriptorSet		descriptor_set;
 	VkFramebuffer		frame_buffer;
 	VkDescriptorSet		storage_descriptor_set;
+	unsigned short		openpbr; // OpenPBR material index, 0 for the default (openpbr.c)
+	// A texture loaded with TexMgr_LoadImageFile has its image, view and descriptor set from here: every texture of the
+	// same file contents and flags has the same ones, and they change as mips are brought in and given up. NULL otherwise.
+	struct teximage_s  *shared;
+	struct gltexture_s *shared_next;
+	unsigned int		content_id; // another number whenever the pixels are loaded anew; streaming does not change it
 } gltexture_t;
 
 extern gltexture_t *notexture;
@@ -122,9 +133,32 @@ gltexture_t *TexMgr_LoadImage (
 	qmodel_t *owner, const char *name, int width, int height, enum srcformat format, byte *data, const char *source_file, src_offset_t source_offset,
 	unsigned flags);
 void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants);
+
+// TEXTURE STREAMING
+// A texture of an image file (png, tga, jpg), named as Image_LoadImage takes it. Textures of files with the same
+// contents share one image on the GPU, and one with TEXPREF_MIPMAP keeps only the mips it is drawn at when memory is
+// short. NULL when there is no such file or r_texture_stream is 0: the caller then loads it with TexMgr_LoadImage.
+gltexture_t *TexMgr_LoadImageFile (qmodel_t *owner, const char *name, const char *file, unsigned int min_path_id, unsigned flags);
+// Once a frame, before anything is drawn: brings mips in and gives them up
+void TexMgr_StreamFrame (void);
+void TexMgr_WantShared (gltexture_t *glt, float texels);
+// Says a texture is drawn this frame with its longer side across `texels` pixels of the screen (at one texel to a
+// pixel that is its size; TEXMGR_WANT_FULL for all of it). Its material's maps are wanted the same. From any thread.
+#define TEXMGR_WANT_FULL 65535.0f
+static inline void TexMgr_Want (gltexture_t *glt, float texels)
+{
+	if (glt && (glt->shared || glt->openpbr))
+		TexMgr_WantShared (glt, texels);
+}
+// The pixels across the screen of one unit of a model, where it is nearest: `mvp` is the 4x4 column-major matrix from
+// the model's space to clip space, the sphere bounds what is drawn, and the viewport is `viewport_height` pixels high.
+float TexMgr_PixelsPerUnit (const float *mvp, const float *center, float radius, float viewport_height);
+// One line on how much memory streamed textures hold and how many wait for mips; false when none is streamed
+qboolean TexMgr_StreamStatus (char *text, size_t size);
 void TexMgr_ReloadNobrightImages (void);
 
 void TexMgr_UpdateTextureDescriptorSets (void);
+void TexMgr_AssignOpenPBR (void); // look again for materials of textures that have none
 
 typedef struct glheapstats_s glheapstats_t;
 glheapstats_t				 TexMgr_GetHeapStats (void);

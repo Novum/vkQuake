@@ -43,8 +43,9 @@ vec4 texture(int samplerIndex,vec2 uv){return samplerIndex==0?vec4(.5,.25,.75,sa
 float RC_BounceGain(){return gain;}
 float RC_IndirectDistanceWeight(vec3 p){return 1;}
 bool RC_SampleDiffuseMode(vec3 p,vec3 n,float strength,out vec3 value){++indirectFallback;lastStrength=strength;value=vec3(.7);return true;}
-void RC_EvaluateDirectComponents(vec3 p,vec3 n,out vec3 direct,out vec3 minimum){++directFallback;direct=vec3(.1,.2,-1);minimum=vec3(.3,.1,.2);}
+void RC_EvaluateDirectSided(vec3 p,vec3 n,bool twoSided,out vec3 direct,out vec3 minimum){++directFallback;direct=vec3(.1,.2,-1);minimum=vec3(.3,.1,.2);}
 vec3 RC_CombineDirectIndirect(vec3 direct,vec3 minimum,vec3 indirect){return max(max(direct+indirect,minimum),vec3(0));}
+vec3 RC_SkyAmbient(vec3 n){return vec3(0);}
 /* Compute has no fragment coverage. Record the production discard and stop
  * the same function immediately, leaving the lighting counters observable. */
 #define discard { testDiscarded=true; return vec4(0); }
@@ -115,6 +116,11 @@ void main(){
   * Equal/unknown/same-ID/nonfinite evidence must preserve native behavior. */
  reset(1);push_constants.receiver_token=38;for(int i=0;i<81;++i)positions[i]=vec3(0,0,40);depths[69]=.75;value=AliasFragmentColor();
  ok=ok&&testDiscarded&&indirectFallback==0&&directFallback==0;
+ /* A nearer sample from this same draw is the adjacent triangle at a shared
+  * edge, not an occluder: it must not cut a dashed hole through the model. */
+ reset(1);push_constants.receiver_token=37;for(int i=0;i<81;++i)positions[i]=vec3(0,0,40);
+ depths[69]=.75;ids[69]=uvec2(37,99);value=AliasFragmentColor();
+ ok=ok&&!testDiscarded&&indirectFallback==1&&directFallback==1;
  /* Receiver depth is one sample per pixel, so MSAA must never cull on it. */
  testDiscarded=false;rcLighting.counts.w=32u;value=AliasFragmentColor();ok=ok&&!testDiscarded;
  rcLighting.counts.w=0u;testDiscarded=false;indirectFallback=directFallback=0;

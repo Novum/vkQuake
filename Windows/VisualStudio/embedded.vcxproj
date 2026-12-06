@@ -210,9 +210,17 @@ if errorlevel 1 exit /b 1</Command>
       <FileType>Document</FileType>
       <AdditionalInputs>$(SolutionDir)..\..\Shaders\fte_particles.inc;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\volume.inc;$(SolutionDir)..\..\Shaders\volume_frag.inc;$(SolutionDir)..\..\Shaders\volume_grain.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\fte_particles_msaa.frag">
       <FileType>Document</FileType>
       <AdditionalInputs>$(SolutionDir)..\..\Shaders\fte_particles.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume_msaa.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\volume.inc;$(SolutionDir)..\..\Shaders\volume_frag.inc;$(SolutionDir)..\..\Shaders\volume_grain.inc;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\basic.vert">
       <FileType>Document</FileType>
@@ -221,6 +229,9 @@ if errorlevel 1 exit /b 1</Command>
       <FileType>Document</FileType>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\basic_notex.frag">
+      <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\basic_msdf.frag">
       <FileType>Document</FileType>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\draw_pic.frag">
@@ -250,6 +261,20 @@ if errorlevel 1 exit /b 1</Command>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\indirect_clear.comp">
       <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\post_bloom.comp">
+      <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\post_dof.comp">
+      <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\dof_depth.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\dof_depth_frag.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\dof_depth_msaa.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\dof_depth_frag.inc;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\world_mesh.mesh">
       <FileType>Document</FileType>
@@ -297,6 +322,7 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\postprocess.frag">
       <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\hdr_output.glsl;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\scene_upscale.frag">
       <FileType>Document</FileType>
@@ -601,6 +627,9 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
     <CustomBuild Include="..\..\Shaders\postprocess.vert">
       <FileType>Document</FileType>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume.vert">
+      <FileType>Document</FileType>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\showtris.frag">
       <FileType>Document</FileType>
     </CustomBuild>
@@ -618,6 +647,17 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\sky_layer.frag">
       <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\sky_cloud.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\volume_cloud.inc;$(SolutionDir)..\..\Shaders\volume_grain.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\flare.vert">
+      <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\flare.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\flare.inc;$(SolutionDir)..\..\Shaders\volume_grain.inc;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\sky_layer.vert">
       <FileType>Document</FileType>
@@ -707,7 +747,7 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
       <Command>"$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe" "$(SolutionDir)..\..\Quake\vkquake.pak" "$(SolutionDir)..\..\Misc\vq_pak" "$(SolutionDir)..\..\Misc\vq_pak\vq_pak_contents.txt"
 "$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe" -c "$(SolutionDir)..\..\Quake\vkquake.pak" vkquake.pak "$(SolutionDir)..\..\Quake\embedded_pak.c"</Command>
       <Outputs>$(SolutionDir)..\..\Quake\vkquake.pak;$(SolutionDir)..\..\Quake\embedded_pak.c</Outputs>
-      <AdditionalInputs>$(SolutionDir)..\..\Misc\vq_pak\gfx\conback.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-020.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-000.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-001.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-021.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-148.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\mainmenu2.lmp;$(SolutionDir)..\..\Misc\vq_pak\gfx\p_mods.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\sp_maps.lmp;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m1@c49d.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m2@0caa.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m4@958e.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m2@fbfe.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m3@237a.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m7@10a8.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@63f4.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@76ec.ent;$(SolutionDir)..\..\Misc\vq_pak\default.cfg;$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe;$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe</AdditionalInputs>
+      <AdditionalInputs>$(SolutionDir)..\..\Misc\vq_pak\gfx\conback.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-020.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-000.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-001.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-021.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-148.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\mainmenu2.lmp;$(SolutionDir)..\..\Misc\vq_pak\gfx\p_mods.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\sp_maps.lmp;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m1@c49d.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m2@0caa.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m4@958e.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m2@fbfe.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m3@237a.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m7@10a8.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@63f4.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@76ec.ent;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1.openpbr;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_normal.png;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_orm.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.json;$(SolutionDir)..\..\Misc\vq_pak\default.cfg;$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe;$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe</AdditionalInputs>
     </CustomBuild>
   </ItemGroup>
   <PropertyGroup Label="Globals">

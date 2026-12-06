@@ -15,6 +15,57 @@ static double face_area(const editor_sector_map_t *m,const editor_sector_face_t 
     }
     return .5*sqrt(sum[0]*sum[0]+sum[1]*sum[1]+sum[2]*sum[2]);
 }
+static bool face_share_edge(const editor_sector_map_t *m,const editor_sector_face_t *a,const editor_sector_face_t *b)
+{
+    for(size_t i=0;i<a->num_vertices;++i) {
+        const double *a0=m->vertices[a->vertices[i]].position,*a1=m->vertices[a->vertices[(i+1)%a->num_vertices]].position;
+        for(size_t j=0;j<b->num_vertices;++j) {
+            const double *b0=m->vertices[b->vertices[j]].position,*b1=m->vertices[b->vertices[(j+1)%b->num_vertices]].position;
+            bool same=1,reverse=1;
+            for(int k=0;k<3;++k){same&=fabs(a0[k]-b0[k])<1e-8;same&=fabs(a1[k]-b1[k])<1e-8;
+                reverse&=fabs(a0[k]-b1[k])<1e-8;reverse&=fabs(a1[k]-b0[k])<1e-8;}
+            if(same||reverse)return true;
+        }
+    }
+    return false;
+}
+static bool face_same_plane(const editor_sector_map_t *m,const editor_sector_face_t *a,const editor_sector_face_t *b)
+{
+    const double *p0=m->vertices[a->vertices[0]].position,*p1=m->vertices[a->vertices[1]].position,*p2=m->vertices[a->vertices[2]].position;
+    double u[3],v[3],n[3];
+    for(int k=0;k<3;++k){u[k]=p1[k]-p0[k];v[k]=p2[k]-p0[k];}
+    n[0]=u[1]*v[2]-u[2]*v[1];n[1]=u[2]*v[0]-u[0]*v[2];n[2]=u[0]*v[1]-u[1]*v[0];
+    double len=sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);if(len<1e-12)return false;
+    for(int k=0;k<3;++k)n[k]/=len;
+    for(size_t i=0;i<b->num_vertices;++i){
+        const double *p=m->vertices[b->vertices[i]].position;double d[3];for(int k=0;k<3;++k)d[k]=p[k]-p0[k];
+        double dist=fabs(d[0]*n[0]+d[1]*n[1]+d[2]*n[2]);
+        double mag=sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+        if(dist>1e-6*(1.0+mag))return false;
+    }
+    return true;
+}
+/* Linking must not leave a generated solid remainder split along a diagonal:
+ * every pair of same-source, same-material, coplanar solid fragments that
+ * share an edge is a face the cleanup should have rejoined. */
+static void assert_solid_fragments_joined(const editor_sector_map_t *m)
+{
+    for(size_t s=0;s<m->num_sectors;++s)for(size_t i=0;i<m->sectors[s].num_faces;++i){
+        const editor_sector_face_t *a=&m->sectors[s].faces[i];
+        if(!a->source_group||a->portal_sector!=EDITOR_SECTOR_NO_PORTAL)continue;
+        for(size_t j=i+1;j<m->sectors[s].num_faces;++j){
+            const editor_sector_face_t *b=&m->sectors[s].faces[j];
+            if(!b->source_group||b->portal_sector!=EDITOR_SECTOR_NO_PORTAL||a->source_group!=b->source_group)continue;
+            if(strcmp(a->material,b->material)||!face_same_plane(m,a,b)||!face_share_edge(m,a,b))continue;
+            fprintf(stderr,"stray split solid face: sector %zu faces %zu and %zu group %zu\n",s,i,j,a->source_group);
+            for(size_t k=0;k<a->num_vertices;++k){const double *p=m->vertices[a->vertices[k]].position;
+                fprintf(stderr,"  a[%zu] v%zu %.3f %.3f %.3f\n",k,a->vertices[k],p[0],p[1],p[2]);}
+            for(size_t k=0;k<b->num_vertices;++k){const double *p=m->vertices[b->vertices[k]].position;
+                fprintf(stderr,"  b[%zu] v%zu %.3f %.3f %.3f\n",k,b->vertices[k],p[0],p[1],p[2]);}
+            abort();
+        }
+    }
+}
 static double portal_area(const editor_sector_map_t *m,size_t sector,size_t *count)
 {
     double area=0;*count=0;
@@ -113,7 +164,7 @@ static void concave_case(void)
     for(size_t i=0;i<8;++i) {
         editor_sector_face_t *face=&s->faces[i];face->num_vertices=i<2?6:4;
         face->vertices=calloc(face->num_vertices,sizeof(*face->vertices));assert(face->vertices);
-        face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;strcpy(face->material,"stone1");
+        face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;face->material=EditorSector_Material(&map,"stone1");assert(face->material);
         if(i==0)for(size_t j=0;j<6;++j)face->vertices[j]=5-j;
         else if(i==1)for(size_t j=0;j<6;++j)face->vertices[j]=6+j;
         else {size_t j=i-2,k=(j+1)%6;face->vertices[0]=j;face->vertices[1]=k;face->vertices[2]=k+6;face->vertices[3]=j+6;}
@@ -146,7 +197,7 @@ static void disconnected_openings_case(void)
     for(size_t i=0;i<10;++i) {
         editor_sector_face_t *face=&s->faces[i];face->num_vertices=i<2?8:4;
         face->vertices=calloc(face->num_vertices,sizeof(*face->vertices));assert(face->vertices);
-        face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;strcpy(face->material,"stone1");
+        face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;face->material=EditorSector_Material(&map,"stone1");assert(face->material);
         if(i==0)for(size_t j=0;j<8;++j)face->vertices[j]=7-j;
         else if(i==1)for(size_t j=0;j<8;++j)face->vertices[j]=8+j;
         else {size_t j=i-2,k=(j+1)%8;face->vertices[0]=j;face->vertices[1]=k;face->vertices[2]=k+8;face->vertices[3]=j+8;}
@@ -221,6 +272,7 @@ static void triangulated_wall_case(void)
         double area=portal_area(&linked,0,&na), other=portal_area(&linked,1,&nb);
         assert(na==nb && na>0 && fabs(area-96*128)<1e-6 && fabs(other-area)<1e-6);
         assert(EditorSector_Validate(&linked,error,sizeof error));
+        assert_solid_fragments_joined(&linked);
         assert(EditorSector_Serialize(&linked,&text,&length));
         assert(EditorSector_Parse(&roundtrip,text,length,error,sizeof error));
         assert(fabs(portal_area(&roundtrip,0,&na)-96*128)<1e-6);
@@ -247,7 +299,7 @@ static void adjacent_quads_case(void)
     for(size_t i=0;i<9;++i){
         editor_sector_face_t *f=&s->faces[i];f->num_vertices=i==0?6:4;
         f->vertices=calloc(f->num_vertices,sizeof(*f->vertices));assert(f->vertices);
-        f->portal_sector=f->portal_face=EDITOR_SECTOR_NO_PORTAL;strcpy(f->material,"stone1");
+        f->portal_sector=f->portal_face=EDITOR_SECTOR_NO_PORTAL;f->material=EditorSector_Material(&map,"stone1");assert(f->material);
         if(i==0)for(size_t j=0;j<6;++j)f->vertices[j]=5-j;
         else if(i==1||i==2)memcpy(f->vertices,i==1?first:second,sizeof first);
         else {size_t j=i-3,k=(j+1)%6;f->vertices[0]=j;f->vertices[1]=k;f->vertices[2]=k+6;f->vertices[3]=j+6;}
@@ -264,7 +316,7 @@ static void adjacent_quads_case(void)
         }
         double area=portal_area(&linked,0,&na),other=portal_area(&linked,1,&nb);
         assert(na==nb&&na>0&&fabs(area-128*128)<1e-6&&fabs(other-area)<1e-6);
-        assert(EditorSector_Validate(&linked,error,sizeof error));EditorSector_Free(&linked);
+        assert(EditorSector_Validate(&linked,error,sizeof error));assert_solid_fragments_joined(&linked);EditorSector_Free(&linked);
     }
     /* Four triangles in a strip admit more than one convex quad pairing.
      * A legacy file lacks provenance, so none may be inferred by guessing. */
@@ -277,7 +329,7 @@ static void adjacent_quads_case(void)
     for(size_t i=0;i<4;++i){
         editor_sector_face_t *f=&strip_sector->faces[face_ids[i]];free(f->vertices);
         f->vertices=malloc(sizeof triangles[i]);assert(f->vertices);memcpy(f->vertices,triangles[i],sizeof triangles[i]);
-        f->num_vertices=3;f->portal_sector=f->portal_face=EDITOR_SECTOR_NO_PORTAL;f->source_group=0;strcpy(f->material,"stone1");
+        f->num_vertices=3;f->portal_sector=f->portal_face=EDITOR_SECTOR_NO_PORTAL;f->source_group=0;f->material=EditorSector_Material(&strip,"stone1");assert(f->material);
     }
     assert(EditorSector_Validate(&strip,error,sizeof error));old_format_clone(&old_strip,&strip);
     for(size_t i=0;i<4;++i)assert(old_strip.sectors[0].faces[face_ids[i]].source_group==0);
@@ -301,7 +353,7 @@ static void cleanup_case(void)
     assert(unrelated!=SIZE_MAX);
     assert(EditorSector_LinkFaceRegions(&map,0,1,1,0,error,sizeof error));
     assert(portal_area(&map,0,&na)==256*128 && portal_area(&map,1,&nb)==256*128);
-    assert(na==1&&nb==1);
+    assert(na==1&&nb==1);assert_solid_fragments_joined(&map);
     size_t portal=0;while(map.sectors[0].faces[portal].portal_sector==EDITOR_SECTOR_NO_PORTAL)++portal;
     const editor_sector_face_t *left=&map.sectors[0].faces[portal],*right=&map.sectors[1].faces[left->portal_face];
     assert(left->num_vertices==4&&right->num_vertices==4);
@@ -326,7 +378,7 @@ static void cleanup_case(void)
                 if(map.sectors[1].faces[face].vertices[v]==shared[i])map.sectors[1].faces[face].vertices[v]=replacement;
     }
     assert(EditorSector_LinkPortal(&map,0,1,1,0,error,sizeof error));
-    size_t changes=0;assert(EditorSector_CleanupLinks(&map,&changes,error,sizeof error)&&changes==4);
+    size_t changes=0;assert(EditorSector_CleanupLinks(&map,&changes,error,sizeof error)&&changes==5); /* four welds and one compaction */
     left=&map.sectors[0].faces[1];right=&map.sectors[1].faces[0];
     for(size_t i=0;i<4;++i){bool found=false;for(size_t j=0;j<4;++j)if(left->vertices[i]==right->vertices[j])found=true;assert(found);}
     assert(EditorSector_CleanupLinks(&map,&changes,error,sizeof error)&&changes==0);
@@ -352,7 +404,7 @@ static void cleanup_case(void)
             if(map.sectors[0].faces[face].vertices[i]==middle)authored=true;
     assert(authored);assert(EditorSector_Validate(&map,error,sizeof error));EditorSector_Free(&map);
 }
-static void write_fixture(const char *path,const char *wad,int closed,int stacked,int triangulated)
+static void write_fixture(const char *path,const char *wad,int closed,int stacked,int triangulated,int merged)
 {
     editor_sector_map_t map={0};editor_map_t compiled={0};char error[512]={0};char *text=NULL;size_t length=0,entity;
     const double a[3]={-256,-256,0},b[3]={0,256,192},c[3]={0,-48,0},d[3]={256,48,128};
@@ -368,6 +420,11 @@ static void write_fixture(const char *path,const char *wad,int closed,int stacke
         while(portal<map.sectors[0].num_faces&&map.sectors[0].faces[portal].portal_sector==EDITOR_SECTOR_NO_PORTAL)++portal;
         assert(portal<map.sectors[0].num_faces&&EditorSector_UnlinkPortalGroup(&map,0,portal,error,sizeof error));
     }
+    if(merged){
+        /* The room and the passage as one room: the same space to walk in. */
+        const size_t both[2]={0,1};size_t room;
+        assert(EditorSector_MergeRooms(&map,both,2,&room,error,sizeof error)&&room==0&&map.num_sectors==1);
+    }
     assert(EditorMap_SetProperty(&map.entities.entities[0],"wad",wad));
     assert(EditorMap_AddEntity(&map.entities,"info_player_start",&entity));
     assert(EditorMap_SetProperty(&map.entities.entities[entity],"origin",stacked?"0 0 -80":"-128 0 32"));
@@ -379,14 +436,84 @@ static void write_fixture(const char *path,const char *wad,int closed,int stacke
     assert(fwrite(text,1,length,file)==length&&fclose(file)==0);
     free(text);EditorMap_Free(&compiled);EditorSector_Free(&map);
 }
+/* Rooms in a row along X: a hall, a narrow passage through a doorway in its
+ * wall, and a second hall beyond. Merging the hall with the passage keeps
+ * the opening into the far hall; merging that too leaves one room. */
+static void merge_rooms_case(void)
+{
+    char error[512]={0};editor_sector_map_t map={0};editor_map_t compiled={0};size_t merged=99,count,near_openings,far_openings;
+    const double a[3]={-256,-128,0},b[3]={0,128,128},c[3]={0,-32,0},d[3]={64,32,96},e[3]={64,-128,0},f[3]={320,128,128};
+    setup(&map,a,b,c,d);assert(EditorSector_AddBox(&map,e,f,"stone1",NULL,error,sizeof error));
+    assert(EditorSector_LinkPartialPortal(&map,0,1,1,0,error,sizeof error));
+    assert(EditorSector_LinkPartialPortal(&map,1,1,2,0,error,sizeof error));
+    /* An opening may be made of several polygons. */
+    assert(portal_area(&map,0,&near_openings)==64*96&&portal_area(&map,2,&far_openings)==64*96&&portal_area(&map,1,&count)==2*64*96);
+    assert(near_openings>=1&&far_openings>=1&&count==near_openings+far_openings);
+    size_t hall_walls=map.sectors[0].num_faces-near_openings,passage_walls=map.sectors[1].num_faces-count,far_faces=map.sectors[2].num_faces;
+    const size_t first[2]={1,0};
+    if(!EditorSector_MergeRooms(&map,first,2,&merged,error,sizeof error)){fprintf(stderr,"merge doorway: %s\n",error);abort();}
+    assert(merged==0&&map.num_sectors==2&&map.sectors[0].num_faces==hall_walls+passage_walls+far_openings&&map.sectors[1].num_faces==far_faces);
+    assert(EditorSector_Validate(&map,error,sizeof error));
+    /* The far hall's opening now leads to the merged room, and back. */
+    assert(portal_area(&map,0,&count)==64*96&&count==far_openings&&portal_area(&map,1,&count)==64*96&&count==far_openings);
+    for(size_t face=0;face<map.sectors[1].num_faces;++face)
+        assert(map.sectors[1].faces[face].portal_sector==EDITOR_SECTOR_NO_PORTAL||map.sectors[1].faces[face].portal_sector==0);
+    if(!EditorSector_Compile(&map,&compiled,error,sizeof error)){fprintf(stderr,"compile merged: %s\n",error);abort();}
+    EditorMap_Free(&compiled);
+    const size_t rest[2]={0,1};
+    if(!EditorSector_MergeRooms(&map,rest,2,&merged,error,sizeof error)){fprintf(stderr,"merge all: %s\n",error);abort();}
+    assert(merged==0&&map.num_sectors==1&&portal_area(&map,0,&count)==0&&count==0&&EditorSector_Validate(&map,error,sizeof error));
+    assert(EditorSector_Compile(&map,&compiled,error,sizeof error));EditorMap_Free(&compiled);
+    EditorSector_Free(&map);
+    /* All three at once gives the same room. */
+    setup(&map,a,b,c,d);assert(EditorSector_AddBox(&map,e,f,"stone1",NULL,error,sizeof error));
+    assert(EditorSector_LinkPartialPortal(&map,0,1,1,0,error,sizeof error)&&EditorSector_LinkPartialPortal(&map,1,1,2,0,error,sizeof error));
+    const size_t all[3]={2,0,1};
+    assert(EditorSector_MergeRooms(&map,all,3,&merged,error,sizeof error)&&merged==0&&map.num_sectors==1);
+    assert(map.sectors[0].num_faces==hall_walls+passage_walls+far_faces-far_openings&&EditorSector_Validate(&map,error,sizeof error));
+    /* The halls are only joined through the passage. */
+    EditorSector_Free(&map);
+    setup(&map,a,b,c,d);assert(EditorSector_AddBox(&map,e,f,"stone1",NULL,error,sizeof error));
+    assert(EditorSector_LinkPartialPortal(&map,0,1,1,0,error,sizeof error)&&EditorSector_LinkPartialPortal(&map,1,1,2,0,error,sizeof error));
+    const size_t halls[2]={0,2};
+    assert(!EditorSector_MergeRooms(&map,halls,2,&merged,error,sizeof error)&&strstr(error,"joined by portals")&&map.num_sectors==3);
+    EditorSector_Free(&map);
+}
+/* An opening cuts a face into pieces, and closing it joins them again:
+ * every piece is laid as the whole face was, and so is what they become. */
+static void alignment_case(void)
+{
+    editor_sector_map_t map={0};char error[512]={0};
+    const double a[3]={-128,-128,0},b[3]={0,128,128},c[3]={0,-32,0},d[3]={128,32,96};
+    const editor_sector_alignment_t wall={{8,-16},{2,0.5},30},door={{4,0},{1,1},0};
+    setup(&map,a,b,c,d);
+    assert(EditorSector_SetFaceAlignment(&map,0,1,&wall,error,sizeof error)&&EditorSector_SetFaceAlignment(&map,1,0,&door,error,sizeof error));
+    assert(EditorSector_LinkPartialPortal(&map,0,1,1,0,error,sizeof error)&&EditorSector_Validate(&map,error,sizeof error));
+    size_t pieces[2]={0,0},portals[2]={0,0},first=SIZE_MAX;
+    for(size_t s=0;s<2;++s)for(size_t f=0;f<map.sectors[s].num_faces;++f){const editor_sector_face_t *face=&map.sectors[s].faces[f];bool on=true;
+        for(size_t v=0;v<face->num_vertices;++v)if(map.vertices[face->vertices[v]].position[0]!=0)on=false;
+        editor_sector_alignment_t got;bool aligned=EditorSector_FaceAlignment(face,&got);
+        if(!on){assert(!aligned);continue;}
+        const editor_sector_alignment_t *want=s?&door:&wall;
+        assert(aligned&&!memcmp(&got,want,sizeof(got)));
+        ++pieces[s];if(face->portal_sector!=EDITOR_SECTOR_NO_PORTAL){++portals[s];if(!s&&first==SIZE_MAX)first=f;}}
+    assert(pieces[0]>1&&portals[0]>=1&&portals[0]==portals[1]&&pieces[1]==portals[1]&&first!=SIZE_MAX);
+    assert(EditorSector_UnlinkPortalGroup(&map,0,first,error,sizeof error)&&EditorSector_Validate(&map,error,sizeof error));
+    for(size_t s=0;s<2;++s)for(size_t f=0;f<map.sectors[s].num_faces;++f){const editor_sector_face_t *face=&map.sectors[s].faces[f];bool on=true;
+        for(size_t v=0;v<face->num_vertices;++v)if(map.vertices[face->vertices[v]].position[0]!=0)on=false;
+        editor_sector_alignment_t got;bool aligned=EditorSector_FaceAlignment(face,&got);
+        assert(aligned==on&&(!on||!memcmp(&got,s?&door:&wall,sizeof(got)))&&face->portal_sector==EDITOR_SECTOR_NO_PORTAL);}
+    EditorSector_Free(&map);
+}
 int main(int argc,char **argv)
 {
     if(argc==4&&!strncmp(argv[1],"--write-",8)){
         int open=!strcmp(argv[1],"--write-fixture"),closed=!strcmp(argv[1],"--write-closed"),stacked=!strcmp(argv[1],"--write-stacked"),
-            triangulated=!strcmp(argv[1],"--write-triangulated");
-        assert(open||closed||stacked||triangulated);write_fixture(argv[2],argv[3],closed,stacked,triangulated);return 0;
+            triangulated=!strcmp(argv[1],"--write-triangulated"),merged=!strcmp(argv[1],"--write-merged");
+        assert(open||closed||stacked||triangulated||merged);write_fixture(argv[2],argv[3],closed,stacked,triangulated,merged);return 0;
     }
     assert(argc==1);
+    alignment_case();
     const double a[3]={-128,-128,0},b[3]={0,128,128},c[3]={0,-32,0},d[3]={128,32,96};
     link_case(a,b,c,d,1,0,64*96,0);              /* Smaller vertical doorway. */
     link_case(a,b,c,d,1,0,0,1);                  /* The same portal on an oblique plane. */
@@ -398,6 +525,7 @@ int main(int argc,char **argv)
     reject_case(a,b,coff,doff,1,0);              /* Coplanar but disjoint. */
     reject_case(a,b,c,d,0,0);                    /* Equally oriented faces. */
     existing_portal_case();                      /* Propagate new boundary vertices through existing portal. */
+    merge_rooms_case();                          /* Join linked rooms into one. */
     concave_case();                              /* Portal overlap itself is non-convex. */
     disconnected_openings_case();                /* Unlink leaves a separate opening intact. */
     triangulated_wall_case();                    /* Selecting either triangle links the whole quad. */

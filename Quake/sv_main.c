@@ -23,6 +23,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_main.c -- server main program
 
 #include "quakedef.h"
+#include "sv_nav.h"
+#include "sv_ragdoll.h"
+#include "sv_mannequin.h"
+#include "sv_humanoid.h"
+#include "sv_dialogue.h"
+#include "sv_carry.h"
+#include "sv_character.h"
+#include "sv_stance.h"
 
 server_t		sv;
 server_static_t svs;
@@ -46,6 +54,7 @@ extern cvar_t nomonsters;
  * markers then acquire a separate local visual component. */
 #define SV_ECS_STRESS_MAX_ENTITIES 32768u
 #define SV_ECS_STRESS_SMALL_ENTITIES 1024u
+#define SV_ECS_STRESS_CROWD_ENTITIES 8192u
 static const char sv_ecs_stress_classname[] = "quiver_ecs_stress";
 typedef struct { bool value; } sv_ecs_stress_component_t;
 typedef struct { uint32_t ordinal; } sv_ecs_stress_visual_t;
@@ -55,13 +64,14 @@ static struct
 	ecs_component_t component, visual_component;
 	uint32_t entities;
 	qboolean enabled, visual_enabled, snapshot_ready;
-	func_t ripple_tick;
 	bool expected;
-	double elapsed_ms, ripple_elapsed_ms, ripple_time;
+	double elapsed_ms;
 } sv_ecs_stress;
 /* This cache is written by the server tick and copied by the local client on
  * the same host thread. Render workers consume the client's own copy. */
 static vec3_t sv_ecs_stress_positions[SV_ECS_STRESS_MAX_ENTITIES];
+/* The box each marker is drawn as, or zeroes for the model as it is. */
+static vec3_t sv_ecs_stress_sizes[SV_ECS_STRESS_MAX_ENTITIES];
 /* Never reset across maps: a client may still hold the prior map's revision. */
 static uint64_t sv_ecs_stress_next_revision;
 /* Batch identity changes on every bind, independently of per-tick updates. */
@@ -117,10 +127,24 @@ static void SV_QuiverMapCall (func_t function, qboolean pass_time)
 	pr_global_struct->time = saved_time;
 }
 
+static qboolean SV_ECSStressBind (void);
+static qboolean SV_ECSStressMap (void);
 void SV_QuiverMapTick (void)
 {
-	if (qcvm == &sv.qcvm && sv.active && sv_quiver_script.ready && sv_quiver_script.tick)
+	if (qcvm != &sv.qcvm || !sv.active || !sv_quiver_script.ready)
+		return;
+	if (sv_quiver_script.tick)
 		SV_QuiverMapCall (sv_quiver_script.tick, true);
+	/* Systems follow the map's own script. A load makes the ECS world anew:
+	 * the engine's components are put back first, so that the systems that
+	 * ask for them miss no tick. */
+	if (SV_ECSStressMap () && qcvm->ecs_world && sv_ecs_stress.world != ECS_At (qcvm->ecs_world, 0).world)
+		SV_ECSStressBind ();
+	SV_ECS_Tick (qcvm->time);
+	/* The engine's own systems follow the game's, which set them their goals. */
+	SV_Nav_Tick (host_frametime);
+	SV_Ragdoll_Tick (host_frametime);
+	SV_Stance_Frame ();
 }
 
 static void SV_ECSStressPlace (edict_t *ent, uint32_t ordinal)
@@ -131,12 +155,32 @@ static void SV_ECSStressPlace (edict_t *ent, uint32_t ordinal)
 		ent->v.origin[0] = ((float)(ordinal % 32u) - 15.5f) * 32.0f;
 		ent->v.origin[1] = ((float)(ordinal / 32u) - 15.5f) * 16.0f;
 	}
+	else if (sv_ecs_stress_target == SV_ECS_STRESS_CROWD_ENTITIES)
+	{
+		/* Where game code is expected to put them somewhere of its own. */
+		ent->v.origin[0] = ((float)(ordinal % 128u) - 63.5f) * 8.0f;
+		ent->v.origin[1] = ((float)(ordinal / 128u) - 31.5f) * 8.0f;
+	}
 	else
 	{
 		ent->v.origin[0] = ((float)(ordinal % 256u) - 127.5f) * 4.0f;
 		ent->v.origin[1] = ((float)(ordinal / 256u) - 63.5f) * 4.0f;
 	}
 	ent->v.origin[2] = 160.0f;
+}
+
+/* A marker is drawn where its entity is. Game code that gives the entity a
+ * box (setsize) has the marker drawn as that box: at the box's middle and
+ * stretched to its size. */
+static void SV_ECSStressPublish (const edict_t *ent, uint32_t ordinal)
+{
+	const float size[3] = {ent->v.maxs[0] - ent->v.mins[0], ent->v.maxs[1] - ent->v.mins[1], ent->v.maxs[2] - ent->v.mins[2]};
+	const qboolean boxed = size[0] > 0 && size[1] > 0 && size[2] > 0 && isfinite (size[0] + size[1] + size[2]);
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		sv_ecs_stress_positions[ordinal][axis] = ent->v.origin[axis] + (boxed ? (ent->v.mins[axis] + ent->v.maxs[axis]) * 0.5f : 0);
+		sv_ecs_stress_sizes[ordinal][axis] = boxed ? size[axis] : 0;
+	}
 }
 
 static void SV_ECSStressAttach (edict_t *ent, uint32_t ordinal, qboolean restored)
@@ -153,7 +197,7 @@ static void SV_ECSStressAttach (edict_t *ent, uint32_t ordinal, qboolean restore
 		/* Old saves may contain inert markers from before the script was added. */
 		if (!restored || (ent->v.origin[0] == 0 && ent->v.origin[1] == 0 && ent->v.origin[2] == 0))
 			SV_ECSStressPlace (ent, ordinal);
-		VectorCopy (ent->v.origin, sv_ecs_stress_positions[ordinal]);
+		SV_ECSStressPublish (ent, ordinal);
 	}
 }
 
@@ -182,19 +226,22 @@ static qboolean SV_ECSStressBind (void)
 		Con_Printf ("ECS stress: could not register the test component.\n");
 		return false;
 	}
+	SV_ECS_PublishNative ("StressMarker", sv_ecs_stress.component);
 	/* Do not make a remote server silently depend on an unreplicated local
-	 * rendering path.  The script is opt-in via the separate game progs.dat. */
-	if (!isDedicated && svs.maxclients == 1)
+	 * rendering path.  The markers are for game code that has a system for
+	 * them, which is opt-in via the separate game progs.dat.
+	 * -ecs-ripple-headless has them on a dedicated server too, where nothing
+	 * draws the result: for timing the systems without a window. */
+	if (((!isDedicated && svs.maxclients == 1) || COM_CheckParm ("-ecs-ripple-headless")) &&
+		(SV_ECS_ComponentWanted ("RippleMarker") || SV_ECS_ComponentWanted ("Marker")))
 	{
-		dfunction_t *callback = ED_FindFunction ("quiver_ripple_tick");
-		if (callback)
-		{
-			sv_ecs_stress.ripple_tick = (func_t)(callback - qcvm->functions);
-			sv_ecs_stress.visual_component = ECS_Register (qcvm->ecs_world, sizeof (sv_ecs_stress_visual_t));
-			if (sv_ecs_stress.visual_component == ECS_INVALID_COMPONENT)
-				Sys_Error ("ECS stress: could not register visual component");
-			sv_ecs_stress.visual_enabled = true;
-		}
+		sv_ecs_stress.visual_component = ECS_Register (qcvm->ecs_world, sizeof (sv_ecs_stress_visual_t));
+		if (sv_ecs_stress.visual_component == ECS_INVALID_COMPONENT)
+			Sys_Error ("ECS stress: could not register visual component");
+		sv_ecs_stress.visual_enabled = true;
+		SV_ECS_PublishNative ("RippleMarker", sv_ecs_stress.visual_component);
+		/* The same component by a name that says nothing of what moves it. */
+		SV_ECS_PublishNative ("Marker", sv_ecs_stress.visual_component);
 	}
 
 	/* Restoring a saved game rebuilds the ECS world. Recover its marker
@@ -269,79 +316,33 @@ void SV_ECSStressTick (void)
 	sv_ecs_stress.elapsed_ms += (Sys_DoubleTime () - start) * 1000.0;
 	if (sv_ecs_stress.visual_enabled)
 	{
+		/* The markers were moved by whatever systems the game code has for
+		 * them, earlier in this tick. Publish only a whole set: a marker a
+		 * system freed or one that lost its component leaves no valid frame. */
 		uint32_t vcursor = 0, vslot, vcount = 0;
 		sv_ecs_stress_visual_t *visual;
-		ecs_entity_t entity;
-		double visual_start = Sys_DoubleTime ();
-		sv_ecs_stress.ripple_time = qcvm->time;
-		float saved_time = pr_global_struct->time;
-		int saved_self = pr_global_struct->self, saved_other = pr_global_struct->other;
-		int saved_argc = qcvm->argc;
-		float saved_call_globals[OFS_PARM7 + 3 - OFS_RETURN];
-		memcpy (saved_call_globals, &qcvm->globals[OFS_RETURN], sizeof (saved_call_globals));
 		sv_ecs_stress.snapshot_ready = false;
-		while ((visual = ECS_NextComponentEntityUntil (qcvm->ecs_world, vcursor, (uint32_t)qcvm->num_edicts,
-				sv_ecs_stress.visual_component, &entity)) != NULL)
+		while ((run = ECS_NextComponentRun (qcvm->ecs_world, vcursor, (uint32_t)qcvm->num_edicts,
+				sv_ecs_stress.visual_component, &vslot, &run_count, &run_stride)) != NULL)
 		{
-			vslot = entity.index;
-			edict_t *ent = EDICT_NUM (vslot);
-			uint32_t ordinal = visual->ordinal;
-			vcursor = vslot + 1;
-			if (ordinal >= sv_ecs_stress_target || ent->free)
+			uint32_t i;
+			for (i = 0; i < run_count; ++i, run += run_stride)
 			{
-				++sv_ecs_stress.failures;
-				continue;
+				visual = (sv_ecs_stress_visual_t *)run;
+				edict_t *ent = EDICT_NUM (vslot + i);
+				if (ent->free || visual->ordinal >= sv_ecs_stress_target) break;
+				SV_ECSStressPublish (ent, visual->ordinal);
+				++vcount;
 			}
-			G_INT (OFS_PARM0) = EDICT_TO_PROG (ent);
-			G_FLOAT (OFS_PARM1) = (float)sv_ecs_stress.ripple_time;
-			qcvm->argc = 2;
-			pr_global_struct->self = EDICT_TO_PROG (ent);
-			pr_global_struct->other = EDICT_TO_PROG (qcvm->edicts);
-			pr_global_struct->time = (float)sv_ecs_stress.ripple_time;
-			PR_ExecuteProgram (sv_ecs_stress.ripple_tick);
-			/* ECS_Get performs the same world/generation/aliveness checks as
-			 * ECS_Alive; do not look up the slot twice after every callback. */
-			if (ent->free || !ECS_Get (qcvm->ecs_world, entity, sv_ecs_stress.visual_component))
-			{
-				++sv_ecs_stress.failures;
-				continue;
-			}
-			++vcount;
+			if (i != run_count) break;
+			vcursor = vslot + run_count;
 		}
-		memcpy (&qcvm->globals[OFS_RETURN], saved_call_globals, sizeof (saved_call_globals));
-		qcvm->argc = saved_argc;
-		pr_global_struct->self = saved_self;
-		pr_global_struct->other = saved_other;
-		pr_global_struct->time = saved_time;
-		if (vcount != sv_ecs_stress_target) ++sv_ecs_stress.failures;
-		else
+		if (vcount == sv_ecs_stress_target)
 		{
-			/* Publish only after all callbacks: a later callback can move an
-			 * earlier entity. A partial set is never exposed as a valid frame. */
-			vcursor = vcount = 0;
-			while ((run = ECS_NextComponentRun (qcvm->ecs_world, vcursor, (uint32_t)qcvm->num_edicts,
-					sv_ecs_stress.visual_component, &vslot, &run_count, &run_stride)) != NULL)
-			{
-				uint32_t i;
-				for (i = 0; i < run_count; ++i, run += run_stride)
-				{
-					visual = (sv_ecs_stress_visual_t *)run;
-					edict_t *ent = EDICT_NUM (vslot + i);
-					if (ent->free || visual->ordinal >= sv_ecs_stress_target) break;
-					VectorCopy (ent->v.origin, sv_ecs_stress_positions[visual->ordinal]);
-					++vcount;
-				}
-				if (i != run_count) break;
-				vcursor = vslot + run_count;
-			}
-			if (vcount == sv_ecs_stress_target)
-			{
-				sv_ecs_stress.snapshot_ready = true;
-				SV_ECSStressPublishRevision ();
-			}
-			else ++sv_ecs_stress.failures;
+			sv_ecs_stress.snapshot_ready = true;
+			SV_ECSStressPublishRevision ();
 		}
-		sv_ecs_stress.ripple_elapsed_ms += (Sys_DoubleTime () - visual_start) * 1000.0;
+		else ++sv_ecs_stress.failures;
 	}
 	if (count != sv_ecs_stress_target)
 		++sv_ecs_stress.failures;
@@ -365,12 +366,14 @@ uint64_t SV_ECSStressVisualRevision (void)
 /* Zero means that no stable lifetime is available. */
 
 
-uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, uint32_t capacity)
+uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, vec3_t *sizes, uint32_t capacity)
 {
 	if (!SV_ECSStressVisualRevision ()) return 0;
 	uint32_t count = sv_ecs_stress.entities;
 	if (positions && capacity)
 		memcpy (positions, sv_ecs_stress_positions, sizeof (*positions) * q_min (count, capacity));
+	if (sizes && capacity)
+		memcpy (sizes, sv_ecs_stress_sizes, sizeof (*sizes) * q_min (count, capacity));
 	return count;
 }
 
@@ -388,7 +391,7 @@ static void SV_ECSStressStats_f (void)
 		sv_ecs_stress.ticks ? sv_ecs_stress.elapsed_ms / sv_ecs_stress.ticks : 0.0);
 	if (sv_ecs_stress.visual_enabled)
 		Con_Printf ("ECS ripple: visuals=%u script_mean_ms=%.6f time=%.6f transport=local_snapshot\n", sv_ecs_stress.entities,
-			sv_ecs_stress.ticks ? sv_ecs_stress.ripple_elapsed_ms / sv_ecs_stress.ticks : 0.0, sv_ecs_stress.ripple_time);
+			SV_ECS_ComponentSystemsMeanMs ("RippleMarker"), SV_ECS_LastTickTime ());
 }
 
 /*
@@ -1494,6 +1497,7 @@ void SV_Init (void)
 	extern cvar_t sv_idealpitchscale;
 	extern cvar_t sv_aim;
 	extern cvar_t sv_altnoclip; // johnfitz
+	extern cvar_t sv_use_button;
 
 	// FTE optimized world geometry checks
 	extern cvar_t sv_fte_recursivehullckeck;
@@ -1521,6 +1525,7 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_analyticphysics);
 	Cvar_RegisterVariable (&pr_checkextension);
 	Cvar_RegisterVariable (&sv_altnoclip); // johnfitz
+	Cvar_RegisterVariable (&sv_use_button);
 	Cvar_RegisterVariable (&sv_netsort);
 	Cvar_RegisterVariable (&sv_smoothplatformlerps);
 	Cvar_RegisterVariable (&sv_pext2_maxentities);
@@ -1531,6 +1536,15 @@ void SV_Init (void)
 	Cmd_AddCommand ("pext", SV_Pext_f);
 	Cmd_AddCommand ("sv_protocol", &SV_Protocol_f); // johnfitz
 	Cmd_AddCommand ("ecs_stress_stats", SV_ECSStressStats_f);
+	SV_ECS_Init ();
+	SV_Nav_Init ();
+	SV_Ragdoll_Init ();
+	SV_Mannequin_Init ();
+	SV_Humanoid_Init ();
+	SV_Dialogue_Init ();
+	SV_Carry_Init ();
+	SV_Character_Init ();
+	SV_Stance_Init ();
 
 	for (i = 0; i < MAX_MODELS; i++)
 		q_snprintf (localmodels[i], 8, "*%i", i);
@@ -2095,6 +2109,7 @@ void SV_ConnectClient (int clientnum)
 	{
 		// call the progs to get default spawn parms for the new client
 		PR_ExecuteProgram (pr_global_struct->SetNewParms);
+		SV_Carry_PlayerIsNew (clientnum); // nor does a newcomer have what whoever was here before brought along
 		for (i = 0; i < NUM_TOTAL_SPAWN_PARMS; i++)
 			client->spawn_parms[i] = (&pr_global_struct->parm1)[i];
 	}
@@ -3731,6 +3746,14 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	edict_t	   *ent;
 	int			i, signonsize;
 	qcvm_t	   *vm = qcvm;
+
+	/* The next map's model may sit where this one's did. */
+	SV_Nav_Reset ();
+	SV_Ragdoll_Reset ();
+	SV_Mannequin_Reset ();
+	SV_Humanoid_Reset ();
+	SV_Dialogue_Reset ();
+	SV_Character_Reset ();
 	memset (&sv_ecs_stress, 0, sizeof (sv_ecs_stress));
 	memset (&sv_quiver_script, 0, sizeof (sv_quiver_script));
 	sv_ecs_stress_target = 0;
@@ -3796,7 +3819,10 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	// allocate server memory
 	/* Host_ClearMemory() called above already cleared the whole sv structure */
 	qcvm->max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);  // johnfitz -- max_edicts cvar
-	qcvm->edicts = (edict_t *)Mem_Alloc (ED_EdictAllocSize (qcvm));
+	/* Room for every edict the limit allows; an edict takes memory once it is
+	 * used (ED_Alloc clears it then). */
+	qcvm->edicts_reserved = ED_EdictAllocSize (qcvm);
+	qcvm->edicts = (edict_t *)Mem_Reserve (qcvm->edicts_reserved);
 	if (!qcvm->edicts)
 		Host_Error ("Unable to allocate %i server edicts", qcvm->max_edicts);
 
@@ -3856,6 +3882,8 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 		sv_ecs_stress_target = SV_ECS_STRESS_MAX_ENTITIES;
 	else if (SV_WorldspawnHasKey (qcvm->worldmodel->entities, "_quiver_ecs_stress", "1024"))
 		sv_ecs_stress_target = SV_ECS_STRESS_SMALL_ENTITIES;
+	else if (SV_WorldspawnHasKey (qcvm->worldmodel->entities, "_quiver_ecs_stress", "8192"))
+		sv_ecs_stress_target = SV_ECS_STRESS_CROWD_ENTITIES;
 	if (SV_WorldspawnHasKey (qcvm->worldmodel->entities, "_quiver_script", NULL))
 	{
 		dfunction_t *function = ED_FindFunction ("quiver_map_start");
@@ -3909,6 +3937,10 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	// serverflags are for cross level information (sigils)
 	pr_global_struct->serverflags = svs.serverflags;
 
+	/* What came along from the level before is there for the game code to take up as it says what it has, which it
+	 * does before any entity is spawned. */
+	SV_Carry_LevelBegins (restoring);
+	SV_ECS_ProgsLoaded ();
 	ED_LoadFromFile (qcvm->worldmodel->entities);
 	if (SV_ECSStressMap ())
 	{

@@ -40,6 +40,8 @@ typedef struct view_motion_params_s
 	float bob;				// cl_bob: 0 stills all of this motion
 	float bob_cycle;		// cl_bobcycle: 0 stills the gait
 	float bob_up;			// cl_bobup
+	float bob_intensity;	// v_bob_intensity: how far each step moves the view, 0 for none; breathing is left alone
+	float bob_frequency;	// v_bob_frequency: how many times as often the steps come, 0 for none
 	float roll_angle;		// cl_rollangle: 0 removes all of this roll
 	float breath;			// v_breath
 	float gait;				// v_gait

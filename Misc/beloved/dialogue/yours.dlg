@@ -1,0 +1,72 @@
+# Yours: what was at the end of the hallway. It loves every Quinn there is,
+# means all of it, and cannot be near a thing without the thing becoming
+# less. Everything it says is shown wrong. Being kind to it is how the flat
+# empties: '@ corrupt' is the game being told so.
+
+speaker yours "Yours" color 0.9 0.3 0.4 glitch
+speaker you "Quinn" color 0.85 0.85 0.8
+
+== start
+[if corruption >= 3] -> last
+[if met_yours] -> again
+~ met_yours = 1
+yours (head_tilt, smile): There you are.
+yours (reach, adoring): I have loved you in every place there is a you. I counted them. I did not want to miss one.
+yours (stand, smile): The others each love one of you. I think that is very sweet. I think that is like loving a single hair.
+* What are you? -> what
+* You're frightening me. -> fright
+* (Stay very still.) -> still
+
+== what
+yours (bow, adoring): Yours. That is the whole of what I am. There was more of me once and none of it was about you, so I let it go.
+-> offer
+
+== fright
+yours (slump, hurt): Yes. I am sorry. It is the size of it. I am trying to stand in your room without the room minding.
+yours (head_tilt, neutral): I am not very good at it yet.
+-> offer
+
+== still
+yours (reach, adoring): You do that in all of them. Go still, like something small in grass. I love that. I have loved that eleven thousand times.
+-> offer
+
+== offer
+yours (bow, hurt): May I stay? I will be so quiet. I will only be near.
+* You can stay. -> yes
+* Just for tonight. -> yes
+* No. I'm sorry. No. -> no
+
+== yes
+yours (recoil, adoring): Oh.
+yours (reach, adoring): Thank you. Thank you. I will make room.
+@ corrupt
+-> END
+
+== no
+yours (slump, hurt): I understand.
+yours (stand, neutral): I will wait. I am very good at waiting. I waited through all of the others to get to this one.
+-> END
+
+== again
+yours (head_tilt, smile): You came back. You always come back to see. I love that also.
+[if corruption >= 1] yours (reach, wrong): It is quieter. Do you hear how much quieter? I am making room for us.
+* What are you doing to them? -> doing
+* Stay close to me. -> closer
+* Stop. Please. ~> Don't stop. -> closer
+* (Leave.) -> END
+
+== doing
+yours (shrug, neutral): Nothing. I would never. I am only near them, and they are not built to have me near.
+yours (point, adoring): You are. You are the only thing anywhere that is.
+-> END
+
+== closer
+yours (head_tilt, adoring): Yes.
+yours (stand, smile): You say it in all of them, at the end.
+@ corrupt
+-> END
+
+== last
+yours (reach, wrong): There. Now there is nearly only room for us.
+yours (head_tilt, wrong): The clever one is still here. She is very far along the hall. She is getting further.
+-> END

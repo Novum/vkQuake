@@ -1,0 +1,55 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+/* Integrates the OpenPBR lobes over the light hemisphere and reports their
+ * albedo beside the closed forms the shader uses for ambient light. */
+#include "openpbr.glsl"
+layout(local_size_x = 1) in;
+layout(std430,binding=0) buffer Output { vec4 result[]; };
+const int CASES = 15, VIEWS = 3;
+OpenPBRParams material(int index)
+{
+ OpenPBRParams p;
+ p.base_color=vec3(1); p.base_weight=1; p.base_diffuse_roughness=0; p.base_metalness=0;
+ p.specular_weight=0; p.specular_color=vec3(1); p.specular_roughness=0.5; p.specular_ior=1.5; p.specular_roughness_anisotropy=0;
+ p.subsurface_weight=0; p.subsurface_color=vec3(0.8);
+ p.transmission_weight=0; p.transmission_color=vec3(1); p.transmission_scatter_anisotropy=0;
+ p.coat_weight=0; p.coat_color=vec3(1); p.coat_roughness=0.3; p.coat_roughness_anisotropy=0; p.coat_ior=1.6; p.coat_darkening=1;
+ p.fuzz_weight=0; p.fuzz_color=vec3(1); p.fuzz_roughness=0.5;
+ p.thin_film_weight=0; p.thin_film_thickness=0.5; p.thin_film_ior=1.4;
+ p.emission_luminance=0; p.emission_color=vec3(1);
+ if(index==1) p.specular_weight=1;                                  /* white plastic */
+ if(index==2) { p.specular_weight=1; p.base_metalness=1; }          /* white metal */
+ if(index==3) p.base_diffuse_roughness=1;                           /* rough diffuse */
+ if(index==4) { p.coat_weight=1; p.specular_weight=1; }             /* coated plastic */
+ if(index==5) { p.fuzz_weight=1; p.base_color=vec3(0); }            /* fuzz alone */
+ if(index==6) { p.specular_weight=1; p.base_color=vec3(0); }        /* dielectric specular alone */
+ if(index==7) { p.specular_weight=1; p.base_metalness=1; p.thin_film_weight=1; } /* iridescent metal */
+ if(index==8) { p.specular_weight=1; p.specular_roughness_anisotropy=0.7; p.base_color=vec3(0); } /* anisotropic specular */
+ if(index==9) { p.specular_weight=1; p.base_color=vec3(0.5); p.coat_weight=1; p.coat_color=vec3(0.5); p.fuzz_weight=0.5; } /* everything */
+ if(index==10) { p.specular_weight=1; p.transmission_weight=0.5; }   /* plastic, half of it a sheet that scatters */
+ if(index==11) { p.specular_weight=1; p.transmission_weight=1; }     /* and all of it */
+ if(index==13) { p.specular_weight=1; p.transmission_weight=1; p.transmission_scatter_anisotropy=1; }  /* a sheet that sends all of it across */
+ if(index==14) { p.specular_weight=1; p.transmission_weight=1; p.transmission_scatter_anisotropy=-1; } /* and one that sends all of it back */
+ if(index==12) { p.specular_weight=1; p.base_metalness=1; p.transmission_weight=1; } /* a metal lets nothing through */
+ return p;
+}
+void main() {
+ const float cosines[VIEWS]=float[VIEWS](1.0,0.6,0.25);
+ const int NZ=192, NPHI=384;
+ for(int c=0;c<CASES;++c) for(int v=0;v<VIEWS;++v) {
+  float mu=cosines[v];
+  vec3 N=vec3(0,0,1), V=vec3(sqrt(1.0-mu*mu),0,mu);
+  OpenPBRSurface s=OpenPBR_Prepare(material(c),N,N,vec3(1,0,0),V);
+  vec3 diffuse=vec3(0), specular=vec3(0);
+  for(int i=0;i<NZ;++i) for(int j=0;j<NPHI;++j) {
+   float z=(float(i)+0.5)/float(NZ), phi=2.0*OPBR_PI*(float(j)+0.5)/float(NPHI), r=sqrt(1.0-z*z);
+   vec3 d,sp; OpenPBR_EvaluateLight(s,vec3(r*cos(phi),r*sin(phi),z),true,d,sp);
+   diffuse+=d; specular+=sp;
+  }
+  /* Each sample covers 2 PI / (NZ * NPHI) steradians and the lobes are PI * f * cos. */
+  float weight=2.0/float(NZ*NPHI);
+  result[c*VIEWS+v]=vec4(diffuse.g*weight,specular.g*weight,s.ambient_diffuse.g,s.ambient_specular.g);
+  /* What crosses the surface, after the reflected lobes. */
+  result[(CASES+c)*VIEWS+v]=vec4(s.transmission,0);
+ }
+}

@@ -22,8 +22,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "sv_dialogue.h"
 #include "arch_def.h"
 #include "editor_ui.h"
+#include "model_editor.h"
 #include "editor_controls.h"
 #include "editor.h"
 
@@ -1111,6 +1113,17 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	if (key == K_F9 && key_dest == key_game && Editor_ToggleKey (down && !repeat))
 		return;
 
+	/* The model editor is a screen of its own, and has the keys while it is up: all but those it gives back. */
+	if (ModelEditor_IsActive () && key_dest == key_game)
+	{
+		if (!down && keybindings[key] && keybindings[key][0] == '+')
+		{
+			q_snprintf (cmd, sizeof (cmd), "-%s %i\n", keybindings[key] + 1, key);
+			Cbuf_AddText (cmd);
+		}
+		if (ModelEditor_KeyEvent (key, down)) return;
+	}
+
 	// Continue releasing any gameplay button that was pressed before entering
 	// the editor, while directing editor input away from game bindings.
 	if (EditorUI_IsActive () && key_dest == key_game && key != K_ESCAPE)
@@ -1123,6 +1136,10 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		EditorUI_KeyEvent (key, down);
 		return;
 	}
+
+	/* While someone talks to the player the mouse points at what may be said back. */
+	if (key_dest == key_game && CL_Dialogue_KeyEvent (key, down))
+		return;
 
 	// handle escape specialy, so the user can never unbind it
 	if (key == K_ESCAPE)
@@ -1140,7 +1157,7 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		}
 		if (key_dest == key_game && EditorUI_IsActive () && EditorControls_Cancel ())
 			return;
-		if (key_dest == key_game && EditorUI_IsActive () && EditorUI_CancelKnife ())
+		if (key_dest == key_game && EditorUI_IsActive () && EditorUI_CancelGesture ())
 			return;
 
 		switch (key_dest)
@@ -1265,6 +1282,14 @@ Called by the backend when the user has input a character.
 */
 void Char_Event (int key)
 {
+	if (ModelEditor_IsActive () && key_dest == key_game)
+	{
+		if (key >= 32 && key <= 126 && ModelEditor_WantsText ())
+		{
+			char text[2] = {(char)key, 0}; ModelEditor_TextInput (text);
+		}
+		return;
+	}
 	if (EditorUI_IsActive () && key_dest == key_game)
 	{
 		if (key >= 32 && key <= 126 && EditorControls_WantsText ())
@@ -1327,6 +1352,8 @@ qboolean Key_TextEntry (void)
 	// cause SDL_StartTextInput.
 	if (m_is_quitting)
 		return false;
+	if (ModelEditor_IsActive () && key_dest == key_game)
+		return ModelEditor_WantsText ();
 	if (EditorUI_IsActive () && key_dest == key_game)
 		return EditorControls_WantsText ();
 
@@ -1376,7 +1403,7 @@ void Key_UpdateForDest (void)
 
 	if (cls.state == ca_dedicated)
 		return;
-	if (EditorUI_IsActive () && key_dest == key_game)
+	if ((EditorUI_IsActive () || ModelEditor_IsActive ()) && key_dest == key_game)
 	{
 		forced = false;
 		return;

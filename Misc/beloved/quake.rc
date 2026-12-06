@@ -1,0 +1,6 @@
+// EVERYLOVE: the engine's keys, then this game's own, then whatever the player has chosen.
+exec default.cfg
+exec everylove.cfg
+exec config.cfg
+exec autoexec.cfg
+stuffcmds

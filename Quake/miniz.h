@@ -122,6 +122,7 @@
 
 #if 1   /* QUAKESPASM-SPECIFIC CONFIG: */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef NDEBUG

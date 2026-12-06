@@ -1,5 +1,13 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+/* Receivers lie on visible front faces: skip PVS-hidden lights' rays. */
+#define RC_LIGHT_GRID_HIDDEN 1
+#extension GL_EXT_control_flow_attributes : require
+/* r_radiance_light_loop 1 variants: keep each ray loop one inlined traversal. */
+#if RC_LIGHT_LOOP_V2
+#define RC_DONT_UNROLL [[dont_unroll]]
+#endif
 #ifdef RC_HARDWARE_RAY_QUERY
 #extension GL_EXT_ray_query : require
 #endif
@@ -45,25 +53,29 @@ void main() {
 #endif
  if(status==1u) {
   vec3 p=texelFetch(receiverPosition,pixel,0).xyz;
-  vec3 n=texelFetch(receiverNormal,pixel,0).xyz;
+  vec4 guide=texelFetch(receiverNormal,pixel,0);
+  vec3 n=guide.xyz;
+  /* The prepass marks the receivers of transmissive materials. */
+  bool twoSided=guide.w>0.5;
   bool checker=rcLighting.receiver_filter.y>0.5;
   uint parity=uint((pixel.x+pixel.y)&1);
   if(!checker || parity==0u) {
-   RC_EvaluateDirectComponents(p,n,direct,minimum);
+   RC_EvaluateDirectSided(p,n,twoSided,direct,minimum);
    if(finite16(direct) && finite16(minimum)) {
     directValid=1.0;
 #if RC_RECEIVER_SOFT_SHADOWS
     float dominance=RC_ReceiverShadowDominance();
-    if(dominance>0.0) direct=RC_ReceiverSoftResult(1u|RC_ReceiverShadowMetadata(),vec4(direct,1.0+dominance),p,n).rgb;
+    if(dominance>0.0 && !RC_ReceiverShadowHidden()) direct=RC_ReceiverSoftResult(1u|RC_ReceiverShadowMetadata(),vec4(direct,1.0+dominance),p,n,RC_ReceiverShadowThrough(),twoSided).rgb;
 #endif
    }
    else { direct=vec3(0); minimum=vec3(0); }
   }
   if(!checker || parity==1u) {
 #if RC_RECEIVER_TEXTURE_FILTER
-   if(RC_BounceGain()>0.0 && RC_SampleDiffuse(RC_GI_LOOKUP_POINT(p,n),n,indirect) && finite16(indirect)) indirectValid=1.0;
+   /* counts.w bit 256: r_radiance 2 writes indirect after this pass. */
+   if(RC_BounceGain()>0.0 && (rcLighting.counts.w&256u)==0u && RC_SampleDiffuse(RC_GI_LOOKUP_POINT(p,n),n,indirect) && finite16(indirect)) indirectValid=1.0;
 #else
-   if(RC_SampleDiffuseMode(RC_GI_LOOKUP_POINT(p,n),n,rcLighting.receiver_filter.x,indirect) && finite16(indirect)) indirectValid=1.0;
+   if((rcLighting.counts.w&256u)==0u && RC_SampleDiffuseMode(RC_GI_LOOKUP_POINT(p,n),n,rcLighting.receiver_filter.x,indirect) && finite16(indirect)) indirectValid=1.0;
 #endif
    else indirect=vec3(0);
   }

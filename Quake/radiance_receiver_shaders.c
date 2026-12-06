@@ -22,14 +22,20 @@ static bool create(VkDevice device,VkShaderModule *out,const unsigned char *byte
 	VkResult result=vkCreateShaderModule(device,&info,NULL,out); free(aligned);
 	return result==VK_SUCCESS && *out;
 }
+static bool light_loop_v2, openpbr;
+void RCReceiverShaders_SetLightLoop(bool restructured) { light_loop_v2=restructured; }
+void RCReceiverShaders_SetOpenPBR(bool materials) { openpbr=materials; }
 bool RCReceiverShaders_CreateSoftPipeline(VkPipeline *out,VkDevice device,VkPipelineCache cache,VkPipelineLayout layout,bool hardware)
 {
 	if(!out || *out || !device || !layout)return false;
 	VkShaderModule module=VK_NULL_HANDLE;
 	VkPipeline pipeline=VK_NULL_HANDLE;
 	VkResult result=VK_ERROR_INITIALIZATION_FAILED;
-	if(create(device,&module,hardware?radiance_receiver_soft_rt_comp_spv:radiance_receiver_soft_sw_comp_spv,
-		hardware?radiance_receiver_soft_rt_comp_spv_size:radiance_receiver_soft_sw_comp_spv_size)) {
+	const unsigned char *code=light_loop_v2 ? (hardware?radiance_receiver_soft_v2_rt_comp_spv:radiance_receiver_soft_v2_sw_comp_spv) :
+		(hardware?radiance_receiver_soft_rt_comp_spv:radiance_receiver_soft_sw_comp_spv);
+	int size=light_loop_v2 ? (hardware?radiance_receiver_soft_v2_rt_comp_spv_size:radiance_receiver_soft_v2_sw_comp_spv_size) :
+		(hardware?radiance_receiver_soft_rt_comp_spv_size:radiance_receiver_soft_sw_comp_spv_size);
+	if(create(device,&module,code,size)) {
 		VkComputePipelineCreateInfo info={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.layout=layout,
 			.stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,
 				.module=module,.pName="main"}};
@@ -87,11 +93,26 @@ bool RCReceiverShaders_Create(rc_receiver_shaders_t *out,VkDevice device,bool ha
 		(hardware ? radiance_receiver_direct_rt_comp_spv : radiance_receiver_direct_sw_comp_spv);
 	int direct_size=texture_filter ? (hardware ? radiance_receiver_direct_fast_rt_comp_spv_size : radiance_receiver_direct_fast_sw_comp_spv_size) :
 		(hardware ? radiance_receiver_direct_rt_comp_spv_size : radiance_receiver_direct_sw_comp_spv_size);
+	if(texture_filter && light_loop_v2) {
+		direct=hardware ? radiance_receiver_direct_fast_v2_rt_comp_spv : radiance_receiver_direct_fast_v2_sw_comp_spv;
+		direct_size=hardware ? radiance_receiver_direct_fast_v2_rt_comp_spv_size : radiance_receiver_direct_fast_v2_sw_comp_spv_size;
+	}
 	const unsigned char *forward=texture_filter ? (hardware ? world_receiver_forward_fast_rt_frag_spv : world_receiver_forward_fast_sw_frag_spv) :
 		(hardware ? world_receiver_forward_rt_frag_spv : world_receiver_forward_sw_frag_spv);
 	int forward_size=texture_filter ? (hardware ? world_receiver_forward_fast_rt_frag_spv_size : world_receiver_forward_fast_sw_frag_spv_size) :
 		(hardware ? world_receiver_forward_rt_frag_spv_size : world_receiver_forward_sw_frag_spv_size);
-	if(full_light) { forward=world_receiver_forward_lit_frag_spv; forward_size=world_receiver_forward_lit_frag_spv_size; }
+	if(full_light) {
+		forward=hardware ? world_receiver_forward_lit_rt_frag_spv : world_receiver_forward_lit_frag_spv;
+		forward_size=hardware ? world_receiver_forward_lit_rt_frag_spv_size : world_receiver_forward_lit_frag_spv_size;
+	}
+	if(openpbr) {
+		forward=full_light ? (hardware ? world_receiver_forward_lit_rt_pbr_frag_spv : world_receiver_forward_lit_pbr_frag_spv) : texture_filter ?
+			(hardware ? world_receiver_forward_fast_rt_pbr_frag_spv : world_receiver_forward_fast_sw_pbr_frag_spv) :
+			(hardware ? world_receiver_forward_rt_pbr_frag_spv : world_receiver_forward_sw_pbr_frag_spv);
+		forward_size=full_light ? (hardware ? world_receiver_forward_lit_rt_pbr_frag_spv_size : world_receiver_forward_lit_pbr_frag_spv_size) : texture_filter ?
+			(hardware ? world_receiver_forward_fast_rt_pbr_frag_spv_size : world_receiver_forward_fast_sw_pbr_frag_spv_size) :
+			(hardware ? world_receiver_forward_rt_pbr_frag_spv_size : world_receiver_forward_sw_pbr_frag_spv_size);
+	}
 	const unsigned char *classify=multisampled ? (texture_filter ? radiance_receiver_half_fast_msaa_comp_spv : radiance_receiver_half_msaa_comp_spv) :
 		(texture_filter ? radiance_receiver_half_fast_comp_spv : radiance_receiver_half_comp_spv);
 	int classify_size=multisampled ? (texture_filter ? radiance_receiver_half_fast_msaa_comp_spv_size : radiance_receiver_half_msaa_comp_spv_size) :

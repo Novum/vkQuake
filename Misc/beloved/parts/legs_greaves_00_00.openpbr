@@ -1,0 +1,4 @@
+// plate: see docs/openpbr.md
+base_metalness 1
+specular_roughness 0.42
+acoustic metal

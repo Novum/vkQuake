@@ -1,0 +1,253 @@
+# OpenPBR materials
+
+`r_openpbr 1` shades opaque world and model surfaces with the
+[OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) model
+(specification 1.1) on top of Radiance lighting. It defaults to `0`, requires
+`r_radiance`, and changing it rebuilds the renderer's pipelines once.
+
+With it on, a surface whose texture has a material file gets that material.
+Every other surface keeps the existing Lambert shading, so a map without
+material files looks the same as with `r_openpbr 0`.
+
+## Material files
+
+A material is a file named after the texture it belongs to, with the
+extension `.openpbr` or `.mtlx`, found through the normal game search path.
+An `.openpbr` file wins when both exist for one name. A MaterialX file may
+also be picked in the editor's material browser; it is named after the
+`.mtlx` file and shown by the base-colour image inside it.
+
+| Texture | Material file tried, in order |
+| --- | --- |
+| World texture `wall14_5` on `maps/e1m1.bsp` | `textures/e1m1/wall14_5.openpbr`, `textures/wall14_5.openpbr` |
+| Liquid `*lava1` | `textures/<map>/#lava1.openpbr`, `textures/#lava1.openpbr` |
+| World texture with a [full name](texture-names.md) `walls/brick_red` on `maps/yard.bsp` | `textures/yard/walls/brick_red.openpbr`, `textures/walls/brick_red.openpbr` (or `.mtlx`) |
+| MD5 / external skin `progs/sponza_00_00` | `progs/sponza_00_00.openpbr` |
+| Embedded MDL skin 0 of `progs/ogre.mdl` | `progs/ogre.mdl_0.openpbr` |
+
+Each line is `parameter value`; colours take three numbers, or one for a grey.
+`//` starts a comment, and so does `#` at the start of a line. Parameter names
+are the OpenPBR ones:
+
+```text
+// textures/metal1_2.openpbr
+base_metalness 1
+specular_roughness 0.35
+specular_color 1 0.86 0.6
+coat_weight 0.3
+normal_map textures/metal1_2_normal
+orm_map textures/metal1_2_orm
+```
+
+The surface's own texture is the base colour map: `base_color` multiplies it
+and therefore defaults to white instead of OpenPBR's 0.8. All other defaults
+are OpenPBR's, so an empty file already turns a surface into a dielectric with
+`specular_roughness 0.3` and `specular_ior 1.5`.
+
+### MaterialX
+
+A `.mtlx` file is read as MaterialX: the `standard_surface` (as Poly Haven
+writes) and `open_pbr_surface` shaders are supported, with constant inputs or
+images reached through `tiledimage`, `image`, `normalmap`, nodegraph outputs
+and the usual `fileprefix`. Relative file values are resolved beside the
+`.mtlx` file. The base-colour image becomes the surface texture, so a
+MaterialX material is picked and compiled exactly like the image it is named
+after.
+
+Separate roughness and metalness images, as Poly Haven provides, are packed
+into the renderer's ORM map at load: green from roughness, blue from
+metalness, and a displacement image supplies the alpha for parallax
+occlusion. A constant fills the channel that has no image. Images may be PNG,
+TGA, JPEG or OpenEXR; `.exr` is looked for after the other three, so a PNG
+beside an EXR still wins. Scanline OpenEXR files with NONE, RLE, ZIP, ZIPS, PIZ or DWA (DWAA/DWAB)
+compression are read, including half and float channels and grey roughness
+maps. Tiled, deep and multipart EXRs, and B44/PXR24 compression, are not read
+yet and leave a warning. EXR values are linear, so
+normal, roughness, metalness and displacement maps keep their stored values;
+an EXR used as a base-colour picture is not gamma-converted. A displacement
+scale of `0.2` or less is used as the height depth; larger scales use the
+default, because MaterialX writes it in world units. Emission and opacity
+images are read but not sampled yet, and a coat roughness image uses `0.3`
+because the renderer has one coat roughness value. Advanced MaterialX nodes
+other than simple images, normal maps and displacement are ignored.
+
+The engine carries one material itself: `textures/stone1.openpbr`, for the
+placeholder stone bricks that new editor maps are built from, with a normal
+map for the bevelled bricks and an occlusion and roughness map. It is packed
+into the executable, so a new map shows OpenPBR shading as soon as
+`r_openpbr 1` is set. Any world texture named `stone1` gets it; a mod's own
+`textures/stone1.openpbr` takes precedence. `Misc/make_editor_wad.py`
+generates it together with the texture.
+
+Maps are optional and named without extension:
+
+- `normal_map`: tangent-space normals (`geometry_normal`), OpenGL convention.
+  `normal_directx 1` reads a map with the green channel pointing down;
+  `normal_scale` scales its tilt. Tangents come from screen derivatives, so
+  no model needs tangent data.
+- `orm_map`: the glTF packing. Green multiplies `specular_roughness`, blue
+  multiplies `base_metalness`, red is ambient occlusion applied to indirect
+  light with `occlusion_strength` (default 1).
+- `height_map`: a displacement/height picture for parallax occlusion. Its
+  red channel becomes the alpha of the packed ORM map, so it needs no extra
+  texture binding. `height_scale` is the displacement in repeats of the
+  picture (default `0.05`, up to `0.5`). When a material has no normal map
+  but does have a height field, the height slope tilts the shading normal.
+  The same height field
+  self-shadows each direct light: a light ray that meets a taller part of
+  the surface first leaves the point in shadow. The shadow is one scalar: it darkens
+  direct light, while the room's Radiance still fills the crease.
+  `r_openpbr_parallax_shadow_radiance` (default `0.5`) controls how much
+  extra ambient/probe light reaches the shadowed part. `r_openpbr_parallax`
+  turns the effect off, and `r_openpbr_parallax_steps` (default `16`) sets
+  the march length; all can change while the game runs. The march samples
+  the height field through its mip chain and interpolates the crossing
+  instead of snapping to a whole step, and the offset fades out when the
+  field is under-sampled at distance or a grazing angle, so the steps cannot
+  show as broad bands. The self-shadow uses the same filtered field and a
+  soft penetration edge rather than a hard on/off test.
+
+The Blender MD5 exporter (`Tools/blender`, version 0.6) writes these files
+from a Principled BSDF: the `.openpbr` parameters next to each skin, the
+normal map, and roughness and metalness packed into an `orm_map`.
+
+## What is rendered
+
+| OpenPBR | Here |
+| --- | --- |
+| Base diffuse, `base_diffuse_roughness` | Energy-preserving Oren-Nayar |
+| Dielectric specular, `specular_*` | Anisotropic GGX with exact dielectric Fresnel and multiple-scattering compensation |
+| Metal, `base_metalness` | Same lobe with F82-tint Fresnel: `base_color` at normal incidence, `specular_color` near grazing |
+| Coat | Second GGX lobe on the unperturbed normal; `coat_color`, `coat_darkening` and the roughening of the base below it |
+| Fuzz | Zeltner sheen lobe |
+| Thin film | Belcour-Barla Airy reflectance on the base specular lobes |
+| Emission | Added unshadowed, attenuated by the coat |
+| Subsurface | Replaced by a diffuse lobe of `subsurface_color` |
+| Transmission, `transmission_weight`, `transmission_color` and `transmission_scatter_anisotropy` | A thin sheet that scatters what enters it; see below |
+| Parallax occlusion and self-shadowing | Height in the packed ORM alpha, `height_scale` and `r_openpbr_parallax_steps`; the same field shadows each direct light |
+| Dispersion, transmission depth and `transmission_scatter`, `geometry_opacity`, `geometry_thin_walled` | Parsed, not rendered |
+
+Layers combine by albedo scaling at the view direction, as in the MaterialX
+reference graph. `tests/openpbr_furnace_gpu_test.c` integrates the lobes over
+the hemisphere: white materials return what they receive within a few percent,
+and no tested material returns more.
+
+### Transmission
+
+`transmission_weight` is the share of a surface's dielectric base that is a
+thin sheet scattering what enters it, and not an opaque base. What a sheet
+scatters leaves it on both sides, in `transmission_color` times the surface's
+own texture: half out of the side the light came in at, as diffuse reflection,
+and half out of the far side. Three things follow:
+
+- **The surface is lit from behind.** Light arriving on its far side comes out
+  of the near side. A curtain with the sun behind it glows in its own pattern.
+- **Shadow rays cross it.** Light that passes through is coloured the same
+  way instead of being blocked, so a red curtain lays red light on the floor.
+  Each sheet crossed colours the light again; a brush counts once, where the
+  ray enters it. A sun ray gives up after eight sheets.
+- **Probe bounce light** sees the surface reflect only what it does not let
+  through.
+
+`transmission_scatter_anisotropy` moves the split between the two sides:
+
+| Value | What the sheet does with the light on it |
+| --- | --- |
+| `0`, the default | Half comes back and half crosses: cloth, paper, a leaf |
+| `1` | All of it crosses, and the lit side shows only its highlight: a liquid, glass |
+| `-1` | All of it comes back: opaque, in `transmission_color` |
+
+So a curtain exported with `transmission_weight 1` keeps its colour where it
+is lit from in front, at half of what it would have opaque, and glows as
+much where it is lit from behind. With a white `transmission_color`, which is
+the default, the sheet's colour is the texture's.
+
+Every transmissive surface is taken for such a sheet: nothing is refracted
+and nothing behind the surface shows through it, whatever
+`specular_roughness` says. `geometry_thin_walled` is not consulted. Glass you
+can see through still needs a blended surface.
+
+Where the material's map makes it a metal, nothing crosses and nothing is
+scattered: embroidery in gold thread on a curtain is lit as gold from in front
+and is dark from behind.
+
+What is approximate:
+
+- The far side's ambient light is taken to equal the near side's.
+- A receiver holds one sum for both sides. The material shader gives each side
+  the share its unshadowed sum has, which is exact where one light dominates.
+- The glow needs the surface to be a model (alias, MD3 or MD5). A brush face of
+  a transmissive material colours shadow rays and gives up its diffuse share,
+  but is lit on its front only.
+- In the ray-traced scene a material is a colour, not its maps. With an
+  `orm_map` the surface is taken for a dielectric there; without one,
+  `base_metalness` scales what crosses it. What a sheet scatters back is
+  counted there by how bright `transmission_color` is, not by its colour.
+- A blended surface keeps the legacy shading.
+
+Changing whether a material transmits at all (from or to weight 0) rebuilds the
+lighting scene, a short hitch; changing its amount or colour does not.
+
+### Lighting approximations
+
+Radiance hands the forward pass shadowed direct irradiance summed over all
+lights, and indirect irradiance from the probes. Neither keeps directions, so:
+
+- The material shader repeats the light loop of the receiver's light-grid cell
+  without shadow rays. The ratio of the shadowed sum to its own unshadowed
+  Lambert sum is used as the visibility of every highlight. With one dominant
+  light this is exact; a light that is hidden while others are visible still
+  contributes a dimmed highlight.
+- The diffuse lobe rescales the shadowed sum, so soft shadows, reduced
+  resolution and the receiver filter apply to it as before.
+- Indirect light has no reflection data. The specular lobes respond to it as
+  to uniform light of the same irradiance; `r_openpbr_ambient_specular`
+  (default 1) scales that response. A mirror therefore shows a flat tint, not
+  the room.
+- Emissive rectangles cast their highlight from the point where the mirror
+  direction meets them.
+- Probe bounce light still treats every hit surface as diffuse with its
+  texture colour (less what a transmissive material lets through), and
+  `emission_luminance` does not light other surfaces.
+
+Blended surfaces (water, glass, alpha entities under OIT) keep the legacy
+shading, as do liquids.
+
+## For sound
+
+`acoustic <word>` in a material file says what the surface is made of for
+sound, where the engine is built with Steam Audio: `brick`, `rock`, `wood`,
+`metal`, `cloth` and the rest. It is no part of OpenPBR and does nothing to
+how the surface looks. See [Steam Audio](steam-audio.md).
+
+## Console
+
+```text
+r_openpbr 1
+r_openpbr_default_specular 1     // give every surface without a file a specular lobe
+r_openpbr_default_roughness 0.4
+openpbr_list [material]          // loaded files; with a name, its parameters
+openpbr_set <material|default> <parameter> <value...>   // live edit, not saved
+openpbr_reload                   // re-read all files, pick up new ones
+r_openpbr_parallax 1             // use height maps for parallax occlusion
+r_openpbr_parallax_steps 16      // ray-march steps; more is smoother
+r_openpbr_parallax_shadow_radiance 0.5 // Radiance filling a height crease
+```
+
+`openpbr_set` accepts the end of a material path (`openpbr_set metal1_2
+coat_weight 1`) when that is unambiguous. `openpbr_reload` picks up files
+added while the game runs.
+
+## Cost and structure
+
+The OpenPBR code lives in separate shader variants (`*_pbr.frag`), so
+`r_openpbr 0` runs the same shaders as before. With it on, each opaque draw
+binds one more descriptor set (a 256-byte uniform record and two maps) after
+the sets of its pipeline layout, and a pixel of an OpenPBR material runs one
+unshadowed pass over the lights of its grid cell. Pixels of legacy surfaces
+branch around it.
+
+- `Shaders/openpbr.glsl`: the reflection model, no resources.
+- `Shaders/openpbr_surface.glsl`: material block, maps and the light loop.
+- `Quake/openpbr_material.c`: parameters, file format, record layout.
+- `Quake/openpbr.c`: files, textures and descriptor sets.

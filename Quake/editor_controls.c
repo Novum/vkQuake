@@ -3,55 +3,109 @@
 #include "quakedef.h"
 #include "editor_ui.h"
 #include "editor_controls.h"
+#include "editor_dialogs.h"
 #include "ui_control.h"
+#include "q_ctype.h"
 #include <stdint.h>
 #include <limits.h>
 #include <math.h>
 
+#define EDITOR_MENU_ITEMS 64
+#define EDITOR_TOOL_BUTTONS 7
+#define EDITOR_CONTEXT_ITEMS 8
+#define EDITOR_CONTEXT_GROUPS 3
+/* Sizes in interface units; see editor_controls.h. */
+static const editor_chrome_t default_chrome = {24, 22, 68, 240, 900};
+static editor_chrome_t chrome = {24, 22, 68, 240, 900};
+/* A row of the inspector's list of properties: a heading (no entity), a
+ * property of an entity, or, with no key, the row that adds one. */
+#define EDITOR_PROPERTY_ROWS	   48
+#define EDITOR_PROPERTY_ROW_HEIGHT 24.0f
+typedef struct
+{
+	ui_control_t *row, *label, *edit;
+	int			  entity;
+	char		  key[64];
+} editor_property_row_t;
 static struct
 {
 	ui_context_t *context;
 	ui_control_t *bar, *views[4];
+	ui_control_t *menubar, *tools, *status, *status_message, *status_info, *document;
+	qboolean menu_shown[EDITOR_MENU_ITEMS];
+	/* The rule above each item's group, if any, so an empty group hides it. */
+	ui_control_t *menu_rule[EDITOR_MENU_ITEMS];
+	ui_control_t *menu_items[EDITOR_MENU_ITEMS], *tool_buttons[EDITOR_TOOL_BUTTONS];
+	const editor_action_t *menu_actions[EDITOR_MENU_ITEMS], *tool_actions[EDITOR_TOOL_BUTTONS];
+	ui_control_t *menus[16];
+	int menu_item_count, menu_count;
+	qboolean docked;
 	ui_control_t *inspector, *inspector_selection, *collision, *inspector_hint;
 	ui_control_t *script_label, *script_edit;
 	ui_control_t *model_add_label, *model_add_path, *model_add;
 	ui_control_t *model_labels[5], *model_fields[5];
 	ui_control_t *light_label, *light_labels[3], *light_fields[3], *light_swatch;
+	/* Every other property of what is selected, a row each. */
+	ui_control_t		 *properties;
+	editor_property_row_t property_rows[EDITOR_PROPERTY_ROWS];
+	int					  property_count;
 	cb_context_t *cbx;
 	int width, height, view;
+	float scale;
+	ui_theme_t theme;
 	unsigned int captured;
 	qboolean escape_capture;
 	qboolean inspector_open, inspector_visible, inspector_release, inspector_press_valid;
+	/* The menu a right click in the scene opens, and where it was opened. */
+	ui_control_t *context_menu, *context_items[EDITOR_CONTEXT_ITEMS], *context_rules[EDITOR_CONTEXT_GROUPS];
+	const editor_action_t *context_actions[EDITOR_CONTEXT_ITEMS];
+	int context_groups[EDITOR_CONTEXT_ITEMS], context_item_count, context_x, context_y;
 	editor_inspector_state_t selection, inspector_press;
 	editor_inspector_state_t script_focus;
 	editor_inspector_state_t model_focus[5];
 	editor_inspector_state_t light_focus[3];
-} controls = {.view = -1};
+} controls = {.view = -1, .scale = 1};
 
+/* The control tree is laid out in interface units; EditorUI_Scale converts
+ * them to pixels here and pointer positions back in the input functions. */
+#define EDITOR_CONTROLS_EM 11.0f
+static float EditorControls_Pixel (float units) { return floorf (units * controls.scale + 0.5f); }
 static void EditorControls_Rect (void *user, ui_rect_t rect, ui_rect_t clip, ui_color_t color)
 {
 	(void)user; if (!controls.cbx) return;
 	float left = q_max (rect.x, clip.x), top = q_max (rect.y, clip.y);
 	float right = q_min (rect.x + rect.width, clip.x + clip.width);
 	float bottom = q_min (rect.y + rect.height, clip.y + clip.height);
-	if (right > left && bottom > top)
-		Draw_FillRGBA (controls.cbx, left, top, right - left, bottom - top, color.r, color.g, color.b, color.a);
+	if (!(right > left) || !(bottom > top)) return;
+	/* Snap edges to whole pixels, keeping thin lines at least one pixel. */
+	float x0 = EditorControls_Pixel (left), y0 = EditorControls_Pixel (top);
+	float x1 = q_max (x0 + 1, EditorControls_Pixel (right)), y1 = q_max (y0 + 1, EditorControls_Pixel (bottom));
+	Draw_FillRGBA (controls.cbx, x0, y0, x1 - x0, y1 - y0, color.r, color.g, color.b, color.a);
 }
 static void EditorControls_Text (void *user, float x, float y, const char *text, ui_rect_t clip, ui_color_t color)
 {
 	(void)user; if (!controls.cbx || !text) return;
-	GL_SetCanvasColor (color.r, color.g, color.b, color.a);
-	for (const unsigned char *p = (const unsigned char *)text; *p;)
-	{
-		unsigned char glyph = *p++;
-		if (glyph >= 0x80) { while ((*p & 0xc0) == 0x80) ++p; glyph = '?'; }
-		if (x >= clip.x && x + 8 <= clip.x + clip.width && y >= clip.y && y + 8 <= clip.y + clip.height)
-			Draw_Character (controls.cbx, x, y, glyph);
-		x += 8;
-		if (x >= clip.x + clip.width) break;
-	}
-	GL_SetCanvasColor (1, 1, 1, 1);
+	const float s = controls.scale, pixels[4] = {clip.x * s, clip.y * s, clip.width * s, clip.height * s};
+	Draw_UIText (controls.cbx, x * s, y * s, EDITOR_CONTROLS_EM * s, text, pixels, color.r, color.g, color.b, color.a);
 }
+/* A picture in a grid: a material's thumbnail, as large as fits the cell's
+ * square without changing its proportions; a dark square until it is made. */
+static void EditorControls_Image (void *user, int image, ui_rect_t rect, ui_rect_t clip)
+{
+	(void)user; if (!controls.cbx) return;
+	const float s = controls.scale, pixels[4] = {clip.x * s, clip.y * s, clip.width * s, clip.height * s};
+	void *texture = EditorDialogs_MaterialTexture (image);
+	if (texture) Draw_UITexture (controls.cbx, texture, rect.x * s, rect.y * s, rect.width * s, rect.height * s, pixels);
+	else EditorControls_Rect (user, rect, clip, (ui_color_t){0.10f, 0.11f, 0.13f, 1});
+}
+static float EditorControls_TextWidth (void *user, const char *text, size_t length)
+{
+	(void)user;
+	/* Measured at the drawn size so layout matches the glyphs at any scale. */
+	return Draw_UITextWidth (text, length, EDITOR_CONTROLS_EM * controls.scale) / controls.scale;
+}
+static float EditorControls_LineHeight (void)
+{ return ceilf (Draw_UILineHeight (EDITOR_CONTROLS_EM * controls.scale) / controls.scale); }
 static void EditorControls_ViewAction (ui_control_t *control, void *user)
 {
 	(void)control;
@@ -163,10 +217,234 @@ static void EditorControls_ModelAction (ui_control_t *control,void *user)
 		EditorUI_GetInspectorState(&controls.selection);UI_Focus(controls.context,NULL);
 	}
 }
+/* Enter in a property's field: what was typed becomes the property, tidied
+ * by its kind; an empty field removes it. The row that adds a property
+ * takes its name, a space, and its value. A refusal leaves the text to be
+ * mended, with the reason on the status line. */
+static void EditorControls_PropertyAction (ui_control_t *control, void *user)
+{
+	const unsigned index = (unsigned)(uintptr_t)user;
+	if (index >= (unsigned)controls.property_count) return;
+	const editor_property_row_t *row = &controls.property_rows[index];
+	const char *text = UI_GetText (control);
+	if (row->entity < 0) return;
+	if (*row->key)
+	{
+		if (EditorUI_SetEntityProperty (row->entity, row->key, text)) UI_Focus (controls.context, NULL);
+		return;
+	}
+	char key[64]; size_t length = 0;
+	while (*text == ' ') ++text;
+	while (text[length] && text[length] != ' ' && length < sizeof (key) - 1) { key[length] = text[length]; ++length; }
+	key[length] = 0;
+	const char *value = text + length;
+	while (*value == ' ') ++value;
+	if (!*key || !*value || text[length] != ' ') { EditorUI_SetStatus ("Type the property's name, a space, and its value"); return; }
+	if (EditorUI_SetEntityProperty (row->entity, key, value)) { UI_SetText (control, ""); UI_Focus (controls.context, NULL); }
+}
+/* Make one row show a property (or, without an edit, a heading). A field
+ * the user is typing in keeps its text, unless the row now stands for
+ * something else. */
+static void EditorControls_PropertyRow (int index, int entity, const char *key, const char *label, const char *value, const char *hint)
+{
+	editor_property_row_t *row = &controls.property_rows[index];
+	const qboolean same = row->entity == entity && !strcmp (row->key, key);
+	const qboolean typing = UI_GetFocus (controls.context) == row->edit;
+	if (typing && !same) UI_Focus (controls.context, NULL);
+	row->entity = entity; q_strlcpy (row->key, key, sizeof (row->key));
+	UI_SetVisible (row->row, true); UI_SetVisible (row->edit, entity >= 0);
+	if (strcmp (UI_GetText (row->label), label)) UI_SetText (row->label, label);
+	UI_SetTooltip (row->label, hint); UI_SetTooltip (row->edit, hint);
+	if (entity >= 0 && (!typing || !same) && *key && strcmp (UI_GetText (row->edit), value)) UI_SetText (row->edit, value);
+	if (entity >= 0 && !*key && !same) UI_SetText (row->edit, "");
+}
+/* List the properties of the entities the inspector is about: for each, a
+ * heading, the properties its kind is known to have (with the game's
+ * default for one it does not say), whatever else it carries, and a row to
+ * add one. Returns the height of the list. */
+static float EditorControls_RefreshProperties (void)
+{
+	int entities[2], used = 0;
+	const int count = controls.properties ? EditorUI_PropertyEntities (entities) : 0;
+	for (int e = 0; e < count; ++e)
+	{
+		const editor_map_entity_t *entity = EditorUI_Entity (entities[e]);
+		const editor_schema_t *schema = EditorSchema_ForClass (EditorMap_GetProperty (entity, "classname"));
+		/* Room for the heading, at least one property and the adding row. */
+		if (used + 3 > EDITOR_PROPERTY_ROWS) break;
+		EditorControls_PropertyRow (used++, -1, "", schema->title, "", "");
+		for (size_t i = 0; i < schema->count && used + 1 < EDITOR_PROPERTY_ROWS; ++i)
+			EditorControls_PropertyRow (used++, entities[e], schema->props[i].key, schema->props[i].label, EditorSchema_Value (&schema->props[i], entity, NULL), schema->props[i].hint);
+		for (size_t i = 0; i < entity->num_properties && used + 1 < EDITOR_PROPERTY_ROWS; ++i)
+		{
+			const char *key = entity->properties[i].key;
+			if (EditorSchema_Hidden (schema, key) || EditorSchema_Find (schema, key) || !EditorSchema_ValidKey (key)) continue;
+			EditorControls_PropertyRow (used++, entities[e], key, key, entity->properties[i].value, "A property the editor has no name for, as the map file has it.");
+		}
+		EditorControls_PropertyRow (used++, entities[e], "", "Add property", "", "A new property: its name, a space, and its value. Enter adds it.");
+	}
+	for (int i = used; i < controls.property_count; ++i)
+	{
+		editor_property_row_t *row = &controls.property_rows[i];
+		if (UI_GetFocus (controls.context) == row->edit) UI_Focus (controls.context, NULL);
+		UI_SetVisible (row->row, false); row->entity = -1; row->key[0] = 0;
+	}
+	controls.property_count = used;
+	return (float)used * EDITOR_PROPERTY_ROW_HEIGHT;
+}
 static void EditorControls_AddModel (ui_control_t *control,void *user)
 {
 	(void)control;(void)user;
 	if(EditorUI_CreateModel(UI_GetText(controls.model_add_path)))UI_Focus(controls.context,NULL);
+}
+/* "Label (Shortcut)" for a registered action; nothing if it is unknown. */
+static void EditorControls_ActionTooltip (ui_control_t *control, const char *id)
+{
+	const editor_action_t *action = EditorActions_Find (id);
+	if (!action) return;
+	char shortcut[32], text[96];
+	if (EditorUI_FormatShortcut (action, 0, shortcut, sizeof (shortcut))) q_snprintf (text, sizeof (text), "%s (%s)", action->label, shortcut);
+	else q_strlcpy (text, action->label, sizeof (text));
+	UI_SetTooltip (control, text);
+}
+/* Menu items and tool buttons run a registered action. */
+static void EditorControls_RunAction (ui_control_t *control, void *user)
+{
+	(void)control; EditorActions_Run ((const editor_action_t *)user);
+}
+/* One menu per distinct menu name, in registration order, holding that
+ * menu's actions. A rule separates actions whose identifiers have different
+ * prefixes, such as tool.* and face.* in Tools. */
+static qboolean EditorControls_CreateMenus (void)
+{
+	ui_control_t **menus = controls.menus, *rule[16]; const char *names[16], *last_prefix[16]; int count = 0;
+	controls.menubar = UI_Add (UI_Root (controls.context), UI_MENU_BAR, "");
+	if (!controls.menubar) return false;
+	UI_SetPadding (controls.menubar, 0); UI_SetSpacing (controls.menubar, 0);
+	for (size_t i = 0; i < EditorActions_Count (); ++i)
+	{
+		const editor_action_t *action = EditorActions_Get (i);
+		if (!action->menu || controls.menu_item_count == EDITOR_MENU_ITEMS) continue;
+		int m = 0; while (m < count && strcmp (names[m], action->menu)) ++m;
+		if (m == count)
+		{
+			if (count == (int)countof (controls.menus)) continue;
+			menus[m] = UI_Add (controls.menubar, UI_MENU, action->menu);
+			if (!menus[m]) return false;
+			UI_SetPadding (menus[m], 4);
+			names[m] = action->menu; last_prefix[m] = NULL; rule[m] = NULL; controls.menu_count = ++count;
+		}
+		const char *dot = strchr (action->id, '.'); size_t prefix = dot ? (size_t)(dot - action->id) : strlen (action->id);
+		if (last_prefix[m] && (strncmp (last_prefix[m], action->id, prefix) || last_prefix[m][prefix] != '.') &&
+			!(rule[m] = UI_Add (menus[m], UI_SEPARATOR, ""))) return false;
+		last_prefix[m] = action->id;
+		ui_control_t *item = UI_Add (menus[m], UI_MENU_ITEM, action->label);
+		if (!item) return false;
+		char shortcut[32];
+		if (EditorUI_FormatShortcut (action, 0, shortcut, sizeof (shortcut))) UI_SetDetail (item, shortcut);
+		UI_SetPadding (item, 4); UI_SetSpacing (item, 4); UI_SetAction (item, EditorControls_RunAction, (void *)action);
+		controls.menu_shown[controls.menu_item_count] = true; controls.menu_rule[controls.menu_item_count] = rule[m];
+		controls.menu_items[controls.menu_item_count] = item; controls.menu_actions[controls.menu_item_count++] = action;
+	}
+	/* The document's name, with a mark while it has unsaved changes. */
+	controls.document = UI_Add (controls.menubar, UI_LABEL, "");
+	return controls.document != NULL;
+}
+/* A command chosen from the scene's context menu acts where the menu was opened. */
+static void EditorControls_RunContextAction (ui_control_t *control, void *user)
+{
+	(void)control; EditorUI_RunActionAt ((const editor_action_t *)user, controls.context_x, controls.context_y);
+}
+/* Three groups: what applies to the selection, what can be put here, and
+ * selecting. Opening it shows the commands that can run at that moment;
+ * those for the selection need one, and Cycle Sector Type a sector. Their
+ * keys still answer with a message when there is nothing to act on. */
+static qboolean EditorControls_CreateContextMenu (void)
+{
+	static const struct { const char *id, *label; int group; } items[EDITOR_CONTEXT_ITEMS] = {
+		{"edit.duplicate", NULL, 0}, {"edit.delete", NULL, 0}, {"edit.merge", NULL, 0}, {"sector.cycle_type", NULL, 0},
+		{"create.light", "Add Light Here", 1}, {"create.spawn", "Put Player Start Here", 1},
+		{"edit.select_all", NULL, 2}, {"edit.select_none", NULL, 2}};
+	controls.context_menu = UI_Add (UI_Root (controls.context), UI_MENU, "");
+	if (!controls.context_menu) return false;
+	UI_SetPadding (controls.context_menu, 4);
+	for (int i = 0, group = 0; i < EDITOR_CONTEXT_ITEMS; ++i)
+	{
+		const editor_action_t *action = EditorActions_Find (items[i].id);
+		if (!action) continue;
+		if (items[i].group != group)
+		{
+			group = items[i].group;
+			if (!(controls.context_rules[group] = UI_Add (controls.context_menu, UI_SEPARATOR, ""))) return false;
+		}
+		ui_control_t *item = UI_Add (controls.context_menu, UI_MENU_ITEM, items[i].label ? items[i].label : action->label);
+		if (!item) return false;
+		char shortcut[32];
+		if (EditorUI_FormatShortcut (action, 0, shortcut, sizeof (shortcut))) UI_SetDetail (item, shortcut);
+		UI_SetPadding (item, 4); UI_SetSpacing (item, 4); UI_SetAction (item, EditorControls_RunContextAction, (void *)action);
+		controls.context_items[controls.context_item_count] = item; controls.context_actions[controls.context_item_count] = action;
+		controls.context_groups[controls.context_item_count++] = group;
+	}
+	return true;
+}
+qboolean EditorControls_OpenContextMenu (int x, int y)
+{
+	if (!controls.context || !controls.context_menu) return false;
+	qboolean any[EDITOR_CONTEXT_GROUPS] = {false}, earlier = false;
+	editor_inspector_state_t selection; EditorUI_GetInspectorState (&selection);
+	const qboolean sector = selection.kind >= EDITOR_INSPECT_WORLD && selection.kind <= EDITOR_INSPECT_MOVABLE;
+	for (int i = 0; i < controls.context_item_count; ++i)
+	{
+		const editor_action_t *action = controls.context_actions[i];
+		const qboolean enabled = EditorActions_Enabled (action) && (controls.context_groups[i] != 0 || selection.count > 0) &&
+			(strcmp (action->id, "sector.cycle_type") || sector);
+		UI_SetVisible (controls.context_items[i], enabled); any[controls.context_groups[i]] |= enabled;
+	}
+	/* A rule only between two groups that both show something. */
+	for (int group = 0; group < EDITOR_CONTEXT_GROUPS; ++group)
+	{
+		if (controls.context_rules[group]) UI_SetVisible (controls.context_rules[group], any[group] && earlier);
+		earlier |= any[group];
+	}
+	if (!earlier) return false;
+	controls.context_x = x; controls.context_y = y;
+	return UI_OpenMenuAt (controls.context_menu, x / controls.scale, y / controls.scale);
+}
+/* The pointer is over a control or a menu is open: not over the scene itself. */
+qboolean EditorControls_PointerBusy (void)
+{ return controls.context && (UI_GetModal (controls.context) != NULL || UI_GetHover (controls.context) != NULL); }
+static qboolean EditorControls_CreateTools (void)
+{
+	static const struct { const char *id, *label; } tools[EDITOR_TOOL_BUTTONS] = {
+		{"tool.select", "Select"}, {"tool.box", "Box"}, {"tool.face", "Face"}, {"tool.vertex", "Vertex"}, {"tool.edge", "Edge"}, {"tool.knife", "Knife"},
+		{"tool.merge_vertices", "Merge"}};
+	controls.tools = UI_Add (UI_Root (controls.context), UI_PANEL, "");
+	if (!controls.tools) return false;
+	UI_SetPadding (controls.tools, 0); UI_SetMouseFilter (controls.tools, UI_MOUSE_STOP);
+	for (int i = 0; i < EDITOR_TOOL_BUTTONS; ++i)
+	{
+		ui_control_t *button = UI_Add (controls.tools, UI_BUTTON, tools[i].label);
+		if (!button) return false;
+		UI_SetRect (button, (ui_edges_t){0, 0, 1, 0}, (ui_edges_t){4, 4 + i * 26.0f, -4, 26 + i * 26.0f});
+		controls.tool_buttons[i] = button; controls.tool_actions[i] = EditorActions_Find (tools[i].id);
+		if (controls.tool_actions[i]) UI_SetAction (button, EditorControls_RunAction, (void *)controls.tool_actions[i]);
+		EditorControls_ActionTooltip (button, tools[i].id);
+	}
+	return true;
+}
+static qboolean EditorControls_CreateStatus (void)
+{
+	controls.status = UI_Add (UI_Root (controls.context), UI_PANEL, "");
+	ui_control_t *row = controls.status ? UI_Add (controls.status, UI_HBOX, "") : NULL;
+	controls.status_message = row ? UI_Add (row, UI_LABEL, "") : NULL;
+	controls.status_info = row ? UI_Add (row, UI_LABEL, "") : NULL;
+	if (!controls.status_info || !controls.status_message) return false;
+	UI_SetPadding (controls.status, 0); UI_SetMouseFilter (controls.status, UI_MOUSE_STOP);
+	/* The message takes the slack, which puts the info line at the right. */
+	UI_SetRect (row, (ui_edges_t){0, 0, 1, 1}, (ui_edges_t){8, 0, -8, 0});
+	UI_SetPadding (row, 0); UI_SetSpacing (row, 16); UI_SetClipChildren (row, true);
+	UI_SetExpand (controls.status_message, true, false);
+	return true;
 }
 static void EditorControls_Create (void)
 {
@@ -176,19 +454,28 @@ static void EditorControls_Create (void)
 	theme.button_hover = (ui_color_t){0.28f, 0.32f, 0.39f, 1};
 	theme.button_pressed = (ui_color_t){0.38f, 0.43f, 0.52f, 1};
 	theme.text = (ui_color_t){1, 1, 1, 1}; theme.padding = 2; theme.spacing = 2;
-	theme.glyph_width = 8; theme.line_height = 8;
-	ui_renderer_t renderer = {EditorControls_Rect, EditorControls_Text};
+	controls.scale = EditorUI_Scale ();
+	theme.glyph_width = 8; theme.line_height = EditorControls_LineHeight ();
+	controls.theme = theme;
+	ui_renderer_t renderer = {EditorControls_Rect, EditorControls_Text, EditorControls_TextWidth, EditorControls_Image};
 	controls.context = UI_Create (&theme, &renderer, NULL);
 	if (!controls.context) return;
+	/* The view buttons sit over the right end of the menu bar, so they are
+	 * added after it; panels follow, and an open menu draws above them all. */
+	if (!EditorControls_CreateMenus () || !EditorControls_CreateTools () || !EditorControls_CreateStatus () ||
+		!EditorControls_CreateContextMenu () || !EditorDialogs_Create (controls.context))
+	{ EditorControls_SetActive (false); return; }
 	controls.bar = UI_Add (UI_Root (controls.context), UI_HBOX, "");
 	if (!controls.bar) { EditorControls_SetActive (false); return; }
 	UI_SetRect (controls.bar, (ui_edges_t){1, 0, 1, 0}, (ui_edges_t){-300, 3, -4, 23});
 	UI_SetPadding (controls.bar, 0); UI_SetSpacing (controls.bar, 2); UI_SetClipChildren (controls.bar, true);
 	static const char *const labels[] = {"3D", "TOP", "FRONT", "RIGHT"};
+	static const char *const view_actions[] = {"view.perspective", "view.top", "view.front", "view.right"};
 	for (int i = 0; i < 4; ++i)
 	{
 		controls.views[i] = UI_Add (controls.bar, UI_BUTTON, labels[i]);
 		if (!controls.views[i]) { EditorControls_SetActive (false); return; }
+		EditorControls_ActionTooltip (controls.views[i], view_actions[i]);
 		UI_SetMinSize (controls.views[i], 56, 18);
 		UI_SetExpand (controls.views[i], true, true);
 		UI_SetAction (controls.views[i], EditorControls_ViewAction, (void *)(intptr_t)(i + 1));
@@ -260,6 +547,24 @@ static void EditorControls_Create (void)
 		UI_SetVisible(controls.model_labels[i],false);UI_SetVisible(controls.model_fields[i],false);
 	}
 	UI_SetVisible(controls.model_add_label,false);UI_SetVisible(controls.model_add_path,false);UI_SetVisible(controls.model_add,false);
+	controls.properties = UI_Add (controls.inspector, UI_VBOX, "");
+	if (!controls.properties) { EditorControls_SetActive (false); return; }
+	UI_SetPadding (controls.properties, 0); UI_SetSpacing (controls.properties, 2);
+	for (unsigned i = 0; i < EDITOR_PROPERTY_ROWS; ++i)
+	{
+		editor_property_row_t *row = &controls.property_rows[i];
+		row->row = UI_Add (controls.properties, UI_HBOX, "");
+		row->label = row->row ? UI_Add (row->row, UI_LABEL, "") : NULL;
+		row->edit = row->row ? UI_Add (row->row, UI_LINE_EDIT, "") : NULL;
+		if (!row->label || !row->edit) { EditorControls_SetActive (false); return; }
+		row->entity = -1; row->key[0] = 0;
+		UI_SetPadding (row->row, 0); UI_SetSpacing (row->row, 4);
+		UI_SetMinSize (row->row, 0, EDITOR_PROPERTY_ROW_HEIGHT - 2); UI_SetMinSize (row->label, 100, 0);
+		UI_SetExpand (row->edit, true, false);
+		UI_SetAction (row->edit, EditorControls_PropertyAction, (void *)(uintptr_t)i);
+		UI_SetVisible (row->row, false);
+	}
+	controls.property_count = 0;
 	controls.inspector_open = true;
 	UI_SetVisible (controls.inspector, false);
 	controls.view = -1; controls.width = controls.height = -1;
@@ -267,7 +572,30 @@ static void EditorControls_Create (void)
 void EditorControls_SetActive (qboolean active)
 {
 	if (active) { EditorControls_Create (); EditorControls_Update (0, 0); return; }
-	UI_Destroy (controls.context); memset (&controls, 0, sizeof (controls)); controls.view = -1;
+	EditorDialogs_Reset ();
+	UI_Destroy (controls.context); memset (&controls, 0, sizeof (controls)); controls.view = -1; controls.scale = 1;
+}
+/* Open the menu with this title, for the console and key bindings; NULL or
+ * an unknown title closes whichever is open. */
+qboolean EditorControls_OpenMenu (const char *title)
+{
+	if (!controls.context) return false;
+	ui_control_t *open = UI_GetModal (controls.context);
+	if (open && UI_IsMenuOpen (open)) UI_CloseMenu (open);
+	if (!title) return false;
+	for (int i = 0; i < controls.menu_count; ++i)
+	{
+		const char *a = UI_GetText (controls.menus[i]), *b = title;
+		while (*a && *b && q_tolower ((unsigned char)*a) == q_tolower ((unsigned char)*b)) { ++a; ++b; }
+		if (!*a && !*b) return UI_OpenMenu (controls.menus[i]);
+	}
+	return false;
+}
+void EditorControls_SetChrome (const editor_chrome_t *sizes)
+{
+	chrome = sizes ? *sizes : default_chrome;
+	chrome.menu_height = q_max (0.0f, chrome.menu_height); chrome.status_height = q_max (0.0f, chrome.status_height);
+	chrome.tool_width = q_max (0.0f, chrome.tool_width); chrome.inspector_width = q_max (0.0f, chrome.inspector_width);
 }
 void EditorControls_CancelInput (void)
 {
@@ -283,12 +611,31 @@ qboolean EditorControls_ToggleInspector (void)
 	controls.width = -1;
 	return true;
 }
+qboolean EditorControls_InspectorOpen (void) { return controls.context && controls.inspector_open; }
 void EditorControls_Update (int x, int y)
 {
 	if (!controls.context) return;
+	/* The scale follows the window, and the font can change with the game. */
+	const float scale = EditorUI_Scale ();
+	if (scale != controls.scale) { controls.scale = scale; controls.width = -1; }
+	const float line_height = EditorControls_LineHeight ();
+	if (line_height != controls.theme.line_height)
+	{
+		controls.theme.line_height = line_height;
+		UI_SetTheme (controls.context, &controls.theme); controls.width = -1;
+	}
+	const float units_wide = glwidth / scale, units_high = glheight / scale;
 	editor_inspector_state_t selection; EditorUI_GetInspectorState (&selection);
-	qboolean panel_visible = controls.inspector_open && selection.supported && glwidth >= 320 && glheight >= 200;
-	qboolean selection_changed = selection.kind != controls.selection.kind || selection.index != controls.selection.index;
+	/* A wide window docks the inspector beside the scene and keeps it there
+	 * whatever is selected, so the scene does not change size with the
+	 * selection. A narrow one floats it over the scene while it has something
+	 * to show, and drops the tool strip; the Tools menu still has the tools. */
+	const qboolean roomy = units_wide >= chrome.dock_min_width;
+	const qboolean strip_visible = roomy && chrome.tool_width > 0;
+	controls.docked = roomy && chrome.inspector_width > 0;
+	qboolean panel_visible = controls.inspector_open && units_high >= 200 && (controls.docked || (selection.supported && units_wide >= 320));
+	qboolean selection_changed = selection.kind != controls.selection.kind || selection.index != controls.selection.index ||
+		(selection.kind == EDITOR_INSPECT_MULTIPLE && selection.count != controls.selection.count);
 	if (selection_changed)
 	{
 		qboolean editing_model=false;for(unsigned i=0;i<5;++i)editing_model|=UI_GetFocus(controls.context)==controls.model_fields[i];
@@ -297,6 +644,7 @@ void EditorControls_Update (int x, int y)
 		static const char *const names[] = {"Nothing selected", "Brush", "World sector", "prop_static", "prop_dynamic", "prop_movable", "Light", "Static model"};
 		char label[96];
 		if (selection.kind == EDITOR_INSPECT_NONE) q_strlcpy (label, names[0], sizeof (label));
+		else if (selection.kind == EDITOR_INSPECT_MULTIPLE) q_snprintf (label, sizeof (label), "%d items selected", selection.count);
 		else q_snprintf (label, sizeof (label), "%s %d", names[selection.kind], selection.index);
 		UI_SetText (controls.inspector_selection, label);
 		UI_SetVisible (controls.collision, selection.kind == EDITOR_INSPECT_STATIC || selection.kind == EDITOR_INSPECT_MODEL);
@@ -340,10 +688,19 @@ void EditorControls_Update (int x, int y)
 		UI_SetRect (controls.model_add_path, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+14,-8,add_top+36});
 		UI_SetRect (controls.model_add, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+38,-8,add_top+60});
 		float height = show_model ? 368 : show_light ? (selection.model_supported ? 266 : 186) : selection.model_supported ? 166 : 102;
-		height = q_min (height, (float)glheight - 88);
-		UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224,52,-4,52+height});
+		const float top = chrome.menu_height + 4;
+		height = q_min (height, units_high - top - chrome.status_height - 4);
+		if (controls.docked)
+			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,1}, (ui_edges_t){-chrome.inspector_width, chrome.menu_height, 0, -chrome.status_height});
+		else UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224, top, -4, top + height});
 		float hint = show_model ? 348 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
 		UI_SetRect (controls.inspector_hint, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,hint,-8,hint+12});
+		/* The list of properties follows whatever fields the selection has of its own. */
+		const float properties_height = EditorControls_RefreshProperties ();
+		UI_SetVisible (controls.properties, properties_height > 0);
+		UI_SetRect (controls.properties, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,hint+20,-8,hint+20+properties_height});
+		if (!controls.docked && properties_height > 0)
+			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224, top, -4, top + q_min (height + properties_height + 12, units_high - top - chrome.status_height - 4)});
 		UI_SetText (controls.inspector_hint, selection.model_supported || show_light ? "Enter: apply  I: hide" : "I: hide inspector");
 		controls.width = -1;
 	}
@@ -360,18 +717,67 @@ void EditorControls_Update (int x, int y)
 	int view = (int)EditorUI_GetView ();
 	if (view != controls.view)
 	{
-		static const char *const normal[] = {"3D", "TOP", "FRONT", "RIGHT"};
-		static const char *const active[] = {"[3D]", "[TOP]", "[FRONT]", "[RIGHT]"};
-		for (int i = 0; i < 4; ++i) UI_SetText (controls.views[i], i == view ? active[i] : normal[i]);
-		controls.view = view; controls.width = -1;
+		for (int i = 0; i < 4; ++i) UI_SetChecked (controls.views[i], i == view);
+		controls.view = view;
 	}
-	if (controls.width != glwidth || controls.height != glheight)
+	/* Bars and panels. */
+	UI_SetRect (controls.menubar, (ui_edges_t){0, 0, 1, 0}, (ui_edges_t){0, 0, 0, chrome.menu_height});
+	UI_SetRect (controls.tools, (ui_edges_t){0, 0, 0, 1}, (ui_edges_t){0, chrome.menu_height, chrome.tool_width, -chrome.status_height});
+	UI_SetRect (controls.status, (ui_edges_t){0, 1, 1, 1}, (ui_edges_t){0, -chrome.status_height, 0, 0});
+	UI_SetVisible (controls.tools, strip_visible);
+	UI_SetVisible (controls.bar, units_wide >= 600 && units_high >= 80);
+	/* Menu items and tool buttons follow their actions' state. Enabling is
+	 * only touched on a change, since disabling drops focus and hover. */
+	for (int i = 0; i < controls.menu_item_count; ++i)
 	{
-		UI_SetVisible (controls.bar, glwidth >= 840 && glheight >= 80);
-		UI_Layout (controls.context, (float)glwidth, (float)glheight);
-		controls.width = glwidth; controls.height = glheight;
+		const editor_action_t *action = controls.menu_actions[i];
+		const qboolean enabled = EditorActions_Enabled (action), shown = *action->label != 0;
+		if (enabled != UI_IsEnabled (controls.menu_items[i])) UI_SetEnabled (controls.menu_items[i], enabled);
+		UI_SetChecked (controls.menu_items[i], EditorActions_Checked (action));
+		/* A label can change, as a recent map's does; an empty one hides the item. */
+		if (strcmp (UI_GetText (controls.menu_items[i]), action->label)) UI_SetText (controls.menu_items[i], action->label);
+		if (shown != controls.menu_shown[i]) { UI_SetVisible (controls.menu_items[i], shown); controls.menu_shown[i] = shown; }
 	}
-	UI_MouseMove (controls.context, (float)x, (float)y);
+	for (int i = 0; i < controls.menu_item_count; ++i)
+	{
+		/* Each rule once, at the first item of its group. */
+		ui_control_t *above = controls.menu_rule[i];
+		if (!above || (i && controls.menu_rule[i - 1] == above)) continue;
+		qboolean any = false;
+		for (int j = i; j < controls.menu_item_count; ++j) if (controls.menu_rule[j] == above) any |= controls.menu_shown[j];
+		if (any != UI_IsVisible (above)) UI_SetVisible (above, any);
+	}
+	{
+		const editor_ui_adapter_t *api = EditorUI_Adapter ();
+		char title[112] = "";
+		if (api->document_name)
+		{
+			const char *name = api->document_name (api->context);
+			q_snprintf (title, sizeof (title), "    %s%s", name && *name ? name : "untitled", api->document_dirty && api->document_dirty (api->context) ? " *" : "");
+		}
+		if (strcmp (UI_GetText (controls.document), title)) UI_SetText (controls.document, title);
+	}
+	EditorDialogs_Update ();
+	for (int i = 0; i < EDITOR_TOOL_BUTTONS; ++i)
+	{
+		const qboolean enabled = EditorActions_Enabled (controls.tool_actions[i]);
+		if (enabled != UI_IsEnabled (controls.tool_buttons[i])) UI_SetEnabled (controls.tool_buttons[i], enabled);
+		UI_SetChecked (controls.tool_buttons[i], EditorActions_Checked (controls.tool_actions[i]));
+	}
+	/* The status bar: the current message, and the view and selection line. */
+	char info[256]; EditorUI_GetInfo (info, sizeof (info));
+	const char *message = EditorUI_GetStatus ();
+	if (strcmp (UI_GetText (controls.status_message), message)) UI_SetText (controls.status_message, message);
+	if (strcmp (UI_GetText (controls.status_info), info)) UI_SetText (controls.status_info, info);
+	UI_Layout (controls.context, units_wide, units_high);
+	controls.width = glwidth; controls.height = glheight;
+	/* The scene gets what the bars and panels leave. */
+	const float left = strip_visible ? chrome.tool_width : 0, right = units_wide - (controls.docked && panel_visible ? chrome.inspector_width : 0);
+	const float viewport[4] = {EditorControls_Pixel (left), EditorControls_Pixel (chrome.menu_height),
+		EditorControls_Pixel (right) - EditorControls_Pixel (left), EditorControls_Pixel (units_high - chrome.status_height) - EditorControls_Pixel (chrome.menu_height)};
+	EditorUI_SetViewport (viewport);
+	UI_SetTime (controls.context, realtime);
+	UI_MouseMove (controls.context, x / scale, y / scale);
 }
 qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 {
@@ -384,14 +790,14 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 			controls.inspector_press_valid = UI_GetHover (controls.context) == controls.collision && controls.inspector_visible;
 			if (controls.inspector_press_valid) controls.inspector_press = controls.selection;
 		}
-		qboolean handled = UI_MouseButton (controls.context, button, true, (float)x, (float)y);
+		qboolean handled = UI_MouseButton (controls.context, button, true, x / controls.scale, y / controls.scale);
 		if (handled) controls.captured |= mask;
 		else if (button == 1) UI_Focus (controls.context, NULL);
 		return handled;
 	}
 	if (!(controls.captured & mask)) return false;
 	controls.inspector_release = button == 1;
-	UI_MouseButton (controls.context, button, false, (float)x, (float)y);
+	UI_MouseButton (controls.context, button, false, x / controls.scale, y / controls.scale);
 	controls.inspector_release = false;
 	if (button == 1) controls.inspector_press_valid = false;
 	controls.captured &= ~mask; return true;
@@ -399,11 +805,12 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 qboolean EditorControls_Scroll (int x, int y, float delta)
 {
 	if (!controls.context) return false;
-	if (UI_Scroll (controls.context, (float)x, (float)y, 0, delta)) return true;
+	const float ux = x / controls.scale, uy = y / controls.scale;
+	if (UI_Scroll (controls.context, ux, uy, 0, delta)) return true;
 	if (controls.inspector_visible)
 	{
 		ui_rect_t r = UI_GetRect (controls.inspector);
-		if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height) return true;
+		if (ux >= r.x && uy >= r.y && ux < r.x + r.width && uy < r.y + r.height) return true;
 	}
 	return false;
 }
@@ -425,6 +832,8 @@ qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shi
 	case K_END: if (!text && !modal) return false; mapped = UI_KEY_END; break;
 	case K_BACKSPACE: if (!text && !modal) return false; mapped = UI_KEY_BACKSPACE; break;
 	case K_DEL: if (!text && !modal) return false; mapped = UI_KEY_DELETE; break;
+	case K_PGUP: if (!modal) return false; mapped = UI_KEY_PAGE_UP; break;
+	case K_PGDN: if (!modal) return false; mapped = UI_KEY_PAGE_DOWN; break;
 	default: return text || modal;
 	}
 	return UI_Key (controls.context, mapped, down, shift);

@@ -5,12 +5,29 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "radiance_receiver_diagnostics.h"
+#include "radiance_lights.h"
 
 /* Include quakedef.h before this header for cvar_t. */
 extern cvar_t r_radiance;
 extern cvar_t r_radiance_backend;
 extern cvar_t r_radiance_quality;
 extern cvar_t r_radiance_point_gain;
+extern cvar_t r_radiance_world_gain;
+extern cvar_t r_radiance_sky_ambient;
+extern cvar_t r_openpbr_reflection;
+extern cvar_t r_openpbr_specular_gain;
+extern cvar_t r_openpbr_emissive_reflection;
+extern cvar_t r_openpbr_reflection_opacity;
+extern cvar_t r_openpbr_specular_shadows;
+extern cvar_t r_openpbr_specular_shadow_samples;
+extern cvar_t r_openpbr_specular_shadow_roughness;
+extern cvar_t r_openpbr_specular_raytrace;
+extern cvar_t r_openpbr_specular_raytrace_roughness;
+extern cvar_t r_radiance_sky_gain;
+float		  R_RadianceSkyGain (void); /* the setting, or 1 if it is not a number that can be used */
+float		  R_RadianceWorldGain (void);
+/* The surfaces that give light among the lights last made ready for a frame, copied: how many. Asked between frames. */
+size_t R_RadianceEmitters (radiance_light_t *out, size_t room); /* the setting, or 1 if it is not a number that can be used */
 extern cvar_t r_radiance_emissive_gain;
 extern cvar_t r_radiance_bounce_gain;
 extern cvar_t r_radiance_sky_fallback;
@@ -29,12 +46,20 @@ extern cvar_t r_radiance_water_shadow_scale;
 extern cvar_t r_radiance_spot_softness;
 extern cvar_t r_radiance_soft_shadows;
 extern cvar_t r_radiance_shadow_radius;
+extern cvar_t r_radiance_shadow_pvs;
+extern cvar_t r_radiance_light_loop;
+extern cvar_t r_radiance_split_spacing, r_radiance_split_t0, r_radiance_split_lod, r_radiance_split_stride,
+	r_radiance_split_hit_lights, r_radiance_split_bounces, r_radiance_split_probe_rays, r_radiance_split_blur;
+/* World-space blur strength for split cascades' indirect, 0 when not live. */
+float R_RadianceSplitBlur (void);
+void R_RadiancePVSVerify_f (void);
 extern cvar_t r_radiance_shadow_sun_angle;
 extern cvar_t r_radiance_shadow_filter;
 extern cvar_t r_radiance_shadow_filter_radius;
 extern cvar_t r_radiance_grid;
 extern cvar_t r_radiance_highlight;
 extern cvar_t r_radiance_profile;
+extern cvar_t r_radiance_atlas_mb;
 extern cvar_t r_radiance_batch_shadows;
 extern cvar_t r_radiance_resolution_scale;
 extern cvar_t r_radiance_checkerboard;
@@ -57,8 +82,14 @@ typedef struct radiance_runtime_stats_s
 	uint64_t atlas_revision;
 	uint32_t atlas_repacks, atlas_layers, atlas_width, atlas_height;
 	uint64_t atlas_bytes;
+	/* Atlas pages actually populated and the layers in each. */
+	uint32_t atlas_pages;
+	uint32_t atlas_page_layers[RC_ATLAS_PAGES];
+	/* Materials whose geometry is in the near probe volume this frame. */
+	uint32_t near_materials;
 	double atlas_repack_ms;
 	uint64_t input_gpu_bytes, scene_gpu_bytes, cascade_gpu_bytes, acceleration_gpu_bytes;
+	size_t pvs_hidden, pvs_entries; /* light-grid entries the PVS marks hidden, of all */
 	uint64_t scene_upload_bytes, static_blas_upload_bytes, dynamic_blas_upload_bytes, light_grid_builds;
 	uint32_t static_blas_builds, dynamic_blas_builds, tlas_builds, dynamic_blas_updates, tlas_updates;
 	uint32_t interval_budget, updated_level;
@@ -112,6 +143,13 @@ bool R_RadianceActive (void);
 /* Actual prepared scene counts: total, immutable world, persistent base,
  * compiled placements. Returns false (and zeros) when no active scene exists. */
 bool R_RadianceGeometryCounts (uint32_t counts[4]);
+/* The scene's ray-tracing descriptor set and the layout it belongs to, for a
+ * pass that traces the world itself (god-ray light shafts). False where the
+ * ray-traced scene is not up. */
+bool R_RadianceSceneTrace (VkDescriptorSet *set, VkDescriptorSetLayout *layout);
+/* The map's sun: the direction toward it and its colour (brightness included).
+ * False when there is no directional light. */
+qboolean R_RadianceSun (float toward[3], float color[3]);
 const char *R_RadianceMenuStatus (void);
 
 #endif

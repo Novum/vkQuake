@@ -16,6 +16,14 @@ layout(push_constant) uniform RCLightParams {
 } params;
 const uint RC_LIGHT_MISS_INDIRECT=1u<<30,RC_LIGHT_MISS_DIRECT=1u<<31;
 const int RC_LIGHT_MISS_GROUP=64;
+/* Pixel coordinates fit 15 bits each, up to 32767. */
+void RC_LightScheduleMiss(ivec2 pixel,uint miss)
+{
+    if(miss==0u) return;
+    uint slot=atomicAdd(missCount,1u);
+    if((slot%uint(RC_LIGHT_MISS_GROUP))==0u) atomicAdd(dispatchGroups.x,1u);
+    misses[slot]=uint(pixel.x)|(uint(pixel.y)<<15)|miss;
+}
 bool RC_LightFinite(vec3 value) { return !any(isnan(value)) && !any(isinf(value)); }
 /* The visible surface at a pixel, exactly as the classifier reconstructs it. */
 bool RC_LightSurface(ivec2 pixel,out vec3 position,out vec3 normal)

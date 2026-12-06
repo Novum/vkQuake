@@ -16,7 +16,7 @@ static uint8_t pixel[] = {1, 2, 3, 255};
 static void test_surface_subdivision (void)
 {
 	const char map[]="{\"classname\" \"light\" \"_surface\" \"glow\" \"_surface_offset\" \"2\"}";
-	radiance_coordinator_limits_t limits={4,16,64,256,1024,8,4};
+	radiance_coordinator_limits_t limits={.max_map_lights=4,.max_lights=16,.max_grid_cells=64,.max_grid_indices=256,.max_atlas_bytes=1024,.max_atlas_dimension=8,.max_atlas_layers={4}};
 	radiance_coordinator_t c; assert(RadianceCoordinator_InitLights(&c,&limits));
 	assert(RadianceCoordinator_LoadMap(&c,map,sizeof(map)-1));
 	texture_t texture={0}; strcpy(texture.name,"glow");
@@ -59,9 +59,9 @@ void RadianceQuakeMaterials_Clear (radiance_quake_materials_t *m) { memset (m, 0
 uint64_t RadianceQuakeMaterials_Revision (const radiance_quake_materials_t *m) { (void)m; return revision; }
 void RadianceMaterialAtlas_Clear (radiance_material_atlas_t *a) { memset (a, 0, sizeof (*a)); }
 bool RadianceQuakeMaterials_BuildAtlas (const radiance_quake_materials_t *m, radiance_material_atlas_t *a,
-	uint32_t dim, uint32_t layers, size_t bytes)
+	uint32_t dim, const uint32_t layers[RC_ATLAS_PAGES], bool compress, size_t bytes)
 {
-	(void)m; (void)dim; (void)layers; (void)bytes; ++builds;
+	(void)m; (void)dim; (void)layers; (void)compress; (void)bytes; ++builds;
 	if (!atlas_ok) return false;
 	*a = (radiance_material_atlas_t){.materials = &material, .rgba = pixel, .material_count = 1,
 		.bytes = 4, .width = 1, .height = 1, .layers = 1};
@@ -86,7 +86,7 @@ int main (void)
 			"{ \"classname\" \"light\" \"origin\" \"1000 1000 1000\" \"_surface\" \"GLOW\" \"light\" \"300\" \"style\" \"2\" \"_color\" \"255 0 0\" \"_surface_offset\" \"3\" \"_surface_spotlight\" \"1\" }"
 			"{ \"classname\" \"light\" \"_surface\" \"missing\" }"
 			"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"light\" \"200\" }";
-		radiance_coordinator_limits_t sl = {8, 16, 64, 256, 1024, 8, 4};
+		radiance_coordinator_limits_t sl = {.max_map_lights=8,.max_lights=16,.max_grid_cells=64,.max_grid_indices=256,.max_atlas_bytes=1024,.max_atlas_dimension=8,.max_atlas_layers={4}};
 		radiance_coordinator_t sc; assert (RadianceCoordinator_InitLights (&sc, &sl));
 		assert (RadianceCoordinator_LoadMap (&sc, surface_map, sizeof (surface_map) - 1));
 		assert (sc.map_count == 1 && sc.surface_template_count == 2);
@@ -126,7 +126,7 @@ int main (void)
 			"{ \"classname\" \"dynamiclight\" \"origin\" \"0 0 0\" \"spawnflags\" \"1\" }"
 			"{ \"classname\" \"dynamiclight\" \"origin\" \"16 0 0\" \"spawnflags\" \"2\" }"
 			"{ \"classname\" \"light\" \"origin\" \"32 0 0\" \"spawnflags\" \"1\" }";
-		radiance_coordinator_limits_t coop_limits = {4,4,64,256,0,0,0};
+		radiance_coordinator_limits_t coop_limits = {.max_map_lights=4,.max_lights=4,.max_grid_cells=64,.max_grid_indices=256};
 		radiance_coordinator_t coop; radiance_input_snapshot_t shot;
 		radiance_light_grid_t cg = {{-64,-64,-64},{64,64,64},{2,2,2}};
 		assert (RadianceCoordinator_InitLights (&coop, &coop_limits));
@@ -155,7 +155,7 @@ int main (void)
 			"{ \"classname\" \"dynamiclight\" \"origin\" \"0 0 0\" }"
 			"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_shadowlightendfadedistance\" \"1\" }"
 			"{ \"classname\" \"dynamiclight\" \"origin\" \"0 0 0\" \"_shadowlightstartfadedistance\" \"400\" \"_shadowlightendfadedistance\" \"300\" }";
-		radiance_coordinator_limits_t limits = {4,4,64,256,0,0,0};
+		radiance_coordinator_limits_t limits = {.max_map_lights=4,.max_lights=4,.max_grid_cells=64,.max_grid_indices=256};
 		radiance_coordinator_t c; radiance_input_snapshot_t shot;
 		radiance_light_grid_t grid = {{-512,-512,-512},{512,512,512},{2,2,2}};
 		int styles[] = {256,128};
@@ -181,7 +181,7 @@ int main (void)
 		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"light\" \"300\" \"style\" \"2\" }"
 		"{ \"classname\" \"dynamiclight\" \"origin\" \"32 0 0\" \"light\" \"100\" }";
 	radiance_gpu_inputs_t gpu = {0};
-	radiance_coordinator_limits_t limits = {4, 4, 64, 256, 1024, 8, 4};
+	radiance_coordinator_limits_t limits = {.max_map_lights=4,.max_lights=4,.max_grid_cells=64,.max_grid_indices=256,.max_atlas_bytes=1024,.max_atlas_dimension=8,.max_atlas_layers={4}};
 	radiance_coordinator_t c;
 	assert (RadianceCoordinator_Init (&c, &gpu, &limits));
 	assert (RadianceCoordinator_LoadMap (&c, map, sizeof (map) - 1));
@@ -196,7 +196,7 @@ int main (void)
 	 * required, and map/style/dynamic source behavior matches the upload path. */
 	radiance_coordinator_t lights_only;
 	radiance_coordinator_limits_t light_limits = limits;
-	light_limits.max_atlas_dimension = light_limits.max_atlas_layers = 0; light_limits.max_atlas_bytes = 0;
+	light_limits.max_atlas_dimension = 0; light_limits.max_atlas_layers[0] = 0; light_limits.max_atlas_bytes = 0;
 	assert (RadianceCoordinator_InitLights (&lights_only, &light_limits));
 	assert (RadianceCoordinator_LoadMap (&lights_only, map, sizeof (map) - 1));
 	radiance_input_snapshot_t sources;
@@ -219,6 +219,37 @@ int main (void)
 	styles[2] = 128;
 	assert (sources.parameters.grid_origin[3] == 0.2f && sources.parameters.grid_inv_cell_size[3] == 2.0f);
 	assert (!RadianceCoordinator_SetGains (&lights_only, -1.0f, 1.0f));
+	{
+		/* The world made darker: the map's lights and its sky are dimmed by
+		 * as much, and the lights the game makes as it runs are left alone. */
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources));
+		const size_t dynamic = lights_only.map_count;
+		const float	 map_before = sources.lights[0].color_intensity[3], dynamic_before = sources.lights[dynamic].color_intensity[3];
+		const float sky_before = sources.parameters.sky_radiance[3], ground_before = sources.parameters.ground_radiance[3];
+		assert (sources.light_count == dynamic + 1 && map_before > 0 && dynamic_before > 0);
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 0.25f));
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources));
+		for (size_t i = 0; i < lights_only.map_count; ++i)
+			assert (sources.lights[i].color_intensity[3] == Radiance_ApplyLightstyle (&lights_only.map_lights[i], styles, 3).color_intensity[3] * 0.25f);
+		assert (sources.lights[0].color_intensity[3] == map_before * 0.25f && sources.lights[dynamic].color_intensity[3] == dynamic_before);
+		assert (sources.parameters.sky_radiance[3] == sky_before * 0.25f && sources.parameters.ground_radiance[3] == ground_before * 0.25f);
+		assert (!RadianceCoordinator_SetWorldGain (&lights_only, -0.1f) && !RadianceCoordinator_SetWorldGain (&lights_only, NAN) && !RadianceCoordinator_SetWorldGain (NULL, 1));
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 1.0f));
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources) && sources.lights[0].color_intensity[3] == map_before);
+		/* The sky has a setting of its own: both halves of it are so many times as bright, and no light is. With
+		 * the map made darker as well the sky is both. */
+		assert (sky_before > 0);
+		assert (RadianceCoordinator_SetSkyGain (&lights_only, 3.0f));
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources));
+		assert (sources.parameters.sky_radiance[3] == sky_before * 3.0f && sources.parameters.ground_radiance[3] == ground_before * 3.0f);
+		assert (sources.lights[0].color_intensity[3] == map_before && sources.lights[dynamic].color_intensity[3] == dynamic_before);
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 0.5f));
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources));
+		assert (sources.parameters.sky_radiance[3] == sky_before * 1.5f && sources.lights[0].color_intensity[3] == map_before * 0.5f);
+		assert (!RadianceCoordinator_SetSkyGain (&lights_only, -0.1f) && !RadianceCoordinator_SetSkyGain (&lights_only, NAN) && !RadianceCoordinator_SetSkyGain (NULL, 1));
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 1.0f) && RadianceCoordinator_SetSkyGain (&lights_only, 1.0f));
+		assert (RadianceCoordinator_PrepareLights (&lights_only, styles, 3, d, 3, 1, &grid, &sources) && sources.parameters.sky_radiance[3] == sky_before);
+	}
 	radiance_light_t emitter={0}; emitter.metadata[0]=RADIANCE_LIGHT_EMISSIVE;
 	emitter.metadata[2]=RADIANCE_LIGHT_SOURCE_TEXTURE; emitter.position_radius[3]=64;
 	assert (RadianceCoordinator_PrepareLightsWithEmitters (&lights_only, styles, 3, d, 3, 1, &grid, &emitter, 1, &sources));
@@ -230,6 +261,16 @@ int main (void)
 		(RADIANCE_LIGHT_SOURCE_DYNAMIC|RADIANCE_LIGHT_SOURCE_LEGACY_DYNAMIC));
 	assert (sources.parameters.sky_radiance[3] == lights_only.map_stats.sky_upper[3] &&
 		sources.grid_offsets[sources.grid_offset_count - 1] == sources.grid_index_count);
+	{
+		/* What a texture gives off is the map's light too, and is dimmed with it. */
+		radiance_light_t glow = emitter;
+		glow.color_intensity[3] = 8;
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 0.25f));
+		assert (RadianceCoordinator_PrepareLightsWithEmitters (&lights_only, styles, 3, d, 3, 1, &grid, &glow, 1, &sources));
+		assert (sources.light_count == 4 && sources.lights[3].color_intensity[3] == 2);
+		assert (RadianceCoordinator_SetWorldGain (&lights_only, 1.0f));
+		assert (RadianceCoordinator_PrepareLightsWithEmitters (&lights_only, styles, 3, d, 3, 1, &grid, &emitter, 1, &sources));
+	}
 	assert (!RadianceCoordinator_PrepareLightsWithEmitters (&lights_only, styles, 3, d, 3, 1, &grid, &emitter, 2, &sources));
 	assert (!sources.lights && !sources.grid_offsets && !sources.light_count);
 	/* Direction and cone changes affect spotlight grid membership even when
@@ -370,7 +411,7 @@ int main (void)
 	 * must rebuild as soon as it needs any previously unindexed cell. */
 	{
 		radiance_coordinator_t moving;
-		radiance_coordinator_limits_t moving_limits = {4, 4, 512, 4096, 0, 0, 0};
+		radiance_coordinator_limits_t moving_limits = {.max_map_lights=4,.max_lights=4,.max_grid_cells=512,.max_grid_indices=4096};
 		const char empty_map[] = "{ \"classname\" \"worldspawn\" }";
 		radiance_light_grid_t moving_grid = {{-512,-512,-512}, {128,128,128}, {8,8,8}};
 		dlight_t light = {0}; light.radius = 300; light.die = 100; light.color[0] = 1; light.cone_cos = -1;

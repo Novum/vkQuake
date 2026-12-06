@@ -160,7 +160,7 @@ static bool make_face(editor_sector_map_t *map,editor_sector_face_t *face,const 
         if(!vertex_for_point(map,basis,polygon->v[source],eligible,original_vertices,&ids[i])){free(ids);return false;}
     }
     memset(face,0,sizeof(*face)); face->vertices=ids;face->num_vertices=polygon->n;
-    memcpy(face->material,material,EDITOR_SECTOR_MATERIAL_MAX);
+    face->material=material;
     face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;return true;
 }
 static bool replace_face(editor_sector_map_t *map,size_t sector,size_t face,const polygons_t *remainder,
@@ -169,7 +169,8 @@ static bool replace_face(editor_sector_map_t *map,size_t sector,size_t face,cons
 {
     editor_sector_t *sec=&map->sectors[sector];const size_t total=remainder->n+overlap->n, old=sec->num_faces;
     if(!total||total>PORTAL_FACE_LIMIT||old>PORTAL_FACE_LIMIT-total+1)return false;
-    char material[EDITOR_SECTOR_MATERIAL_MAX];memcpy(material,sec->faces[face].material,sizeof(material));
+    const char *material=sec->faces[face].material; /* the map's own name: it stays put while the faces are rebuilt */
+    const editor_sector_alignment_t alignment=sec->faces[face].alignment; /* laid from the world, so the pieces line up as the whole did */
     size_t group=sec->faces[face].source_group;
     if(total>1&&!group){
         for(size_t f=0;f<old;++f)if(sec->faces[f].source_group>group)group=sec->faces[f].source_group;
@@ -183,7 +184,7 @@ static bool replace_face(editor_sector_map_t *map,size_t sector,size_t face,cons
         size_t slot=i?old+i-1:face; bool portal=i>=remainder->n;
         const polygon_t *polygon=portal?&overlap->v[i-remainder->n]:&remainder->v[i];
         if(!make_face(map,&sec->faces[slot],polygon,basis,material,portal&&reverse,eligible,original_vertices))return false;
-        sec->faces[slot].source_group=group;
+        sec->faces[slot].source_group=group;sec->faces[slot].alignment=alignment;
         if(portal)portal_indices[i-remainder->n]=slot;
     }
     return true;
@@ -382,17 +383,27 @@ static int face_overlap(const editor_sector_map_t *map,size_t s,size_t f,size_t 
  * conforming, including vertices inserted by other portal cuts. */
 static bool joined_loop(const editor_sector_face_t *a,const editor_sector_face_t *b,size_t **out,size_t *count)
 {
-    size_t ai=SIZE_MAX,bi=SIZE_MAX,matches=0;
-    for(size_t i=0;i<a->num_vertices;++i)for(size_t j=0;j<b->num_vertices;++j)
-        if(a->vertices[i]==b->vertices[(j+1)%b->num_vertices] && a->vertices[(i+1)%a->num_vertices]==b->vertices[j])
-            {ai=i;bi=j;++matches;}
-    size_t n=a->num_vertices+b->num_vertices-2;
-    if(matches!=1 || n>PORTAL_VERTEX_LIMIT)return false;
+    /* Two generated pieces can share a run of consecutive edges, not just one:
+     * the subdivision may meet an authored edge at several cut points. Join
+     * along the whole run; a single-edge test leaves the inner diagonal of the
+     * run visible as a stray face. */
+    size_t best=0,best_a=0,best_b=0,an=a->num_vertices,bn=b->num_vertices;
+    for(size_t i=0;i<an;++i)for(size_t j=0;j<bn;++j){
+        if(a->vertices[i]!=b->vertices[(j+1)%bn]||a->vertices[(i+1)%an]!=b->vertices[j])continue;
+        size_t k=2; /* vertices in the shared run, including both edge ends */
+        while(k<an&&k<bn&&a->vertices[(i+k)%an]==b->vertices[(j+1+bn-k)%bn])++k;
+        if(k>best){best=k;best_a=i;best_b=j;}
+    }
+    if(best<2)return false;
+    size_t n=an+bn-2*(best-1);
+    if(n>PORTAL_VERTEX_LIMIT)return false;
     size_t *v=malloc(n*sizeof(*v));if(!v)return false;
     size_t k=0;
-    for(size_t i=0;i<a->num_vertices;++i)v[k++]=a->vertices[(ai+1+i)%a->num_vertices];
-    for(size_t i=2;i<b->num_vertices;++i)v[k++]=b->vertices[(bi+i)%b->num_vertices];
-    *out=v;*count=n;return true;
+    /* A from the end of the shared run around to its start, skipping the
+     * interior points; B adds the vertices outside the run. */
+    for(size_t i=0;i<an-(best-2);++i)v[k++]=a->vertices[(best_a+best-1+i)%an];
+    for(size_t i=0;i<bn-best;++i)v[k++]=b->vertices[(best_b+2+i)%bn];
+    *out=v;*count=k;return true;
 }
 
 /* Remove a face and repair every reciprocal face index. References to the
@@ -444,6 +455,38 @@ static bool cleanup_pair(editor_sector_map_t *map,size_t sector,size_t first,siz
     EditorSector_Free(map);*map=copy;return true;
 }
 
+/* Linking can leave a vertex that no face uses any more: a cut point that
+ * was welded or dissolved away from its last edge. It is invisible in the
+ * compiled map but remains a stray vertex in the editor, so remove it and
+ * renumber the faces. */
+static bool compact_vertices(editor_sector_map_t *map)
+{
+    if(!map||!map->num_vertices)return false;
+    bool *used=calloc(map->num_vertices,sizeof(*used));
+    size_t *remap=malloc(map->num_vertices*sizeof(*remap));
+    if(!used||!remap){free(used);free(remap);return false;}
+    for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f){
+        const editor_sector_face_t *face=&map->sectors[s].faces[f];
+        for(size_t i=0;i<face->num_vertices;++i){
+            size_t v=face->vertices[i];
+            if(v<map->num_vertices)used[v]=true;
+        }
+    }
+    size_t out=0;
+    for(size_t i=0;i<map->num_vertices;++i)if(used[i])remap[i]=out++;
+    if(out==map->num_vertices){free(used);free(remap);return false;}
+    editor_sector_vertex_t *vertices=malloc((out?out:1)*sizeof(*vertices));
+    if(!vertices){free(used);free(remap);return false;}
+    for(size_t i=0;i<map->num_vertices;++i)if(used[i])vertices[remap[i]]=map->vertices[i];
+    for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f){
+        editor_sector_face_t *face=&map->sectors[s].faces[f];
+        for(size_t i=0;i<face->num_vertices;++i)if(used[face->vertices[i]])face->vertices[i]=remap[face->vertices[i]];
+    }
+    free(map->vertices);map->vertices=vertices;map->num_vertices=out;
+    free(used);free(remap);
+    return true;
+}
+
 static size_t cleanup_linked_faces(editor_sector_map_t *map,size_t sector,size_t other,size_t *checks,size_t *attempts)
 {
     size_t sectors[2]={sector,other},merged=0;bool changed=true;
@@ -453,8 +496,13 @@ static size_t cleanup_linked_faces(editor_sector_map_t *map,size_t sector,size_t
         for(int side=0;side<2&&!changed;++side){size_t s=sectors[side],neighbor=sectors[1-side];
             editor_sector_t *sec=&map->sectors[s];
             for(size_t i=0;!changed&&i<sec->num_faces&&*checks<32768&&*attempts<32;++i){editor_sector_face_t *a=&sec->faces[i];
-                if(!a->source_group||!group_has_link(sec,a->source_group,neighbor))continue;
-                if(a->portal_sector!=EDITOR_SECTOR_NO_PORTAL&&a->portal_sector!=neighbor)continue;
+                if(!a->source_group)continue;
+                /* A generated solid remainder (the part of the authored face
+                 * left around a partial portal) has no portal link of its
+                 * own. Its group's pieces still need joining, or the split
+                 * triangulation stays visible as a diagonal on the wall. */
+                if(a->portal_sector!=EDITOR_SECTOR_NO_PORTAL&&
+                   (a->portal_sector!=neighbor||!group_has_link(sec,a->source_group,neighbor)))continue;
                 for(size_t j=i+1;j<sec->num_faces&&*checks<32768&&*attempts<32;++j){editor_sector_face_t *b=&sec->faces[j];++*checks;
                     if(a->source_group!=b->source_group || a->portal_sector!=b->portal_sector ||
                        strcmp(a->material,b->material) || !same_plane(map,a,b) || !share_edge(map,a,b))continue;
@@ -503,6 +551,7 @@ static bool dissolve_straight_vertex(editor_sector_map_t *map,size_t vertex,cons
 
 static size_t cleanup_straight_portal_vertices(editor_sector_map_t *map,size_t sector,size_t other,size_t min_vertex,size_t *checks,size_t *attempts)
 {
+    (void)other;
     bool *connected=calloc(map->num_sectors,sizeof(*connected));
     size_t *queue=malloc(map->num_sectors*sizeof(*queue));
     if(!connected||!queue){free(connected);free(queue);return 0;}
@@ -515,7 +564,9 @@ static size_t cleanup_straight_portal_vertices(editor_sector_map_t *map,size_t s
     while(changed&&*checks<32768&&*attempts<32){changed=false;
         for(size_t f=0;!changed&&f<map->sectors[sector].num_faces;++f){
             const editor_sector_face_t *face=&map->sectors[sector].faces[f];
-            if(face->portal_sector!=other||!face->source_group)continue;
+            /* Fragments generated by this link, portal side and solid
+             * remainder alike, may carry a collinear point on an edge. */
+            if(!face->source_group)continue;
             for(size_t v=0;!changed&&v<face->num_vertices&&*checks<32768&&*attempts<32;++v){
                 ++*checks;size_t id=face->vertices[v];if(id<min_vertex)continue;++*attempts;
                 if(dissolve_straight_vertex(map,id,connected)){++removed;changed=true;}
@@ -567,7 +618,14 @@ bool EditorSector_LinkFaceRegions(editor_sector_map_t *map,size_t sector,size_t 
     }
     if(ok&&!linked)ok=portal_error(error,error_size,"Selected face regions have no coplanar overlap");
     if(ok){size_t checks=0,attempts=0;cleanup_linked_faces(&next,sector,other_sector,&checks,&attempts);
-        cleanup_straight_portal_vertices(&next,sector,other_sector,map->num_vertices,&checks,&attempts);EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));}
+        /* Both sides can carry a remnant; each call dissolves from the whole
+         * connected component, so scan both here for vertices the other side
+         * alone would keep. */
+        cleanup_straight_portal_vertices(&next,sector,other_sector,map->num_vertices,&checks,&attempts);
+        cleanup_straight_portal_vertices(&next,other_sector,sector,map->num_vertices,&checks,&attempts);
+        compact_vertices(&next);
+        ok=EditorSector_Validate(&next,error,error_size);
+        if(ok){EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));}}
     EditorSector_Free(&next);free(a);free(b);return ok;
 }
 
@@ -618,10 +676,12 @@ bool EditorSector_CleanupLinks(editor_sector_map_t *map,size_t *changes,char *er
             if(peer==EDITOR_SECTOR_NO_PORTAL||peer<=s||visited[peer]==s+1)continue;
             visited[peer]=s+1;total+=cleanup_linked_faces(&next,s,peer,&checks,&attempts);
             total+=cleanup_straight_portal_vertices(&next,s,peer,0,&checks,&attempts);
+            total+=cleanup_straight_portal_vertices(&next,peer,s,0,&checks,&attempts);
             /* Face indices can change during cleanup; rescan this sector. */
             f=SIZE_MAX;
         }
     }
+    if(compact_vertices(&next))++total;
     free(component);free(queue);free(owner);free(visited);
     if(total){EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));}
     EditorSector_Free(&next);if(changes)*changes=total;return true;

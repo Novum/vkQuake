@@ -98,8 +98,18 @@ def parse_mesh(path):
             tokens.pop("weight")
             assert tokens.integer() == index
             weights.append((tokens.integer(), tokens.number(), tokens.vector()))
-        tokens.pop("}")
-        surfaces.append(dict(shader=shader, vertices=vertices, triangles=triangles, weights=weights))
+        normals = None
+        token = tokens.pop()
+        if token == "numnormals":  # Quiver's addition: one normal for each vertex
+            normals = []
+            assert tokens.integer() == len(vertices)
+            for index in range(len(vertices)):
+                tokens.pop("normal")
+                assert tokens.integer() == index
+                normals.append(tokens.vector())
+            token = tokens.pop()
+        assert token == "}", token
+        surfaces.append(dict(shader=shader, vertices=vertices, triangles=triangles, weights=weights, normals=normals))
     assert list(tokens.items) == [], "Trailing, unparsed mesh tokens"
     return joints, surfaces
 
@@ -449,7 +459,7 @@ class ExportIntegrationTests(unittest.TestCase):
         self.assertTrue(all(file.is_file() for file in self.directory.iterdir()), "Staging directory was not removed")
         self.assertEqual({file.name: file.read_bytes() for file in self.directory.iterdir()}, before)
 
-    def test_render_uv_is_exported_and_different_explicit_uv_is_rejected(self):
+    def test_render_uv_is_exported_and_explicit_uv_map_is_followed(self):
         material = bpy.data.materials.new("Render UV")
         material.use_nodes = True
         nodes = material.node_tree.nodes
@@ -477,9 +487,315 @@ class ExportIntegrationTests(unittest.TestCase):
         uv_node = nodes.new("ShaderNodeUVMap")
         uv_node.uv_map = "EditUV"
         material.node_tree.links.new(uv_node.outputs["UV"], node.inputs["Vector"])
-        self.assert_cancelled("wrong_explicit_uv", bake_mode="OFF")
+        # A texture that names another UV map is exported with that map's
+        # coordinates: textures keep the UVs they were authored for.
+        _, (_, surfaces) = self.export("explicit_uv")
+        exported_uvs = [vertex[0] for surface in surfaces for vertex in surface["vertices"]]
+        for u, v in [(.1, .2), (.3, .4), (.5, .6)]:
+            self.assertTrue(any(abs(s - u) < 1e-6 and abs(t - (1 - v)) < 1e-6
+                                for s, t in exported_uvs))
+        uv_node.uv_map = "MissingUV"
+        self.assert_cancelled("missing_explicit_uv")
         self.assertEqual(obj.data.uv_layers.active.name, "EditUV")
         self.assertTrue(render_uv.active_render)
+
+    def test_imported_pbr_material_exports_authored_textures_and_openpbr(self):
+        """A glTF-style material: tinted base colour, alpha mask, packed
+        roughness/metalness, normal map and a tiling Mapping node. Nothing is
+        baked; UVs leave the 0-1 tile and the maps are written beside the skin."""
+        material = bpy.data.materials.new("Imported PBR")
+        material.use_nodes = True
+        tree, links = material.node_tree, material.node_tree.links
+        shader = tree.nodes.get("Principled BSDF")
+        coordinates = tree.nodes.new("ShaderNodeTexCoord")
+        mapping = tree.nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = (3, 2, 1)
+        mapping.inputs["Location"].default_value = (.25, 0, 0)
+        links.new(coordinates.outputs["UV"], mapping.inputs["Vector"])
+
+        def texture(name, pixels, data=False):
+            node = tree.nodes.new("ShaderNodeTexImage")
+            node.image = bpy.data.images.new(name, width=2, height=2, alpha=True)
+            if data:  # before the pixels: changing it reloads a generated image
+                node.image.colorspace_settings.name = "Non-Color"
+            node.image.pixels = pixels
+            node.image.pack()
+            links.new(mapping.outputs["Vector"], node.inputs["Vector"])
+            return node
+
+        base = texture("PBR base", [1, 1, 1, 1,  1, 1, 1, .6,  .5, .5, .5, .4,  0, 0, 0, 0])
+        orm = texture("PBR orm", [0, .25, 1, 1,  0, .5, 0, 1,  0, .75, 1, 1,  0, 1, 0, 1], data=True)
+        normal = texture("PBR normal", [.5, .5, 1, 1] * 4, data=True)
+        mix = tree.nodes.new("ShaderNodeMix")
+        mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+        inputs = {socket.identifier: socket for socket in mix.inputs}
+        inputs["Factor_Float"].default_value = 1
+        inputs["B_Color"].default_value = (.5, 1, .25, 1)
+        links.new(base.outputs["Color"], inputs["A_Color"])
+        links.new(next(o for o in mix.outputs if o.identifier == "Result_Color"), shader.inputs["Base Color"])
+        below = tree.nodes.new("ShaderNodeMath")
+        below.operation = "LESS_THAN"
+        below.inputs[1].default_value = .5
+        links.new(base.outputs["Alpha"], below.inputs[0])
+        invert = tree.nodes.new("ShaderNodeMath")
+        invert.operation = "SUBTRACT"
+        invert.inputs[0].default_value = 1
+        links.new(below.outputs[0], invert.inputs[1])
+        links.new(invert.outputs[0], shader.inputs["Alpha"])
+        separate = tree.nodes.new("ShaderNodeSeparateColor")
+        links.new(orm.outputs["Color"], separate.inputs[0])
+        links.new(separate.outputs["Green"], shader.inputs["Roughness"])
+        links.new(separate.outputs["Blue"], shader.inputs["Metallic"])
+        normal_map = tree.nodes.new("ShaderNodeNormalMap")
+        normal_map.inputs["Strength"].default_value = .5
+        links.new(normal.outputs["Color"], normal_map.inputs["Color"])
+        links.new(normal_map.outputs["Normal"], shader.inputs["Normal"])
+        shader.inputs["Coat Weight"].default_value = .5
+        shader.inputs["Coat Roughness"].default_value = .2
+        shader.inputs["IOR"].default_value = 1.45
+        source_uvs = [(-1, 0), (2, 0), (0, 1.5)]
+        obj = create_mesh("Imported", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material, source_uvs)
+        select_only(obj)
+
+        path, (_, surfaces) = self.export("imported")
+        shader_name = surfaces[0]["shader"]
+        exported_uvs = [vertex[0] for vertex in surfaces[0]["vertices"]]
+        for u, v in source_uvs:
+            expected = (3 * u + .25, 1 - 2 * v)
+            self.assertTrue(any(abs(s - expected[0]) < 1e-5 and abs(t - expected[1]) < 1e-5 for s, t in exported_uvs),
+                            f"{expected} missing from {exported_uvs}")
+        self.assertTrue(any(s > 1 for s, _ in exported_uvs) and any(s < 0 for s, _ in exported_uvs))
+
+        stem = PurePosixPath(shader_name).name
+        text = (self.directory / f"{stem}_00_00.openpbr").read_text()
+        lines = [line for line in text.splitlines() if not line.startswith("//")]
+        self.assertIn("base_metalness 1", lines)
+        self.assertIn("specular_roughness 1", lines)
+        self.assertIn("specular_ior 1.45", lines)
+        self.assertIn("specular_weight 1", lines)
+        self.assertIn("coat_weight 0.5", lines)
+        self.assertIn("coat_roughness 0.2", lines)
+        self.assertIn(f"normal_map {shader_name}_00_00_normal", lines)
+        self.assertIn("normal_scale 0.5", lines)
+        self.assertIn(f"orm_map {shader_name}_00_00_orm", lines)
+        self.assertFalse(any(line.startswith(("fuzz_", "thin_film", "base_color")) for line in lines))
+
+        def pixels(file):
+            loaded = bpy.data.images.load(str(file))
+            try:
+                values = list(loaded.pixels)
+            finally:
+                bpy.data.images.remove(loaded)
+            return [values[i:i + 4] for i in range(0, len(values), 4)]
+
+        skin = pixels(texture_path(self.directory, shader_name))
+        # White times the linear factor, stored sRGB-encoded; the mask is binary.
+        encode = lambda v: 12.92 * v if v <= .0031308 else 1.055 * v ** (1 / 2.4) - .055
+        for value, factor in zip(skin[0][:3], (.5, 1, .25)):
+            self.assertAlmostEqual(value, encode(factor), delta=2 / 255)
+        self.assertEqual([round(p[3]) for p in skin], [1, 1, 0, 0])
+        self.assertTrue(all(p[3] in (0.0, 1.0) for p in skin))
+        packed = pixels(texture_path(self.directory, shader_name, suffix="_orm"))
+        for texel, (green, blue) in zip(packed, ((.25, 1), (.5, 0), (.75, 1), (1, 0))):
+            self.assertAlmostEqual(texel[0], 1, delta=1 / 255)
+            self.assertAlmostEqual(texel[1], green, delta=1 / 255)
+            self.assertAlmostEqual(texel[2], blue, delta=1 / 255)
+        tangent = pixels(texture_path(self.directory, shader_name, suffix="_normal"))
+        self.assertAlmostEqual(tangent[0][2], 1, delta=1 / 255)
+        self.assertAlmostEqual(tangent[0][0], .5, delta=1 / 255)
+
+        # Maps that are no longer exported are removed with the next export,
+        # and the material file is optional.
+        links.remove(shader.inputs["Normal"].links[0])
+        self.export("imported")
+        self.assertFalse((self.directory / f"{stem}_00_00_normal.png").exists())
+        self.assertNotIn("normal_map", (self.directory / f"{stem}_00_00.openpbr").read_text())
+        self.export("imported", export_materials=False)
+        self.assertFalse((self.directory / f"{stem}_00_00.openpbr").exists())
+        self.assertFalse((self.directory / f"{stem}_00_00_orm.png").exists())
+        self.assertTrue(texture_path(self.directory, shader_name).exists())
+
+        # A procedural colour has no source image: without baking it is refused.
+        noise = tree.nodes.new("ShaderNodeTexNoise")
+        links.new(noise.outputs["Color"], shader.inputs["Base Color"])
+        self.assert_cancelled("procedural")
+
+    def test_emission_image_takes_a_colour_factor_and_a_strength(self):
+        """An emission image times a constant colour, at a constant strength, is
+        written as the glow without baking; what is brighter than white is cut off."""
+        material = bpy.data.materials.new("Tinted glow")
+        material.use_nodes = True
+        tree, links = material.node_tree, material.node_tree.links
+        shader = tree.nodes.get("Principled BSDF")
+        glow = tree.nodes.new("ShaderNodeTexImage")
+        glow.image = bpy.data.images.new("Tinted glow image", width=2, height=2, alpha=True)
+        glow.image.colorspace_settings.name = "Non-Color"
+        glow.image.pixels = [1, 1, 1, 1,  .5, .5, .5, 1,  0, 0, 0, 1,  1, 1, 1, 1]
+        glow.image.pack()
+        mix = tree.nodes.new("ShaderNodeMix")
+        mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
+        inputs = {socket.identifier: socket for socket in mix.inputs}
+        inputs["Factor_Float"].default_value = 1
+        inputs["B_Color"].default_value = (1, .5, 0, 1)
+        links.new(glow.outputs["Color"], inputs["A_Color"])
+        links.new(next(o for o in mix.outputs if o.identifier == "Result_Color"), shader.inputs["Emission Color"])
+        shader.inputs["Emission Strength"].default_value = 1.5
+        obj = create_mesh("Tinted", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material)
+        select_only(obj)
+
+        _, (_, surfaces) = self.export("tinted")
+        loaded = bpy.data.images.load(str(texture_path(self.directory, surfaces[0]["shader"], suffix="_glow")))
+        self.addCleanup(bpy.data.images.remove, loaded)
+        pixels = [tuple(loaded.pixels[index * 4:index * 4 + 3]) for index in range(4)]
+        expected = [(1, .75, 0), (.75, .375, 0), (0, 0, 0), (1, .75, 0)]  # red 1.5 is cut off at white
+        for found, wanted in zip(pixels, expected):
+            for value, target in zip(found, wanted):
+                self.assertAlmostEqual(value, target, delta=2 / 255)
+
+    def test_plain_base_colour_takes_coverage_from_the_emission_image(self):
+        """A lit sign: black base colour, an emission image, and Alpha from that
+        image. The skin is the base colour with the image's alpha; nothing is baked."""
+        material = bpy.data.materials.new("Sign")
+        material.use_nodes = True
+        tree, links = material.node_tree, material.node_tree.links
+        shader = tree.nodes.get("Principled BSDF")
+        shader.inputs["Base Color"].default_value = (0, 0, 0, 1)
+        glow = tree.nodes.new("ShaderNodeTexImage")
+        glow.image = bpy.data.images.new("Sign image", width=2, height=2, alpha=True)
+        glow.image.pixels = [1, 1, 1, 1,  1, 0, 0, .5,  0, 1, 0, 0,  1, 1, 1, 1]
+        glow.image.pack()
+        links.new(glow.outputs["Color"], shader.inputs["Emission Color"])
+        links.new(glow.outputs["Alpha"], shader.inputs["Alpha"])
+        shader.inputs["Emission Strength"].default_value = 1
+        obj = create_mesh("Sign", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material)
+        select_only(obj)
+
+        _, (_, surfaces) = self.export("sign")
+        skin = bpy.data.images.load(str(texture_path(self.directory, surfaces[0]["shader"])))
+        self.addCleanup(bpy.data.images.remove, skin)
+        self.assertEqual(tuple(skin.size), (2, 2))
+        for index, alpha in enumerate((1, .5, 0, 1)):
+            self.assertAlmostEqual(skin.pixels[index * 4 + 3], alpha, delta=2 / 255)
+            if alpha:  # a PNG keeps no colour under full transparency
+                self.assertEqual(tuple(skin.pixels[index * 4:index * 4 + 3]), (0, 0, 0))
+        # The glow keeps the same coverage: where the sign is clear, nothing is there to glow.
+        glow_image = bpy.data.images.load(str(texture_path(self.directory, surfaces[0]["shader"], suffix="_glow")))
+        self.addCleanup(bpy.data.images.remove, glow_image)
+        for index, alpha in enumerate((1, .5, 0, 1)):
+            self.assertAlmostEqual(glow_image.pixels[index * 4 + 3], alpha, delta=2 / 255)
+        self.assertAlmostEqual(glow_image.pixels[4], 1, delta=2 / 255)  # the half-covered texel is still red
+
+    def test_material_that_casts_no_shadow(self):
+        """Casts Shadow off is written to the material file; on, which is the default, writes nothing."""
+        def exported_material(name, casts):
+            material = bpy.data.materials.new(name)
+            material.use_nodes = True
+            material.quiver_md5.casts_shadow = casts
+            obj = create_mesh(name, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material)
+            select_only(obj)
+            _, (_, surfaces) = self.export(name.lower())
+            stem = PurePosixPath(surfaces[0]["shader"]).name
+            return (self.directory / f"{stem}_00_00.openpbr").read_text()
+
+        self.assertIn("\ncasts_shadow 0\n", exported_material("Decal", False))
+        self.assertNotIn("casts_shadow", exported_material("Wall", True))
+
+    def test_material_left_out_of_export(self):
+        """Faces of a material marked Leave Out of Export are not written, nor are its textures."""
+        kept, left_out = bpy.data.materials.new("Kept"), bpy.data.materials.new("Left out")
+        left_out.quiver_md5.exclude = True
+        obj = create_mesh("Two", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)], [(0, 1, 2), (1, 3, 2)], kept)
+        obj.data.materials.append(left_out)
+        obj.data.polygons[1].material_index = 1
+        select_only(obj)
+        _, (_, surfaces) = self.export("left_out")
+        self.assertEqual(len(surfaces), 1)
+        self.assertEqual(len(surfaces[0]["triangles"]), 1)
+        self.assertEqual(len(list(self.directory.rglob("*_00_00.png"))), 1)
+
+        kept.quiver_md5.exclude = True
+        self.assert_cancelled("all_left_out", selected_only=True, texture_prefix="progs")
+
+    def test_normals_are_exported_as_authored(self):
+        """Two flat faces meeting at a right angle share the fold's two points.
+        Each corner keeps its own face's normal, so the fold stays a hard edge;
+        smooth shading gives the shared points the normal between the faces.
+        Without normals the file is the rerelease's plain MD5."""
+        material = bpy.data.materials.new("Fold")
+        obj = create_mesh("Fold", [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1), (0, 0, 1)],
+                          [(0, 1, 2, 3), (0, 5, 4, 1)], material, uvs=[(0, 0)] * 8)
+        select_only(obj)
+
+        def exported(name, **options):
+            _, (_, surfaces) = self.export(name, **options)
+            return surfaces[0]
+
+        flat = exported("fold_flat")
+        self.assertEqual(len(flat["normals"]), len(flat["vertices"]))
+        self.assertEqual(len(flat["vertices"]), 8)  # the fold's points are doubled: one per face
+        found = {tuple(round(v, 3) + 0.0 for v in normal) for normal in flat["normals"]}
+        # The floor faces up; the wall faces Blender's +Y, the game's -X with the default forward axis.
+        self.assertEqual(found, {(0.0, 0.0, 1.0), (-1.0, 0.0, 0.0)})
+        for normal in flat["normals"]:
+            self.assertAlmostEqual(math.sqrt(sum(v * v for v in normal)), 1.0, places=4)
+
+        for polygon in obj.data.polygons:
+            polygon.use_smooth = True
+        smooth = exported("fold_smooth")
+        self.assertEqual(len(smooth["vertices"]), 6)
+        between = tuple(round(v, 3) + 0.0 for v in (-math.sqrt(.5), 0, math.sqrt(.5)))
+        self.assertIn(between, {tuple(round(v, 3) + 0.0 for v in normal) for normal in smooth["normals"]})
+
+        plain = exported("fold_plain", export_normals=False)
+        self.assertIsNone(plain["normals"])
+        self.assertEqual(len(plain["vertices"]), 6)
+
+    def test_emission_strength_from_an_image_channel_masks_the_glow(self):
+        """Emission Strength read from one channel of an image on the surface's
+        UVs is an emission mask: the glow is the emission colour times it, with
+        nothing baked. A strength from anything else still asks for baking."""
+        def material(name, emission_image):
+            result = bpy.data.materials.new(name)
+            result.use_nodes = True
+            tree, links = result.node_tree, result.node_tree.links
+            shader = tree.nodes.get("Principled BSDF")
+            mask = tree.nodes.new("ShaderNodeTexImage")
+            mask.image = bpy.data.images.new(name + " mask", width=2, height=2, alpha=True)
+            mask.image.colorspace_settings.name = "Non-Color"
+            mask.image.pixels = [1, 0, 0, 1,  .5, 0, 0, 1,  0, 0, 0, 1,  1, 0, 0, 1]
+            mask.image.pack()
+            separate = tree.nodes.new("ShaderNodeSeparateColor")
+            links.new(mask.outputs["Color"], separate.inputs[0])
+            links.new(separate.outputs["Red"], shader.inputs["Emission Strength"])
+            if emission_image:
+                glow = tree.nodes.new("ShaderNodeTexImage")
+                glow.image = image(name + " glow", (1, 1, 1, 1))
+                links.new(glow.outputs["Color"], shader.inputs["Emission Color"])
+            else:
+                shader.inputs["Emission Color"].default_value = (1, 1, 1, 1)
+            return result, shader
+
+        def glow_pixels(shader_name):
+            loaded = bpy.data.images.load(str(texture_path(self.directory, shader_name, suffix="_glow")))
+            self.addCleanup(bpy.data.images.remove, loaded)
+            self.assertEqual(tuple(loaded.size), (2, 2))
+            return [loaded.pixels[index * 4] for index in range(4)]
+
+        half = 1.055 * .5 ** (1 / 2.4) - .055  # half the light, as an sRGB value
+        for name, emission_image in (("Masked image", True), ("Masked colour", False)):
+            masked, _ = material(name, emission_image)
+            obj = create_mesh(name, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], masked)
+            select_only(obj)
+            _, (_, surfaces) = self.export(name.lower().replace(" ", "_"))
+            for value, expected in zip(glow_pixels(surfaces[0]["shader"]), (1, half, 0, 1)):
+                self.assertAlmostEqual(value, expected, delta=2 / 255)
+
+        procedural, shader = material("Procedural strength", True)
+        noise = procedural.node_tree.nodes.new("ShaderNodeTexNoise")
+        procedural.node_tree.links.new(noise.outputs[0], shader.inputs["Emission Strength"])
+        obj = create_mesh("Procedural", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], procedural)
+        select_only(obj)
+        self.assert_cancelled("procedural", selected_only=True, texture_prefix="progs")
 
     def test_armature_rest_pose_reconstruction_and_scene_restoration(self):
         rig_data = bpy.data.armatures.new("Rig")

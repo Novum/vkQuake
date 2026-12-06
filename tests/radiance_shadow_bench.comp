@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 #ifdef RC_HARDWARE_RAY_QUERY
 #extension GL_EXT_ray_query : require
@@ -37,7 +38,7 @@ void main ()
 		source.position_radius.xy=vec2(x+((i+id)%4u==0u ? 0.0 : 1000.0),y);
 		sum+=RC_EvaluateOneLight(source,vec3(x,y,10),vec3(0,0,-1)).r;
 #elif RC_BENCH_AREA
-		sum+=RC_EmissiveVisibilitySamples(source,vec3(x,y,10),vec3(0,0,-1), RC_BENCH_SINGLE != 0);
+		sum+=RC_EmissiveVisibilitySamples(source,vec3(x,y,10),vec3(0,0,-1), RC_BENCH_SINGLE != 0).x;
 #else
 		vec3 d=normalize(vec3((float(i%7u)-3.0)*.005, 0, -1));
 		/* The standard fixture places liquid and alpha layers above z=8.

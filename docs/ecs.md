@@ -7,13 +7,21 @@ network-render entities each have their own world. Worlds and their contents
 are owned by the main thread; there is no concurrent mutation or automatic
 system scheduling.
 
-The server and client `max_edicts` setting defaults to 32,000 and can be set
-as high as 1,048,576 before loading a map. The count includes the world and
-reserved client slots. QuakeC represents entity addresses as signed 32-bit
+The server and client `max_edicts` setting defaults to 1,048,576, the most
+the engine supports. The count includes the world and reserved client slots. QuakeC represents entity addresses as signed 32-bit
 byte offsets, so a mod with unusually large entity fields may have a lower
 effective limit; the engine rejects configurations whose edict allocation
-would exceed that address space. Memory usage grows with the configured
-capacity, even when relatively few entities are active.
+would exceed that address space.
+
+The limit reserves address space, not memory. The edicts, the client's
+entities and the ECS slot table are set aside for `max_edicts` entries, and
+an entry takes memory when it is first used: a dedicated server on `e1m1`
+holds 69 MiB at the default, as it does at `max_edicts 32000`, and a server
+filled by a script grew from 97 MiB with 26,000 entities to 488 MiB with
+401,000, about a kilobyte each with stock game code. Memory an entity took
+is kept until the map changes. A component's storage is likewise reserved
+for every slot and touched only where an entity has the component. Debug
+builds still write to every edict at map load, and so hold all of it.
 
 Older network protocols retain their entity limits. PEXT2 remote clients are
 limited to 32,000 by default because their actual capacity is not negotiated;
@@ -44,6 +52,125 @@ These APIs do not implicitly defer structural changes. Registered component
 storage is allocated for the world's full capacity; `ECS_BytesAllocated`
 reports core allocations, excluding allocator overhead and referenced external
 objects.
+
+## Systems
+
+Server game code can have *systems*: QuakeC functions that the engine calls
+once each physics tick for every entity that has the components the system
+asks for. A system is registered with the `ecs_system` builtin, normally by
+the `quiver_ecs_register` function that [QuiverScript](quiverscript.md) writes
+for a script's `system` declarations; the engine calls that function when the
+game code is loaded, before any entity is spawned.
+
+```
+void(string name, void(entity e, float time) fn, string with, optional string without) ecs_system = #0;
+```
+
+`with` and `without` are component names divided by spaces or commas, at most
+eight in each. An entity is given to the system when it has every component
+of `with` and none of `without`. The world entity is never given to a system.
+Components are known by name: those game code declares (below), and the
+engine's own, which are `StressMarker` and `RippleMarker` on the stress
+levels described in [ECS stress measurements](ecs-stress.md). A system that
+asks for a component nobody has provided waits, and is not run, until one
+is; a component it refuses and nobody provides is no reason to wait.
+
+Systems run in the order they were registered, after the map's
+`quiver_map_tick` and before entity physics, on every tick that runs physics;
+not while the game is paused, and not during the two settling frames of a map
+start. Each call has the entity as its first parameter and as `self`, the
+tick's time as its second parameter and as `time`, and `world` as `other`.
+
+All the calls of one system are made in a single run of the interpreter
+(`PR_ExecuteBatch`): the engine finds the next entity and re-enters the
+function without leaving it, which costs about half as much per entity as
+calling `PR_ExecuteProgram` for each. The query is made afresh after every
+call, from the slot after the last entity, so a call may free or spawn
+entities, itself included: a freed entity is not visited, and one spawned in
+a later slot is visited in the same tick. Each call has the runaway-loop
+allowance of an ordinary call.
+
+`ecs_systems` in the console lists the registered systems with their
+queries, whether each is running or waiting, how many entities the last tick
+gave it, and its mean and last time per tick in milliseconds.
+
+## Components declared by game code
+
+Server game code can declare components of its own. Their data is kept in
+the server's ECS world, beside the entity rather than in its QuakeC fields:
+an entity that does not have the component pays nothing for it, and a system
+can ask for the entities that have it.
+
+```
+float(string name, string layout) ecs_component = #0;
+void(entity e, float component) ecs_add = #0;
+void(entity e, float component) ecs_remove = #0;
+float(entity e, float component) ecs_has = #0;
+float(entity e, float component, float word) ecs_get_f = #0;
+entity(entity e, float component, float word) ecs_get_e = #0;
+vector(entity e, float component, float word) ecs_get_v = #0;
+void(entity e, float component, float word, float value) ecs_set_f = #0;
+void(entity e, float component, float word, entity value) ecs_set_e = #0;
+void(entity e, float component, float word, vector value) ecs_set_v = #0;
+```
+
+`ecs_component` declares a component and returns the number the other
+builtins know it by. The layout has a letter for each field: `f` for a float,
+`v` for a vector, `e` for an entity; an empty layout is a tag, which an
+entity has or has not. Up to 32 components of up to 32 fields each can be
+declared. Declaring a name again with the same layout returns the same
+number; with another layout, or with the name of one of the engine's
+components, it is an error. [QuiverScript](quiverscript.md) writes these
+calls for a script's `component` declarations, and field access as
+`e->Name.field`.
+
+A field is named by the number of 32-bit words before it in the component:
+one for each float or entity, three for each vector. `ecs_add` gives an
+entity the component with every field zero, and does nothing to one that has
+it; the world entity cannot have components. Reading or writing a field of a
+component the entity does not have is a program error that names the entity
+and the component, as is a word past the component's end. Removing an entity
+removes its components with it, and the entity that later takes its number
+starts with none.
+
+A saved game carries the components. They are written in its extended block
+as one line for each component on each entity,
+`ecs.c <entity> <component> "<layout>" <values>`, with floats in enough
+digits to read back exactly and entities by number, and put back when the
+game is loaded. An engine without this ignores the lines. If the game code
+has changed since the save, so that a component is gone or has other fields,
+that component's lines are left out with a warning. A component's number is
+a QuakeC global like any other and is saved with the rest.
+
+A component game code marks with `persist_component` (`persist component` in
+QuiverScript) stays on a player through a level change: see
+[Between levels](quiverscript.md#between-levels).
+
+`ecs_components` in the console lists the components game code has declared,
+with their layouts and how many entities have each, and the engine's;
+`ecs_components <entity number>` prints the components one entity has, with
+their values.
+
+Each access is a builtin call, which costs about as much as five ordinary
+instructions. A component earns its keep by what it lets a system skip, by
+making a query pick out a few entities among many, and by keeping data off
+entities that do not need it; not by being faster to read than a field.
+Rewriting the ripple to keep each marker's distance from the middle in a
+component, instead of working it out every tick, removed a square root and
+three instructions and added one access, and ran in the same time.
+
+### Components the engine works on
+
+A component declared by game code can also be the input of a system of the
+engine's own. The engine looks for a name and a layout it knows
+(`SV_ECS_ScriptComponent`) and works on the entities that have it, in C,
+after the game's systems have run. Navigation is the first: game code
+declares `NavAgent`, fills in where each entity is to go, and the engine
+moves it. See [navigation](navigation.md#in-the-game). `Ragdoll` is the
+second: an entity that has it is a body of particles and joints that falls
+down. See [physics](physics.md#on-the-server). `ExactBox` is the third: an
+entity that has it is moved as the box it is, of whatever size. See
+[stance](stance.md#for-game-code).
 
 ## Compatibility bindings
 

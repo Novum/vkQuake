@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // rights reserved.
 
 #include "quakedef.h"
+#include "stance.h"
 
 extern cvar_t cl_maxpitch; // johnfitz -- variable pitch clamping
 extern cvar_t cl_minpitch; // johnfitz -- variable pitch clamping
@@ -55,6 +56,49 @@ kbutton_t in_left, in_right, in_forward, in_back;
 kbutton_t in_lookup, in_lookdown, in_moveleft, in_moveright;
 kbutton_t in_strafe, in_speed, in_use, in_jump, in_attack;
 kbutton_t in_up, in_down;
+kbutton_t in_crouch, in_lean;
+
+/* Leaning. While the lean key is held the mouse does not turn the view: it
+ * leans the player, to the side it is moved to and up or down. How far is
+ * kept here, to the right and up, -1 to 1, and sent to the server, whose
+ * player it is that leans. Letting the key go stands the player upright. */
+float  cl_lean_want[2];
+cvar_t cl_lean_angle = {"cl_lean_angle", "12", CVAR_ARCHIVE}; /* the degrees the mouse would have turned the view by, for a lean as far as it goes */
+
+qboolean CL_Leaning (void)
+{
+	return (in_lean.state & 1) != 0;
+}
+
+/* The mouse moved while leaning: `right` and `down` are the degrees it
+ * would have turned the view to the right and down, in `seconds`. Slowly,
+ * it leans the player and nothing else; quickly, it aims: `aim` is given
+ * the degrees to turn the view by. */
+cvar_t cl_lean_aim_slow = {"cl_lean_aim_slow", "45", CVAR_ARCHIVE};	 /* degrees a second: slower than this the mouse only leans */
+cvar_t cl_lean_aim_fast = {"cl_lean_aim_fast", "180", CVAR_ARCHIVE}; /* faster than this it only aims; 0 for never */
+
+/* What a quick mouse turns the view by while leaning is not given to the
+ * view at once: it is owed, and paid out eased, so that the view swings
+ * round and does not jump as the mouse goes from leaning to aiming. */
+cvar_t		 cl_lean_aim_ease = {"cl_lean_aim_ease", "0.08", CVAR_ARCHIVE}; /* seconds: the longer, the softer; 0 for at once */
+static float cl_lean_aim_owed[2];
+
+void CL_LeanMouse (float right, float down, float seconds, float aim[2])
+{
+	static float pace;
+	const float	 moved[2] = {right, down};
+	float		 now[2];
+	Stance_LeanMouse (cl_lean_want, &pace, moved, seconds, cl_lean_angle.value, cl_lean_aim_slow.value, cl_lean_aim_fast.value, now);
+	cl_lean_aim_owed[0] += now[0];
+	cl_lean_aim_owed[1] += now[1];
+	Stance_EaseAim (cl_lean_aim_owed, seconds, cl_lean_aim_ease.value, aim);
+}
+
+/* What is still owed to the view after the lean button is let go. */
+void CL_LeanSettle (float seconds, float aim[2])
+{
+	Stance_EaseAim (cl_lean_aim_owed, seconds, cl_lean_aim_ease.value, aim);
+}
 
 int in_impulse;
 
@@ -250,6 +294,23 @@ void IN_UseUp (void)
 {
 	KeyUp (&in_use);
 }
+void IN_CrouchDown (void)
+{
+	KeyDown (&in_crouch);
+}
+void IN_CrouchUp (void)
+{
+	KeyUp (&in_crouch);
+}
+void IN_LeanDown (void)
+{
+	KeyDown (&in_lean);
+}
+void IN_LeanUp (void)
+{
+	KeyUp (&in_lean);
+	if (!(in_lean.state & 1)) cl_lean_want[0] = cl_lean_want[1] = 0;
+}
 void IN_JumpDown (void)
 {
 	KeyDown (&in_jump);
@@ -332,7 +393,7 @@ cvar_t cl_pitchspeed = {"cl_pitchspeed", "150", CVAR_NONE};
 
 cvar_t cl_anglespeedkey = {"cl_anglespeedkey", "1.5", CVAR_NONE};
 
-cvar_t cl_alwaysrun = {"cl_alwaysrun", "1", CVAR_ARCHIVE_GAME}; // QuakeSpasm -- new always run
+cvar_t cl_alwaysrun = {"cl_alwaysrun", "0", CVAR_ARCHIVE_GAME}; // QuakeSpasm -- new always run; off, since running spends wind (docs/stance.md)
 
 /*
 ==============
@@ -466,6 +527,13 @@ void CL_FinishMove (usercmd_t *cmd)
 		bits |= 4;
 	in_use.state &= ~2;
 
+	/* How the player holds itself: see sv_stance.h. */
+	if (in_crouch.state & 3)
+		bits |= 8;
+	in_crouch.state &= ~2;
+	if ((in_speed.state & 1) ^ (cl_alwaysrun.value != 0.0))
+		bits |= 16;
+
 	cmd->buttons = bits;
 	cmd->impulse = in_impulse;
 
@@ -534,6 +602,23 @@ void CL_SendMove (const usercmd_t *cmd)
 			MSG_WriteLong (&buf, cmd->weapon);
 		in_impulse = 0;
 
+		{
+			/* How far the player leans, while it leans and until the server
+			 * has surely heard that it has stopped. */
+			static float sent[2];
+			static int	 again;
+			const qboolean changed = cl_lean_want[0] != sent[0] || cl_lean_want[1] != sent[1];
+			if (changed) again = 4;
+			if (changed || cl_lean_want[0] != 0 || cl_lean_want[1] != 0 || again > 0)
+			{
+				MSG_WriteByte (&buf, clc_stringcmd);
+				MSG_WriteString (&buf, va ("lean %.3f %.3f", cl_lean_want[0], cl_lean_want[1]));
+				sent[0] = cl_lean_want[0];
+				sent[1] = cl_lean_want[1];
+				if (again > 0) --again;
+			}
+		}
+
 		cl.movecmds[cl.movemessages & MOVECMDS_MASK] = *cmd;
 
 		//
@@ -594,6 +679,14 @@ void CL_InitInput (void)
 	Cmd_AddCommand ("-attack", IN_AttackUp);
 	Cmd_AddCommand ("+use", IN_UseDown);
 	Cmd_AddCommand ("-use", IN_UseUp);
+	Cmd_AddCommand ("+crouch", IN_CrouchDown);
+	Cmd_AddCommand ("-crouch", IN_CrouchUp);
+	Cmd_AddCommand ("+lean", IN_LeanDown);
+	Cmd_AddCommand ("-lean", IN_LeanUp);
+	Cvar_RegisterVariable (&cl_lean_angle);
+	Cvar_RegisterVariable (&cl_lean_aim_slow);
+	Cvar_RegisterVariable (&cl_lean_aim_fast);
+	Cvar_RegisterVariable (&cl_lean_aim_ease);
 	Cmd_AddCommand ("+jump", IN_JumpDown);
 	Cmd_AddCommand ("-jump", IN_JumpUp);
 	Cmd_AddCommand ("impulse", IN_Impulse);

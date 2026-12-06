@@ -1,4 +1,5 @@
-/* Convex clipping for generated sector wall prisms. Included by editor_sector.c. */
+/* Convex clipping for the solid world compiler and sector props.
+ * Included by editor_sector.c. */
 #define SECTOR_CLIP_LIMIT 512u
 #define SECTOR_CLIP_WORK_LIMIT 100000u
 #define SECTOR_CLIP_EPS 1e-7
@@ -7,10 +8,6 @@ typedef struct { double (*p)[3]; size_t n; } sector_clip_face_t;
 typedef struct { sector_clip_face_t *faces; size_t n; } sector_clip_poly_t;
 typedef struct { double n[3], d; } sector_clip_plane_t;
 typedef struct { sector_clip_poly_t *p; size_t n; } sector_clip_list_t;
-static bool sector_clip_opposite_normals(const double a[3],const double b[3]) {
-    for(int k=0;k<3;++k)if(fabs(a[k]+b[k])>=1e-12)return false;
-    return true;
-}
 static bool sector_clip_plane_add(sector_clip_plane_t **planes,size_t *count,const sector_clip_plane_t *plane) {
     for(size_t p=0;p<*count;++p){double same=0,opposite=0;for(int k=0;k<3;++k){same=fmax(same,fabs(plane->n[k]-(*planes)[p].n[k]));opposite=fmax(opposite,fabs(plane->n[k]+(*planes)[p].n[k]));}
         if((same<1e-12&&fabs(plane->d-(*planes)[p].d)<1e-7)||(opposite<1e-12&&fabs(plane->d+(*planes)[p].d)<1e-7))return true;}
@@ -43,13 +40,6 @@ static bool sector_clip_append(sector_clip_list_t *l,sector_clip_poly_t *p) {
     if(l->n>=SECTOR_CLIP_LIMIT)return false;
     void *q=realloc(l->p,(l->n+1)*sizeof(*l->p));if(!q)return false;
     l->p=q;l->p[l->n++]=*p;memset(p,0,sizeof(*p));return true;
-}
-static bool sector_clip_prism(sector_clip_poly_t *poly,const double a[3],const double b[3],const double c[3],const double normal[3]) {
-    double p[6][3];for(int k=0;k<3;++k){p[0][k]=a[k];p[1][k]=b[k];p[2][k]=c[k];for(int i=0;i<3;++i)p[i+3][k]=p[i][k]+normal[k]*SECTOR_SHELL_DEPTH;}
-    static const int idx[5][4]={{0,1,2,-1},{3,5,4,-1},{0,3,4,1},{1,4,5,2},{2,5,3,0}};
-    for(int f=0;f<5;++f){double v[4][3];size_t n=idx[f][3]<0?3:4;for(size_t i=0;i<n;++i)memcpy(v[i],p[idx[f][i]],sizeof(v[i]));
-        if(!sector_clip_addface(poly,(const double (*)[3])v,n))return false;}
-    return true;
 }
 static bool sector_clip_near(const double a[3],const double b[3]) {
     double d[3];sub3(a,b,d);return dot3(d,d)<1e-14;
@@ -89,16 +79,45 @@ bad:free(cap);sector_clip_free(dst);return false;
 static bool sector_clip_split(const sector_clip_poly_t *p,const sector_clip_plane_t *plane,sector_clip_poly_t *plus,sector_clip_poly_t *minus) {
     return sector_clip_side(p,plane,1,plus)&&sector_clip_side(p,plane,-1,minus);
 }
-static bool sector_clip_export(editor_map_entity_t *world,const sector_clip_poly_t *poly,const char *material) {
-    editor_map_brush_t brush={0};brush.faces=calloc(poly->n,sizeof(*brush.faces));if(!brush.faces)return false;brush.num_faces=poly->n;
-    size_t n=strlen(material)+sizeof(" 0 0 0 1 1");
-    for(size_t f=0;f<poly->n;++f){const sector_clip_face_t *src=&poly->faces[f];editor_map_face_t *dst=&brush.faces[f];
-        size_t i=1,j=2;double a[3],b[3],cross[3];while(j<src->n){sub3(src->p[i],src->p[0],a);sub3(src->p[j],src->p[0],b);cross3(a,b,cross);if(dot3(cross,cross)>1e-16)break;++j;}
-        if(j==src->n){free_brush(&brush);return false;}
-        memcpy(dst->points[0],src->p[0],sizeof(dst->points[0]));memcpy(dst->points[1],src->p[i],sizeof(dst->points[1]));memcpy(dst->points[2],src->p[j],sizeof(dst->points[2]));
-        dst->mapping=malloc(n);if(!dst->mapping){free_brush(&brush);return false;}snprintf(dst->mapping,n,"%s 0 0 0 1 1",material);
+/* Remove points closer than this before a clipped cell becomes a brush.
+ * QBSP heals edges below its own ON_EPSILON and can leave a face with only
+ * two points, which it then refuses. Such points are clip roundoff, not
+ * geometry; welding them keeps the cell while removing the needle face. */
+#define SECTOR_CLIP_WELD 0.001
+/* Pick the three points of a clipped face that span its plane best. The
+ * first three points of a long clipped cap can be almost collinear; QBSP
+ * rebuilds the plane from them, and a badly conditioned plane leaves the
+ * expanded clip hull open toward the winding limit. A face whose best
+ * triangle is still a sliver marks a degenerate cell, which is dropped.
+ * 2e-6 is twice QBSP's normal epsilon, so the exported plane is always
+ * usable after its own normalization. */
+#define SECTOR_CLIP_FACE_SLIVER 1e-5
+#define SECTOR_CLIP_MIN_CROSS 2e-6
+static bool sector_clip_best_triangle(const sector_clip_face_t *src,size_t *bi,size_t *bj) {
+    double best=0,best_cross=0;*bi=0;*bj=0;
+    for(size_t i=1;i<src->n;++i)for(size_t j=i+1;j<src->n;++j){
+        double a[3],b[3],cross[3];sub3(src->p[i],src->p[0],a);sub3(src->p[j],src->p[0],b);cross3(a,b,cross);
+        double area=dot3(cross,cross),score=area/(dot3(a,a)*dot3(b,b)+1e-300);
+        if(score>best){best=score;best_cross=area;*bi=i;*bj=j;}
     }
-    double mins[3],maxs[3];if(!EditorMap_BrushBounds(&brush,mins,maxs)){free_brush(&brush);return false;}
-    void *grown=realloc(world->brushes,(world->num_brushes+1)*sizeof(*world->brushes));if(!grown){free_brush(&brush);return false;}
-    world->brushes=grown;world->brushes[world->num_brushes++]=brush;return true;
+    return best>=SECTOR_CLIP_FACE_SLIVER*SECTOR_CLIP_FACE_SLIVER&&
+        best_cross>SECTOR_CLIP_MIN_CROSS*SECTOR_CLIP_MIN_CROSS;
+}
+static bool sector_clip_weld_face(const sector_clip_face_t *src,double (*points)[3],sector_clip_face_t *out) {
+    if(!src||!points||!out||src->n>SECTOR_CLIP_LIMIT)return false;
+    size_t n=0;
+    for(size_t i=0;i<src->n;++i){
+        if(n){
+            double d[3];sub3(src->p[i],points[n-1],d);
+            if(dot3(d,d)<SECTOR_CLIP_WELD*SECTOR_CLIP_WELD)continue;
+        }
+        memcpy(points[n++],src->p[i],sizeof(points[0]));
+    }
+    while(n>1){
+        double d[3];sub3(points[0],points[n-1],d);
+        if(dot3(d,d)>=SECTOR_CLIP_WELD*SECTOR_CLIP_WELD)break;
+        --n;
+    }
+    out->p=points;out->n=n;
+    return n>=3;
 }

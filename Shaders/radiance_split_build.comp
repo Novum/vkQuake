@@ -1,0 +1,144 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+/* Split Radiance Cascades bookkeeping: probe insertion, compaction, parent
+ * links, ray counts and ray offsets (paper Algorithms 1 and 3). Every stage
+ * is lock-free: keys are inserted first, a separate pass assigns probe
+ * indices, and only then are keys looked up. */
+#include "radiance_split_common.glsl"
+#include "radiance_split_resources.glsl"
+#define RC_RECEIVER_SET 1
+#include "radiance_split_receiver.glsl"
+
+layout (local_size_x = 64) in;
+#define rcStage rcPush
+
+const uint RC_SPLIT_INSERT_PIXELS = 0u;   /* receiver pixels insert their cascade 0 probe */
+const uint RC_SPLIT_COMPACT = 1u;         /* hash slots of `cascade` get probe indices */
+const uint RC_SPLIT_LOOKUP_PIXELS = 2u;   /* pixels record their probe and count rays */
+const uint RC_SPLIT_INSERT_PARENTS = 3u;  /* probes of cascade - 1 insert their cascade probe */
+const uint RC_SPLIT_LINK_PARENTS = 4u;    /* probes of cascade - 1 find parents, add ray counts */
+const uint RC_SPLIT_OFFSETS = 5u;         /* probes of `cascade` take contiguous ray ranges */
+const uint RC_SPLIT_NEIGHBOURS = 6u;      /* cascade 0 probes record their 27 neighbours */
+const uint RC_SPLIT_SELECT_PIXELS = 7u;   /* tracing pixels of capped probes keep their ray at random */
+
+uint RC_SplitPixelKey (ivec2 pixel)
+{
+	vec3 position, normal;
+	if (!RC_SplitReceiver (pixel, position, normal)) return RC_SPLIT_EMPTY;
+	uint lod = RC_SplitLod (rcSplit, position);
+	return RC_SplitKey (RC_SplitNearestCell (rcSplit, position, RC_SplitSpacing (rcSplit, 0u, lod)), lod);
+}
+
+vec3 RC_SplitProbeCenter (uint cascade, uint probe)
+{
+	uint key = rcSplitProbes[rcSplitProbeBase[cascade] + probe].key;
+	uint lod = RC_SplitKeyLod (key);
+	float spacing = RC_SplitSpacing (rcSplit, cascade, lod);
+	return RC_SplitCellCenter (rcSplit, RC_SplitKeyCell (key), spacing);
+}
+uint RC_SplitParentKey (uint cascade, uint probe)
+{
+	uint key = rcSplitProbes[rcSplitProbeBase[cascade] + probe].key, lod = RC_SplitKeyLod (key);
+	vec3 center = RC_SplitProbeCenter (cascade, probe);
+	return RC_SplitKey (RC_SplitNearestCell (rcSplit, center, RC_SplitSpacing (rcSplit, cascade + 1u, lod)), lod);
+}
+
+void main ()
+{
+	uint id = RC_SplitInvocation (), cascade = rcStage.cascade;
+	if (rcStage.stage == RC_SPLIT_SELECT_PIXELS)
+	{
+		/* Dispatched over ray-stride squares in 8x8 tiles. LOOKUP counted every
+		 * tracing pixel in `rays`. A probe above the cap keeps each pixel's ray
+		 * with probability cap / count, so its rays stay spread over the cell.
+		 * Kept rays are counted in `offset` (unused until RC_SPLIT_OFFSETS;
+		 * LINK_PARENTS turns it into `rays`). */
+		uint lane = gl_LocalInvocationIndex, stride = max (rcSplit.extent.z, 1u);
+		uvec2 square = gl_WorkGroupID.xy * 8u + uvec2 (lane & 7u, lane >> 3u);
+		ivec2 pixel = ivec2 (square * stride + RC_SplitTracePhase ());
+		if (any (greaterThanEqual (uvec2 (pixel), rcSplit.extent.xy))) return;
+		id = uint (pixel.y) * rcSplit.extent.x + uint (pixel.x);
+		uint probe = rcSplitPixelProbe[id];
+		if (probe == 0u) return;
+		uint self = rcSplitProbeBase[0] + probe - 1u, count = rcSplitProbes[self].rays;
+		if (rcPush.rayCap == 0u || count <= rcPush.rayCap ||
+			float (RC_SplitHash (id * 0x9e3779b1u ^ rcSplit.extent.w * 0x85ebca6bu) >> 8) * (float (count) / 16777216.0) < float (rcPush.rayCap))
+			atomicAdd (rcSplitProbes[self].offset, 1u);
+		else rcSplitPixelProbe[id] = 0u;
+		return;
+	}
+	if (rcStage.stage == RC_SPLIT_INSERT_PIXELS || rcStage.stage == RC_SPLIT_LOOKUP_PIXELS)
+	{
+		/* Pixel stages are dispatched as (width / 64, height) groups. */
+		ivec2 pixel = ivec2 (gl_GlobalInvocationID.xy);
+		if (any (greaterThanEqual (uvec2 (pixel), rcSplit.extent.xy))) return;
+		id = uint (pixel.y) * rcSplit.extent.x + uint (pixel.x);
+		if (rcStage.stage == RC_SPLIT_INSERT_PIXELS)
+		{
+			/* A run of pixels in one cell inserts once, from its first pixel. */
+			uint key = RC_SplitPixelKey (pixel);
+			if (key == RC_SPLIT_EMPTY || (pixel.x > 0 && RC_SplitPixelKey (pixel - ivec2 (1, 0)) == key)) return;
+			if (!RC_SplitInsert (0u, key)) atomicAdd (rcSplitCounters[5], 1u);
+			return;
+		}
+		/* Only tracing pixels need their probe (the trace pass reads it). */
+		if (!RC_SplitPixelTraces (pixel)) return;
+		uint probe = RC_SplitFind (0u, RC_SplitPixelKey (pixel));
+		rcSplitPixelProbe[id] = probe;
+		if (probe != 0u) atomicAdd (rcSplitProbes[rcSplitProbeBase[0] + probe - 1u].rays, 1u);
+		return;
+	}
+	if (rcStage.stage == RC_SPLIT_COMPACT)
+	{
+		if (id >= RC_SPLIT_SLOTS || cascade >= RC_SPLIT_CASCADES) return;
+		uint slot = cascade * RC_SPLIT_SLOTS + id, key = rcSplitKeys[slot];
+		if (key == RC_SPLIT_EMPTY) return;
+		uint probe = atomicAdd (rcSplitCounters[cascade], 1u);
+		if (probe >= rcSplitProbeLimit[cascade]) { rcSplitSlotProbe[slot] = 0u; atomicAdd (rcSplitCounters[5], 1u); return; }
+		rcSplitSlotProbe[slot] = probe + 1u;
+		rcSplitProbes[rcSplitProbeBase[cascade] + probe] = RCSplitProbe (key, RC_SPLIT_NONE, 0u, 0u);
+		return;
+	}
+	if (rcStage.stage == RC_SPLIT_INSERT_PARENTS || rcStage.stage == RC_SPLIT_LINK_PARENTS)
+	{
+		/* `cascade` is the parent level; children are cascade - 1. */
+		if (cascade == 0u || cascade >= RC_SPLIT_CASCADES || id >= RC_SplitProbeCount (cascade - 1u)) return;
+		uint key = RC_SplitParentKey (cascade - 1u, id);
+		if (rcStage.stage == RC_SPLIT_INSERT_PARENTS)
+		{
+			if (key != RC_SPLIT_EMPTY && !RC_SplitInsert (cascade, key)) atomicAdd (rcSplitCounters[5], 1u);
+			return;
+		}
+		uint parent = RC_SplitFind (cascade, key);
+		uint child = rcSplitProbeBase[cascade - 1u] + id;
+		if (cascade == 1u) { rcSplitProbes[child].rays = rcSplitProbes[child].offset; rcSplitProbes[child].offset = 0u; }
+		rcSplitProbes[child].parent = parent == 0u ? RC_SPLIT_NONE : parent - 1u;
+		if (parent != 0u) atomicAdd (rcSplitProbes[rcSplitProbeBase[cascade] + parent - 1u].rays, rcSplitProbes[child].rays);
+		return;
+	}
+	if (rcStage.stage == RC_SPLIT_NEIGHBOURS)
+	{
+		uint probe = id / RC_SPLIT_NEIGHBOURHOOD, entry = id % RC_SPLIT_NEIGHBOURHOOD;
+		if (probe >= RC_SplitProbeCount (0u)) return;
+		uint key = rcSplitProbes[rcSplitProbeBase[0] + probe].key;
+		ivec3 offset = ivec3 (entry % 3u, (entry / 3u) % 3u, entry / 9u) - 1;
+		rcSplitNeighbourTable[id] = RC_SplitFind (0u, RC_SplitKey (RC_SplitKeyCell (key) + offset, RC_SplitKeyLod (key)));
+		return;
+	}
+	if (rcStage.stage == RC_SPLIT_OFFSETS)
+	{
+		/* Run from the top cascade down: a probe's range is a contiguous slice
+		 * of its parent's, so probes sharing a parent get adjacent segments of
+		 * the R2 sequence (paper Algorithm 3). */
+		if (cascade >= RC_SPLIT_CASCADES || id >= RC_SplitProbeCount (cascade)) return;
+		uint self = rcSplitProbeBase[cascade] + id;
+		uint parent = rcSplitProbes[self].parent, rays = rcSplitProbes[self].rays;
+		if (cascade + 1u >= RC_SPLIT_CASCADES || parent == RC_SPLIT_NONE)
+			rcSplitProbes[self].offset = atomicAdd (rcSplitCounters[4], rays);
+		else
+		{
+			uint p = rcSplitProbeBase[cascade + 1u] + parent;
+			rcSplitProbes[self].offset = rcSplitProbes[p].offset + atomicAdd (rcSplitCursor[p], rays);
+		}
+	}
+}

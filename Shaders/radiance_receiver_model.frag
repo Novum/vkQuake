@@ -9,6 +9,7 @@
 layout(set = 0, binding = 0) uniform sampler2D diffuse_tex;
 layout(push_constant) uniform ModelReceiver {
     layout(offset = 80) uint receiver_token;
+    uint receiver_flags; /* 1: the material lets light through, light both sides */
 } push_constants;
 layout(location = 0) in vec2 in_texcoord;
 layout(location = 3) in vec3 in_world_position;
@@ -21,6 +22,6 @@ void main()
 #if ALIAS_ALPHA_TEST
     if (texture(diffuse_tex, in_texcoord).a < 0.666) discard;
 #endif
-    outNormal = vec4(RC_ModelReceiverNormal(in_world_normal, gl_FrontFacing), 0.0);
+    outNormal = vec4(RC_ModelReceiverNormal(in_world_normal, gl_FrontFacing), float(push_constants.receiver_flags & 1u));
     outID = uvec2(push_constants.receiver_token, uint(gl_PrimitiveID) + 1u);
 }

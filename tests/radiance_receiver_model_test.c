@@ -8,7 +8,7 @@ static unsigned creates,fail_create,destroys,commands,draws,pushes,set5,set6,tim
 static unsigned command_calls,fail_command;
 static uint32_t last_token;
 static VkPipeline recorded_pipeline[64],current_pipeline;
-static uint32_t recorded_push_size[64],recorded_token[64];
+static uint32_t recorded_push_size[64],recorded_token[64],recorded_flags[64];
 static unsigned pipeline_records,push_records;
 static bool recording_forward;
 static bool creation_fail(void) {return ++creates==fail_create;}
@@ -41,7 +41,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer(VkCommandBuffer c,VkBuffer b,VkD
 VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer c,VkPipelineBindPoint b,VkPipelineLayout l,uint32_t first,uint32_t n,const VkDescriptorSet *s,uint32_t dc,const uint32_t *offset)
 {(void)c;assert(b==VK_PIPELINE_BIND_POINT_GRAPHICS && l && s);if(!first){assert((n==3 || n==4) && dc==1 && offset && *offset==256);}else{assert(recording_forward && n==1 && !dc && !offset);if(first==5){assert(*s==H(VkDescriptorSet,50));++set5;}else{assert(first==6 && *s==H(VkDescriptorSet,60));++set6;}}++commands;}
 VKAPI_ATTR void VKAPI_CALL vkCmdPushConstants(VkCommandBuffer c,VkPipelineLayout l,VkShaderStageFlags stage,uint32_t offset,uint32_t size,const void *data)
-{(void)c;assert(l && stage==VK_SHADER_STAGE_ALL_GRAPHICS && !offset && (size==84 || size==80) && push_records<64);if(size==84){const unsigned char *bytes=data;memcpy(&last_token,bytes+80,4);assert(last_token);}else{assert(current_pipeline==H(VkPipeline,4) && l==H(VkPipelineLayout,5));last_token=0;}recorded_push_size[push_records]=size;recorded_token[push_records++]=last_token;++pushes;++commands;}
+{(void)c;assert(l && stage==VK_SHADER_STAGE_ALL_GRAPHICS && !offset && (size==88 || size==80) && push_records<64);uint32_t flags=0;if(size==88){const unsigned char *bytes=data;memcpy(&last_token,bytes+80,4);memcpy(&flags,bytes+84,4);assert(last_token);}else{assert(current_pipeline==H(VkPipeline,4) && l==H(VkPipelineLayout,5));last_token=0;}recorded_push_size[push_records]=size;recorded_flags[push_records]=flags;recorded_token[push_records++]=last_token;++pushes;++commands;}
 VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(VkCommandBuffer c,uint32_t indices,uint32_t instances,uint32_t first,int32_t vertex,uint32_t instance)
 {(void)c;assert(indices==6 && instances==1 && first==3 && vertex==-2 && !instance);++draws;++commands;}
 VKAPI_ATTR void VKAPI_CALL vkCmdSetViewport(VkCommandBuffer c,uint32_t first,uint32_t n,const VkViewport *v)
@@ -68,6 +68,10 @@ static void mixed_order(void)
 	for(unsigned i=0;i<3;++i)stream[i].token=200+i;
 	stream[1].reuse_eligible=false;stream[1].alpha=.5f;
 	assert(RCReceiverModel_DrawValid(&stream[1]));
+	/* A transmissive material's draw tells the prepass to mark its receivers. */
+	uint64_t one_sided=RCReceiverModel_Fingerprint(&(rc_receiver_model_snapshot_t){7,stream,3});
+	stream[2].two_sided=true;
+	assert(one_sided!=RCReceiverModel_Fingerprint(&(rc_receiver_model_snapshot_t){7,stream,3}));
 	rc_receiver_model_snapshot_t snapshot={7,stream,3};rc_receiver_model_pipelines_t p=synthetic();
 	assert(RCReceiverModel_EligibleCount(&snapshot)==2);
 	uint64_t fingerprint=RCReceiverModel_Fingerprint(&snapshot);stream[1].reuse_eligible=true;
@@ -76,11 +80,12 @@ static void mixed_order(void)
 	unsigned before=draws,first_pipe=pipeline_records,first_push=push_records;
 	recording_forward=false;RCReceiverModel_Record(H(VkCommandBuffer,1),&p,&snapshot,false,0);
 	assert(draws==before+2 && pipeline_records==first_pipe+2 && recorded_token[first_push]==200 && recorded_token[first_push+1]==202);
+	assert(recorded_flags[first_push]==0 && recorded_flags[first_push+1]==1);
 	first_pipe=pipeline_records;first_push=push_records;before=draws;unsigned previous5=set5,previous6=set6;
 	recording_forward=true;RCReceiverModel_Record(H(VkCommandBuffer,1),&p,&snapshot,true,H(VkDescriptorSet,60));
 	assert(draws==before+3 && pipeline_records==first_pipe+3);
 	assert(recorded_pipeline[first_pipe]==p.forward[0][0] && recorded_pipeline[first_pipe+1]==stream[1].fallback_pipeline && recorded_pipeline[first_pipe+2]==p.forward[0][0]);
-	assert(recorded_push_size[first_push]==84 && recorded_push_size[first_push+1]==80 && recorded_push_size[first_push+2]==84);
+	assert(recorded_push_size[first_push]==88 && recorded_push_size[first_push+1]==80 && recorded_push_size[first_push+2]==88);
 	assert(set5==previous5+3 && set6==previous6+2);
 	stream[1].shader_flags=2;assert(RCReceiverModel_DrawValid(&stream[1])); /* Debug native shaders keep their original UBO. */
 }

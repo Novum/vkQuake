@@ -2,29 +2,42 @@
 #include "quakedef.h"
 #include "editor_ui.h"
 #include "editor_controls.h"
+#include "editor_actions.h"
+#include "editor_dialogs.h"
 #include "editor_model_preview.h"
 #include <float.h>
 #include <math.h>
 
-#define EDITOR_GRID 16.0f
-#define EDITOR_HEADER 48.0f
-#define EDITOR_FOOTER 32.0f
+/* The grid that positions snap to: a power of two, changed with [ and ]. */
+#define EDITOR_GRID_DEFAULT 16.0f
+#define EDITOR_GRID_MIN 1.0f
+#define EDITOR_GRID_MAX 256.0f
+#define EDITOR_TEXT_EM 11.0f
 #define EDITOR_MAX_ZOOM 8.0f
 #define EDITOR_MIN_ZOOM 0.0625f
 #define EDITOR3D_MAX_FACE 64
+#define EDITOR3D_MAX_SELECTED_FACES 64
+#define EDITOR3D_MAX_SELECTED_EDGES 64
+#define EDITOR3D_MAX_SELECTED_VERTICES 64
 #define EDITOR3D_MAX_CLIPPED 80
+/* How dark a material is shown on a face turned away from the light. */
+#define EDITOR3D_TEXTURE_SHADE 0.55f
 #define EDITOR3D_CLICK_RADIUS 8.0f
 #define EDITOR3D_DRAG_THRESHOLD 4.0f
 #define EDITOR3D_VERTEX_SNAP_PIXELS 14.0f
 #define EDITOR3D_VERTEX_SNAP_DISTANCE 24.0f
 
-typedef enum { EDIT_DRAG_NONE, EDIT_DRAG_PAN, EDIT_DRAG_CREATE, EDIT_DRAG_MOVE, EDIT_DRAG_RESIZE, EDIT_DRAG_FACE, EDIT_DRAG_VERTEX, EDIT_DRAG_POINT } editor_drag_t;
-typedef enum { EDIT_SECTOR_VOLUME, EDIT_SECTOR_FACE, EDIT_SECTOR_VERTEX, EDIT_SECTOR_KNIFE } editor_sector_mode_t;
+typedef enum { EDIT_DRAG_NONE, EDIT_DRAG_PAN, EDIT_DRAG_CREATE, EDIT_DRAG_MOVE, EDIT_DRAG_RESIZE, EDIT_DRAG_FACE, EDIT_DRAG_VERTEX, EDIT_DRAG_EDGE, EDIT_DRAG_POINT, EDIT_DRAG_MARQUEE, EDIT_DRAG_GIZMO } editor_drag_t;
+typedef enum { EDIT_SECTOR_VOLUME, EDIT_SECTOR_FACE, EDIT_SECTOR_VERTEX, EDIT_SECTOR_EDGE, EDIT_SECTOR_KNIFE } editor_sector_mode_t;
 typedef enum { EDIT_ORTHO_TOP, EDIT_ORTHO_FRONT, EDIT_ORTHO_RIGHT } editor_ortho_view_t;
+typedef struct { int sector, face; } editor_face_ref_t;
+typedef struct { int sector, face, edge; } editor_edge_ref_t;
+typedef struct { int sector, vertex; } editor_vertex_ref_t;
 typedef struct
 {
 	qboolean valid, has_revision;
-	int x, y, width, height, sector, face;
+	int x, y, sector, face;
+	float viewport[4];
 	uint64_t revision;
 	vec3_t camera;
 	float yaw, pitch;
@@ -42,7 +55,16 @@ static struct
 	int drag_index;
 	editor_sector_mode_t sector_mode;
 	int create_prop_type;
-	int sector_face, sector_vertex, portal_sector, portal_face;
+	int sector_face, sector_vertex, sector_edge, portal_sector, portal_face;
+	/* The Face and Edge tools can collect several items; the singular fields
+	 * are the primary one for actions that need exactly one. */
+	editor_face_ref_t selected_faces[EDITOR3D_MAX_SELECTED_FACES];
+	int selected_face_count;
+	editor_edge_ref_t selected_edges[EDITOR3D_MAX_SELECTED_FACES];
+	int selected_edge_count;
+	editor_vertex_ref_t selected_vertices[EDITOR3D_MAX_SELECTED_VERTICES];
+	int selected_vertex_count;
+	vec3_t edge_origin, edge_delta;
 	uint64_t portal_revision;
 	vec3_t face_normal, vertex_origin, vertex_preview;
 	vec3_t point_original, point_preview;
@@ -64,11 +86,169 @@ static struct
 	double message_until;
 	editor_face_click_t last_face_click, face_press;
 	qboolean face_press_cycle, face_press_dragged;
-} ui = {.zoom = 1.0f, .drag_index = -1, .sector_face = -1, .sector_vertex = -1,
+	qboolean shortcut_dispatch; /* an action is running because its key was pressed */
+	/* A move drag that carries the whole selection, and whether a press that
+	 * does not turn into a drag should reduce the selection to the item pressed. */
+	qboolean drag_group;
+	editor_item_t pressed_item;
+	/* A selection box adds to the selection when Ctrl was down at the press. */
+	qboolean marquee_add;
+	/* The Box tool: presses in the scene create instead of selecting. */
+	qboolean box_tool;
+	qboolean flat_faces; /* the 3D view shows faces in flat colours rather than with their materials */
+	float grid;
+	/* A press of the right button that has not moved opens the context menu
+	 * on release; a command chosen there places things where it was opened. */
+	qboolean place_override;
+	int context_x, context_y, place_x, place_y;
+	/* A drag of one of the move gizmo's arrows: the axis, where the gizmo
+	 * stood, how far along the axis the pointer was at the press and was
+	 * last found to be, and the snapped move so far. */
+	int gizmo_axis;
+	vec3_t gizmo_origin, gizmo_delta;
+	float gizmo_start, gizmo_last;
+} ui = {.grid = EDITOR_GRID_DEFAULT, .zoom = 1.0f, .drag_index = -1, .sector_face = -1, .sector_edge = -1, .sector_vertex = -1,
 	.portal_sector = -1, .portal_face = -1, .perspective = true, .camera = {0, 0, 80}};
 
+static void EditorUI_ClearEdgeSelection (void)
+{
+	ui.selected_edge_count = 0; ui.sector_edge = -1;
+}
+static void EditorUI_ClearFaceSelection (void)
+{
+	ui.selected_face_count = 0; ui.sector_face = -1;
+	EditorUI_ClearEdgeSelection ();
+}
+static void EditorUI_ClearVertexSelection (void)
+{
+	ui.selected_vertex_count = 0; ui.sector_vertex = -1;
+}
+static int EditorUI_VertexIndex (int sector, int vertex)
+{
+	for (int i = 0; i < ui.selected_vertex_count; ++i)
+		if (ui.selected_vertices[i].sector == sector && ui.selected_vertices[i].vertex == vertex) return i;
+	return -1;
+}
+static qboolean EditorUI_VertexChosen (int sector, int vertex) { return EditorUI_VertexIndex (sector, vertex) >= 0; }
+static void EditorUI_SetPrimaryVertex (int index)
+{
+	if (index < 0 || index >= ui.selected_vertex_count) { ui.sector_vertex = -1; return; }
+	ui.sector_vertex = ui.selected_vertices[index].vertex;
+	ui.drag_index = ui.selected_vertices[index].sector;
+	ui.sector_face = -1;
+	if (ui.api.select) ui.api.select (ui.api.context, ui.selected_vertices[index].sector);
+}
+static void EditorUI_AddVertex (int sector, int vertex)
+{
+	int existing = EditorUI_VertexIndex (sector, vertex);
+	if (existing < 0)
+	{
+		if (ui.selected_vertex_count >= EDITOR3D_MAX_SELECTED_VERTICES) return;
+		existing = ui.selected_vertex_count++;
+		ui.selected_vertices[existing] = (editor_vertex_ref_t){sector, vertex};
+	}
+	EditorUI_SetPrimaryVertex (existing);
+}
+static void EditorUI_RemoveVertex (int sector, int vertex)
+{
+	int at = EditorUI_VertexIndex (sector, vertex);
+	if (at < 0) return;
+	memmove (&ui.selected_vertices[at], &ui.selected_vertices[at + 1], (size_t)(ui.selected_vertex_count - at - 1) * sizeof (*ui.selected_vertices));
+	--ui.selected_vertex_count;
+	EditorUI_SetPrimaryVertex (ui.selected_vertex_count - 1);
+}
+static void EditorUI_SelectVertexOnly (int sector, int vertex)
+{ ui.selected_vertex_count = 0; EditorUI_AddVertex (sector, vertex); }
+static void EditorUI_ToggleVertex (int sector, int vertex)
+{
+	if (EditorUI_VertexIndex (sector, vertex) >= 0) EditorUI_RemoveVertex (sector, vertex);
+	else EditorUI_AddVertex (sector, vertex);
+}
+static int EditorUI_FaceIndex (int sector, int face)
+{
+	for (int i = 0; i < ui.selected_face_count; ++i)
+		if (ui.selected_faces[i].sector == sector && ui.selected_faces[i].face == face) return i;
+	return -1;
+}
+static qboolean EditorUI_FaceChosen (int sector, int face)
+{ return EditorUI_FaceIndex (sector, face) >= 0; }
+static void EditorUI_SetPrimaryFace (int index)
+{
+	if (index < 0 || index >= ui.selected_face_count) { ui.sector_face = -1; return; }
+	ui.sector_face = ui.selected_faces[index].face;
+	ui.drag_index = ui.selected_faces[index].sector;
+	if (ui.api.select) ui.api.select (ui.api.context, ui.selected_faces[index].sector);
+}
+static void EditorUI_AddFace (int sector, int face)
+{
+	int existing = EditorUI_FaceIndex (sector, face);
+	if (existing < 0)
+	{
+		if (ui.selected_face_count >= EDITOR3D_MAX_SELECTED_FACES) return;
+		existing = ui.selected_face_count++;
+		ui.selected_faces[existing] = (editor_face_ref_t){sector, face};
+	}
+	EditorUI_SetPrimaryFace (existing);
+}
+static void EditorUI_RemoveFace (int sector, int face)
+{
+	int at = EditorUI_FaceIndex (sector, face);
+	if (at < 0) return;
+	memmove (&ui.selected_faces[at], &ui.selected_faces[at + 1], (size_t)(ui.selected_face_count - at - 1) * sizeof (*ui.selected_faces));
+	--ui.selected_face_count;
+	EditorUI_SetPrimaryFace (ui.selected_face_count - 1);
+}
+static int EditorUI_EdgeIndex (int sector, int face, int edge)
+{
+	for (int i = 0; i < ui.selected_edge_count; ++i)
+		if (ui.selected_edges[i].sector == sector && ui.selected_edges[i].face == face && ui.selected_edges[i].edge == edge) return i;
+	return -1;
+}
+static void EditorUI_SetPrimaryEdge (int index)
+{
+	if (index < 0 || index >= ui.selected_edge_count) { ui.sector_edge = -1; return; }
+	ui.sector_edge = ui.selected_edges[index].edge;
+	ui.sector_face = ui.selected_edges[index].face;
+	ui.drag_index = ui.selected_edges[index].sector;
+	if (ui.api.select) ui.api.select (ui.api.context, ui.selected_edges[index].sector);
+}
+static void EditorUI_AddEdge (int sector, int face, int edge)
+{
+	int existing = EditorUI_EdgeIndex (sector, face, edge);
+	if (existing < 0)
+	{
+		if (ui.selected_edge_count >= EDITOR3D_MAX_SELECTED_EDGES) return;
+		existing = ui.selected_edge_count++;
+		ui.selected_edges[existing] = (editor_edge_ref_t){sector, face, edge};
+	}
+	EditorUI_SetPrimaryEdge (existing);
+}
+static void EditorUI_RemoveEdge (int sector, int face, int edge)
+{
+	int at = EditorUI_EdgeIndex (sector, face, edge);
+	if (at < 0) return;
+	memmove (&ui.selected_edges[at], &ui.selected_edges[at + 1], (size_t)(ui.selected_edge_count - at - 1) * sizeof (*ui.selected_edges));
+	--ui.selected_edge_count;
+	EditorUI_SetPrimaryEdge (ui.selected_edge_count - 1);
+}
+static void EditorUI_SelectEdgeOnly (int sector, int face, int edge)
+{ ui.selected_edge_count = 0; EditorUI_AddEdge (sector, face, edge); }
+static void EditorUI_ToggleEdge (int sector, int face, int edge)
+{
+	if (EditorUI_EdgeIndex (sector, face, edge) >= 0) EditorUI_RemoveEdge (sector, face, edge);
+	else EditorUI_AddEdge (sector, face, edge);
+}
+static void EditorUI_SelectFaceOnly (int sector, int face)
+{ ui.selected_face_count = 0; EditorUI_AddFace (sector, face); }
+static void EditorUI_ToggleFace (int sector, int face)
+{
+	if (EditorUI_FaceIndex (sector, face) >= 0) EditorUI_RemoveFace (sector, face);
+	else EditorUI_AddFace (sector, face);
+}
 static void Editor3D_Update (int x, int y);
 static qboolean Editor3D_KeyEvent (int key, qboolean down);
+static qboolean Editor3D_ProjectEdge (const vec3_t start, const vec3_t end, float out[2][3]);
+static int Editor3D_NearestEdge (int x, int y, int *sector_out, int *face_out, int *edge_out, vec3_t origin);
 static void Editor3D_Draw (cb_context_t *cbx);
 static int Editor3D_Clip2D (float input[][3], int count, float output[][3], int axis, float edge, qboolean greater);
 static qboolean Editor3D_SameFaceClickView (const editor_face_click_t *click);
@@ -77,11 +257,59 @@ static qboolean Editor3D_PlaceLight (void);
 static int Editor3D_PickPoint (int x, int y, vec3_t position);
 static void Editor3D_Basis (vec3_t forward, vec3_t right, vec3_t up);
 static float Editor3D_Focal (void);
+static qboolean Editor3D_Ground (float x, float y, vec3_t point);
+static void EditorUI_RegisterActions (void);
+static editor_item_t EditorUI_ItemAt (int x, int y);
+static qboolean Editor3D_ProjectPoint (const vec3_t point, float screen[3]);
+static void Editor3D_Ray (float x, float y, vec3_t ray);
+static int EditorUI_GizmoAxisAt (int px, int py);
+static void EditorUI_ContextClick (void);
+/* The item under an idle pointer is outlined in this colour, a light blue. */
+#define EDITOR_HOVER_COLOR 244
+/* How strongly a selected volume's faces are tinted yellow in the 3D view. */
+#define EDITOR3D_SELECTION_TINT 0.35f
 
-static float EditorUI_Top (void) { return q_min (EDITOR_HEADER, (float)glheight); }
-static float EditorUI_Bottom (void) { return q_max (EditorUI_Top (), glheight - EDITOR_FOOTER); }
+/* Interface sizes are authored for a 900-line window and scaled in quarter
+ * steps for larger ones; EditorUI_SetScale overrides the automatic choice. */
+static float ui_scale_override;
+void EditorUI_SetScale (float scale) { ui_scale_override = isfinite (scale) && scale > 0 ? CLAMP (0.5f, scale, 8.0f) : 0; }
+float EditorUI_Scale (void)
+{
+	if (ui_scale_override > 0) return ui_scale_override;
+	return CLAMP (1.0f, floorf (glheight / 900.0f * 4.0f + 0.5f) * 0.25f, 4.0f);
+}
+/* x and y are pixels: the top-left corner of the line. */
+static void EditorUI_Text (cb_context_t *cbx, float x, float y, const char *text);
+/* The scene viewport: every projection, pick, clip and scene draw is relative
+ * to this rectangle, in window pixels. The editor shell places it between its
+ * bars and panels with EditorUI_SetViewport; otherwise it is the window. */
+static qboolean ui_viewport_custom;
+static float ui_viewport[4];
+void EditorUI_SetViewport (const float *rect)
+{
+	ui_viewport_custom = rect && isfinite (rect[0]) && isfinite (rect[1]) && isfinite (rect[2]) && isfinite (rect[3]);
+	if (ui_viewport_custom) memcpy (ui_viewport, rect, sizeof (ui_viewport));
+}
+static float EditorUI_Left (void) { return ui_viewport_custom ? CLAMP (0.0f, floorf (ui_viewport[0]), (float)glwidth) : 0.0f; }
+static float EditorUI_Right (void)
+{ return ui_viewport_custom ? CLAMP (EditorUI_Left (), floorf (ui_viewport[0] + ui_viewport[2]), (float)glwidth) : (float)glwidth; }
+static float EditorUI_Top (void) { return ui_viewport_custom ? CLAMP (0.0f, floorf (ui_viewport[1]), (float)glheight) : 0.0f; }
+static float EditorUI_Bottom (void)
+{ return ui_viewport_custom ? CLAMP (EditorUI_Top (), floorf (ui_viewport[1] + ui_viewport[3]), (float)glheight) : (float)glheight; }
+static float EditorUI_CenterX (void) { return (EditorUI_Left () + EditorUI_Right ()) * 0.5f; }
 static float EditorUI_CenterY (void) { return (EditorUI_Top () + EditorUI_Bottom ()) * 0.5f; }
-static float EditorUI_Snap (float value) { return floorf (value / EDITOR_GRID + 0.5f) * EDITOR_GRID; }
+void EditorUI_GetViewport (float rect[4])
+{
+	rect[0] = EditorUI_Left (); rect[1] = EditorUI_Top ();
+	rect[2] = EditorUI_Right () - rect[0]; rect[3] = EditorUI_Bottom () - rect[1];
+}
+/* Scene labels are clipped to the viewport, so they stay off the shell's panels. */
+static void EditorUI_Text (cb_context_t *cbx, float x, float y, const char *text)
+{
+	float clip[4]; EditorUI_GetViewport (clip);
+	Draw_UIText (cbx, x, y, EDITOR_TEXT_EM * EditorUI_Scale (), text, clip, 1, 1, 1, 1);
+}
+static float EditorUI_Snap (float value) { return floorf (value / ui.grid + 0.5f) * ui.grid; }
 static qboolean EditorUI_SectorMode (void) { return ui.api.sector_mode && ui.api.sector_mode (ui.api.context); }
 static int EditorUI_HAxis (void) { return ui.ortho_view == EDIT_ORTHO_RIGHT ? 1 : 0; }
 static int EditorUI_VAxis (void) { return ui.ortho_view == EDIT_ORTHO_TOP ? 1 : 2; }
@@ -123,19 +351,19 @@ void EditorUI_SetView (editor_ui_view_t view)
 	ui.perspective = view == EDITOR_VIEW_PERSPECTIVE;
 	if (!ui.perspective) ui.ortho_view = (editor_ortho_view_t)(view - EDITOR_VIEW_TOP);
 	ui.drag = EDIT_DRAG_NONE; ui.vertex_snap = false;
-	ui.sector_face = ui.sector_vertex = -1;
+	EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
 	ui.move_forward = ui.move_back = ui.move_left = ui.move_right = ui.move_up = ui.move_down = false;
 	ui.last_update = 0;
 }
 
 void EditorUI_ScreenToWorld (float x, float y, float *world_x, float *world_y)
 {
-	if (world_x) *world_x = ui.center[EditorUI_HAxis ()] + (x - glwidth * 0.5f) / ui.zoom;
+	if (world_x) *world_x = ui.center[EditorUI_HAxis ()] + (x - EditorUI_CenterX ()) / ui.zoom;
 	if (world_y) *world_y = ui.center[EditorUI_VAxis ()] + (EditorUI_CenterY () - y) / ui.zoom;
 }
 void EditorUI_WorldToScreen (float x, float y, float *screen_x, float *screen_y)
 {
-	if (screen_x) *screen_x = glwidth * 0.5f + (x - ui.center[EditorUI_HAxis ()]) * ui.zoom;
+	if (screen_x) *screen_x = EditorUI_CenterX () + (x - ui.center[EditorUI_HAxis ()]) * ui.zoom;
 	if (screen_y) *screen_y = EditorUI_CenterY () - (y - ui.center[EditorUI_VAxis ()]) * ui.zoom;
 }
 void EditorUI_SetAdapter (const editor_ui_adapter_t *adapter)
@@ -143,13 +371,15 @@ void EditorUI_SetAdapter (const editor_ui_adapter_t *adapter)
 	EditorUI_ClearPortalEdges ();
 	ui.knife_pending = ui.knife_preview_valid = false;
 	ui.api = adapter ? *adapter : (editor_ui_adapter_t){0};
+	if (adapter) EditorUI_RegisterActions ();
 	ui.drag = EDIT_DRAG_NONE;
 	ui.vertex_snap = false;
 	ui.sector_mode = EDIT_SECTOR_VOLUME;
 	ui.create_prop_type = 0;
-	ui.sector_face = ui.sector_vertex = ui.portal_sector = ui.portal_face = -1;
+	EditorUI_ClearFaceSelection (); ui.portal_sector = ui.portal_face = -1; EditorUI_ClearVertexSelection ();
 	EditorUI_ResetFaceCycle ();
 }
+const editor_ui_adapter_t *EditorUI_Adapter (void) { return &ui.api; }
 void EditorUI_Focus (const vec3_t origin)
 {
 	ui.knife_pending = ui.knife_preview_valid = false;
@@ -157,8 +387,8 @@ void EditorUI_Focus (const vec3_t origin)
 	ui.camera[0] = origin[0]; ui.camera[1] = origin[1]; ui.camera[2] = origin[2] + 48;
 	VectorCopy (origin, ui.center);
 	ui.yaw = ui.pitch = 0;
-	ui.sector_mode = EDIT_SECTOR_VOLUME;
-	ui.sector_face = ui.sector_vertex = ui.portal_sector = ui.portal_face = -1;
+	ui.sector_mode = EDIT_SECTOR_VOLUME; ui.box_tool = false;
+	EditorUI_ClearFaceSelection (); ui.portal_sector = ui.portal_face = -1; EditorUI_ClearVertexSelection ();
 	EditorUI_ResetFaceCycle ();
 }
 void EditorUI_SetActive (qboolean active)
@@ -193,6 +423,19 @@ qboolean EditorUI_CancelKnife (void)
 	EditorUI_SetStatus ("Knife cut cancelled");
 	return true;
 }
+/* Escape: give up whatever is being dragged, leaving the document and the
+ * selection as they were, or else an unfinished knife cut. Panning and
+ * looking around are not things to cancel. */
+qboolean EditorUI_CancelGesture (void)
+{
+	if (ui.active && ui.drag != EDIT_DRAG_NONE && ui.drag != EDIT_DRAG_PAN)
+	{
+		ui.drag = EDIT_DRAG_NONE; ui.drag_group = false; ui.vertex_snap = false;
+		EditorUI_SetStatus ("Drag cancelled");
+		return true;
+	}
+	return EditorUI_CancelKnife ();
+}
 static const char *EditorUI_SessionStatus (void)
 {
 	const char *status = ui.api.status ? ui.api.status (ui.api.context) : NULL;
@@ -219,10 +462,469 @@ static void EditorUI_FallbackError (const char *old_status, const char *message)
 
 static qboolean EditorUI_InViewport (int x, int y)
 {
-	return x >= 0 && x < glwidth && y >= EditorUI_Top () && y < EditorUI_Bottom ();
+	return x >= EditorUI_Left () && x < EditorUI_Right () && y >= EditorUI_Top () && y < EditorUI_Bottom ();
 }
 static int EditorUI_Selected (void) { return ui.api.selected ? ui.api.selected (ui.api.context) : -1; }
 static int EditorUI_PointSelected (void) { return ui.api.point_selected ? ui.api.point_selected (ui.api.context) : -1; }
+/* ---- Selection ----
+ * With the adapter's set callbacks several items can be selected; without
+ * them there is at most the one that select and point_select chose. */
+static qboolean EditorUI_MultiSelect (void) { return ui.api.selection_count && ui.api.selection_item && ui.api.selection_set; }
+static int EditorUI_SelectionCount (void)
+{
+	if (EditorUI_MultiSelect ()) return ui.api.selection_count (ui.api.context);
+	return EditorUI_Selected () >= 0 || EditorUI_PointSelected () >= 0;
+}
+static qboolean EditorUI_ItemSelected (editor_item_t item)
+{
+	if (item.index < 0) return false;
+	if (!EditorUI_MultiSelect ()) return item.index == (item.kind == EDITOR_ITEM_POINT ? EditorUI_PointSelected () : EditorUI_Selected ());
+	editor_item_t other;
+	for (int i = ui.api.selection_count (ui.api.context) - 1; i >= 0; --i)
+		if (ui.api.selection_item (ui.api.context, i, &other) && other.kind == item.kind && other.index == item.index) return true;
+	return false;
+}
+static void EditorUI_SelectOnly (editor_item_t item)
+{
+	if (item.kind == EDITOR_ITEM_POINT) { if (ui.api.point_select) ui.api.point_select (ui.api.context, item.index); }
+	else if (ui.api.select) ui.api.select (ui.api.context, item.index);
+}
+/* Read the whole selection, change it, and write it back. */
+static editor_selection_t ui_selection_scratch;
+static void EditorUI_LoadSelection (void)
+{
+	editor_item_t item;
+	EditorSelection_Clear (&ui_selection_scratch);
+	for (int i = 0, n = ui.api.selection_count (ui.api.context); i < n; ++i)
+		if (ui.api.selection_item (ui.api.context, i, &item)) EditorSelection_Add (&ui_selection_scratch, item);
+}
+static void EditorUI_StoreSelection (void)
+{
+	ui.api.selection_set (ui.api.context, ui_selection_scratch.items, ui_selection_scratch.count);
+}
+/* A press on an item. Ctrl toggles it, and no drag follows. Otherwise an
+ * item that is part of a larger selection keeps that selection, so that a
+ * drag moves all of it and a plain click reduces to the item on release; any
+ * other item becomes the whole selection. Returns true for a toggle. */
+static qboolean EditorUI_PressItem (editor_item_t item)
+{
+	ui.drag_group = false; ui.pressed_item = item;
+	if (!EditorUI_MultiSelect ()) { EditorUI_SelectOnly (item); return false; }
+	if (ui.ctrl)
+	{
+		EditorUI_LoadSelection (); EditorSelection_Toggle (&ui_selection_scratch, item); EditorUI_StoreSelection ();
+		return true;
+	}
+	if (EditorUI_SelectionCount () > 1 && EditorUI_ItemSelected (item))
+	{
+		EditorUI_LoadSelection (); EditorSelection_Add (&ui_selection_scratch, item); EditorUI_StoreSelection (); /* now primary */
+		ui.drag_group = true;
+		return false;
+	}
+	EditorUI_SelectOnly (item);
+	return false;
+}
+/* While something is being dragged to a new place: how far it has moved. */
+static qboolean EditorUI_MoveDelta (vec3_t delta)
+{
+	if (ui.drag == EDIT_DRAG_GIZMO) VectorCopy (ui.gizmo_delta, delta);
+	else if (ui.drag == EDIT_DRAG_MOVE) VectorSubtract (ui.preview_mins, ui.original_mins, delta);
+	else if (ui.drag == EDIT_DRAG_POINT) VectorSubtract (ui.point_preview, ui.point_original, delta);
+	else return false;
+	return true;
+}
+/* What the frame being drawn shows as selected, gathered once at the start
+ * of the draw so that each item is a lookup. */
+static qboolean EditorUI_GatherMarquee (void);
+static struct { qboolean *volumes, *points; int volume_count, point_count, count; editor_item_t hover; } ui_shown;
+static void EditorUI_RefreshShownSelection (void)
+{
+	const int volumes = ui.api.brush_count ? ui.api.brush_count (ui.api.context) : 0;
+	const int points = ui.api.point_count ? ui.api.point_count (ui.api.context) : 0;
+	if (volumes != ui_shown.volume_count)
+	{ free (ui_shown.volumes); ui_shown.volumes = volumes > 0 ? calloc ((size_t)volumes, sizeof (qboolean)) : NULL; ui_shown.volume_count = ui_shown.volumes ? volumes : 0; }
+	if (points != ui_shown.point_count)
+	{ free (ui_shown.points); ui_shown.points = points > 0 ? calloc ((size_t)points, sizeof (qboolean)) : NULL; ui_shown.point_count = ui_shown.points ? points : 0; }
+	if (ui_shown.volumes) memset (ui_shown.volumes, 0, (size_t)ui_shown.volume_count * sizeof (qboolean));
+	if (ui_shown.points) memset (ui_shown.points, 0, (size_t)ui_shown.point_count * sizeof (qboolean));
+	ui_shown.count = EditorUI_SelectionCount ();
+	/* With nothing being dragged, the Select tool shows what a click would pick. */
+	ui_shown.hover = (editor_item_t){EDITOR_ITEM_VOLUME, -1};
+	if (ui.drag == EDIT_DRAG_NONE && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME && !ui.box_tool && !EditorControls_PointerBusy () &&
+		EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y) < 0)
+		ui_shown.hover = EditorUI_ItemAt (ui.mouse_x, ui.mouse_y);
+	if (!EditorUI_MultiSelect ())
+	{
+		const int volume = EditorUI_Selected (), point = EditorUI_PointSelected ();
+		if (volume >= 0 && volume < ui_shown.volume_count) ui_shown.volumes[volume] = true;
+		if (point >= 0 && point < ui_shown.point_count) ui_shown.points[point] = true;
+		return;
+	}
+	/* A selection box being dragged shows what it would select. */
+	const qboolean preview = EditorUI_GatherMarquee ();
+	if (preview) ui_shown.count = ui_selection_scratch.count;
+	editor_item_t item;
+	for (int i = 0; i < ui_shown.count; ++i)
+	{
+		if (preview) item = ui_selection_scratch.items[i];
+		else if (!ui.api.selection_item (ui.api.context, i, &item)) continue;
+		if (item.index < 0) continue;
+		if (item.kind == EDITOR_ITEM_VOLUME && item.index < ui_shown.volume_count) ui_shown.volumes[item.index] = true;
+		if (item.kind == EDITOR_ITEM_POINT && item.index < ui_shown.point_count) ui_shown.points[item.index] = true;
+	}
+}
+static qboolean EditorUI_ShownSelected (editor_item_kind_t kind, int index)
+{
+	if (index < 0) return false;
+	return kind == EDITOR_ITEM_POINT ? index < ui_shown.point_count && ui_shown.points[index] : index < ui_shown.volume_count && ui_shown.volumes[index];
+}
+static qboolean EditorUI_Hovered (editor_item_kind_t kind, int index)
+{ return index >= 0 && ui_shown.hover.index == index && ui_shown.hover.kind == kind; }
+/* Whether a drawn item follows the drag in progress: the one grabbed, and
+ * with it the rest of the selection when the drag carries the group. */
+static qboolean EditorUI_MovesWithDrag (editor_item_kind_t kind, int index)
+{
+	/* In a face, edge or vertex tool the arrow carries only that topology;
+	 * EditorUI_GizmoMovesVertex previews it on the face vertices. */
+	if (ui.drag == EDIT_DRAG_GIZMO) return ui.sector_mode == EDIT_SECTOR_VOLUME && EditorUI_ShownSelected (kind, index);
+	if (ui.drag != EDIT_DRAG_MOVE && ui.drag != EDIT_DRAG_POINT) return false;
+	if (index == ui.drag_index && kind == (ui.drag == EDIT_DRAG_POINT ? EDITOR_ITEM_POINT : EDITOR_ITEM_VOLUME)) return true;
+	return ui.drag_group && EditorUI_ShownSelected (kind, index);
+}
+/* Whether the move gizmo's pending delta applies to this face vertex. The
+ * face, edge and vertex tools have their own selection, not the volume's. */
+static qboolean EditorUI_GizmoMovesVertex (int sector, int source, const vec3_t position)
+{
+	if (ui.drag != EDIT_DRAG_GIZMO || ui.sector_mode == EDIT_SECTOR_VOLUME) return false;
+	if (ui.sector_mode == EDIT_SECTOR_FACE) return EditorUI_FaceChosen (sector, source);
+	if (ui.sector_mode == EDIT_SECTOR_VERTEX)
+	{
+		if (sector != ui.drag_index || ui.sector_vertex < 0) return false;
+		vec3_t delta;
+		VectorSubtract (position, ui.vertex_origin, delta);
+		return DotProduct (delta, delta) < 0.0001f;
+	}
+	if (ui.sector_mode != EDIT_SECTOR_EDGE || !ui.api.sector_source_face_vertices) return false;
+	int n = ui.api.sector_source_face_vertices (ui.api.context, sector, source, NULL, 0);
+	vec3_t verts[EDITOR3D_MAX_FACE];
+	if (n < 3 || n > EDITOR3D_MAX_FACE || ui.api.sector_source_face_vertices (ui.api.context, sector, source, verts, n) != n) return false;
+	for (int i = 0; i < ui.selected_edge_count; ++i)
+	{
+		const editor_edge_ref_t *edge = &ui.selected_edges[i];
+		if (edge->sector != sector || edge->face != source || edge->edge < 0 || edge->edge >= n) continue;
+		for (int e = 0; e < 2; ++e)
+		{
+			vec3_t delta;
+			VectorSubtract (position, verts[(edge->edge + e) % n], delta);
+			if (DotProduct (delta, delta) < 0.0001f) return true;
+		}
+	}
+	return false;
+}
+/* Move everything selected as one step. */
+static void EditorUI_TranslateSelection (const vec3_t delta)
+{
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (ui.sector_mode == EDIT_SECTOR_FACE && ui.selected_face_count > 0 && ui.api.sector_move_faces)
+	{
+		int sectors[EDITOR3D_MAX_SELECTED_FACES], faces[EDITOR3D_MAX_SELECTED_FACES];
+		for (int i = 0; i < ui.selected_face_count; ++i) { sectors[i] = ui.selected_faces[i].sector; faces[i] = ui.selected_faces[i].face; }
+		if (ui.api.sector_move_faces (ui.api.context, sectors, faces, ui.selected_face_count, delta)) return;
+	}
+	else if (ui.sector_mode == EDIT_SECTOR_EDGE && ui.selected_edge_count > 0 && ui.api.sector_move_edges)
+	{
+		int sectors[EDITOR3D_MAX_SELECTED_EDGES], faces[EDITOR3D_MAX_SELECTED_EDGES], edges[EDITOR3D_MAX_SELECTED_EDGES];
+		for (int i = 0; i < ui.selected_edge_count; ++i)
+		{ sectors[i] = ui.selected_edges[i].sector; faces[i] = ui.selected_edges[i].face; edges[i] = ui.selected_edges[i].edge; }
+		if (ui.api.sector_move_edges (ui.api.context, sectors, faces, edges, ui.selected_edge_count, delta)) return;
+	}
+	else if (ui.sector_mode == EDIT_SECTOR_VERTEX && ui.sector_vertex >= 0 && ui.api.sector_vertex && ui.api.sector_set_vertex)
+	{
+		vec3_t position, moved;
+		if (ui.api.sector_vertex (ui.api.context, ui.drag_index, ui.sector_vertex, position))
+		{
+			VectorAdd (position, delta, moved);
+			if (ui.api.sector_set_vertex (ui.api.context, ui.drag_index, ui.sector_vertex, moved)) return;
+		}
+	}
+	else if (ui.api.selection_translate && ui.api.selection_translate (ui.api.context, delta)) return;
+	EditorUI_FallbackError (old_status, "Move rejected; it must preserve valid sectors and portals");
+}
+/* Finish a drag that carried the whole selection: move it all as one step,
+ * or, if the pointer never moved it, treat the press as a click on one item. */
+static qboolean EditorUI_FinishGroupMove (void)
+{
+	vec3_t delta;
+	if (!ui.drag_group || !EditorUI_MoveDelta (delta)) return false;
+	ui.drag_group = false;
+	if (delta[0] || delta[1] || delta[2]) EditorUI_TranslateSelection (delta);
+	else EditorUI_SelectOnly (ui.pressed_item);
+	return true;
+}
+/* The face, vertex and knife tools work on one sector. */
+static void EditorUI_ReduceToPrimary (void)
+{
+	editor_item_t primary;
+	const int count = EditorUI_MultiSelect () ? ui.api.selection_count (ui.api.context) : 0;
+	if (count > 1 && ui.api.selection_item (ui.api.context, count - 1, &primary)) ui.api.selection_set (ui.api.context, &primary, 1);
+}
+/* ---- Selection box ----
+ * In an orthographic view of a sector document, dragging from empty space
+ * draws a box. Dragged to the right it takes what it encloses, and dragged
+ * to the left whatever it touches. Depth along the view axis is ignored. */
+static qboolean EditorUI_BoxToolActive (void) { return ui.box_tool && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME; }
+/* A press that draws a new volume rather than choosing something. */
+static qboolean EditorUI_Creating (void) { return ui.shift || EditorUI_BoxToolActive (); }
+static qboolean EditorUI_CanMarquee (void) { return EditorUI_MultiSelect () && EditorUI_SectorMode (); }
+static qboolean EditorUI_Marquee (float mins[2], float maxs[2], qboolean *touching)
+{
+	if (ui.drag != EDIT_DRAG_MARQUEE) return false;
+	const float mx = ui.mouse_x - ui.start_x, my = ui.mouse_y - ui.start_y;
+	if (mx * mx + my * my <= EDITOR3D_DRAG_THRESHOLD * EDITOR3D_DRAG_THRESHOLD) return false;
+	float x, y; EditorUI_ScreenToWorld ((float)ui.mouse_x, (float)ui.mouse_y, &x, &y);
+	mins[0] = q_min (ui.anchor_x, x); maxs[0] = q_max (ui.anchor_x, x);
+	mins[1] = q_min (ui.anchor_y, y); maxs[1] = q_max (ui.anchor_y, y);
+	*touching = ui.mouse_x < ui.start_x;
+	return true;
+}
+static qboolean EditorUI_MarqueeTakes (editor_item_t item, const float mins[2], const float maxs[2], qboolean touching)
+{
+	const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
+	vec3_t lo, hi;
+	if (item.kind == EDITOR_ITEM_POINT)
+	{
+		if (!ui.api.point_origin || !ui.api.point_origin (ui.api.context, item.index, lo)) return false;
+		return lo[h] >= mins[0] && lo[h] <= maxs[0] && lo[v] >= mins[1] && lo[v] <= maxs[1];
+	}
+	if (!ui.api.brush_bounds || !ui.api.brush_bounds (ui.api.context, item.index, lo, hi)) return false;
+	if (touching) return hi[h] > mins[0] && lo[h] < maxs[0] && hi[v] > mins[1] && lo[v] < maxs[1];
+	return lo[h] >= mins[0] && hi[h] <= maxs[0] && lo[v] >= mins[1] && hi[v] <= maxs[1];
+}
+/* What the box would select if released now, into the scratch selection. */
+static qboolean EditorUI_GatherMarquee (void)
+{
+	float mins[2], maxs[2]; qboolean touching;
+	if (!EditorUI_Marquee (mins, maxs, &touching)) return false;
+	if (ui.marquee_add) EditorUI_LoadSelection (); else EditorSelection_Clear (&ui_selection_scratch);
+	const int volumes = ui.api.brush_count ? ui.api.brush_count (ui.api.context) : 0;
+	const int points = ui.api.point_count ? ui.api.point_count (ui.api.context) : 0;
+	for (int kind = 0; kind < 2; ++kind)
+		for (int i = 0, n = kind ? points : volumes; i < n; ++i)
+		{
+			const editor_item_t item = {kind ? EDITOR_ITEM_POINT : EDITOR_ITEM_VOLUME, i};
+			if (EditorUI_MarqueeTakes (item, mins, maxs, touching)) EditorSelection_Add (&ui_selection_scratch, item);
+		}
+	return true;
+}
+static void EditorUI_FinishMarquee (void)
+{
+	if (!EditorUI_GatherMarquee ())
+	{
+		/* A click on nothing selects nothing, unless it was adding. */
+		if (!ui.marquee_add && ui.api.select) ui.api.select (ui.api.context, -1);
+		return;
+	}
+	EditorUI_StoreSelection ();
+	const int count = EditorUI_SelectionCount ();
+	char message[64]; q_snprintf (message, sizeof (message), "Selected %d item%s", count, count == 1 ? "" : "s");
+	if (count) EditorUI_SetStatus (message);
+}
+/* ---- Move gizmo ----
+ * With the Select tool and something selected, three arrows stand at the
+ * middle of the selection, one along each world axis that the view shows.
+ * Dragging an arrow moves the selection along that axis alone, a grid step
+ * at a time. */
+#define EDITOR_GIZMO_LENGTH 56.0f /* interface units */
+#define EDITOR_GIZMO_PICK 7.0f
+typedef struct
+{
+	vec3_t origin;
+	float base[2], tip[3][2]; /* screen pixels */
+	qboolean shown[3];
+} editor_gizmo_t;
+static qboolean EditorUI_SelectionCentre (vec3_t centre)
+{
+	vec3_t lo = {FLT_MAX, FLT_MAX, FLT_MAX}, hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX}, a, b; editor_item_t item; qboolean any = false;
+	if (!EditorUI_MultiSelect ()) return false;
+	for (int i = 0, n = ui.api.selection_count (ui.api.context); i < n; ++i)
+	{
+		if (!ui.api.selection_item (ui.api.context, i, &item)) continue;
+		if (item.kind == EDITOR_ITEM_POINT) { if (!ui.api.point_origin || !ui.api.point_origin (ui.api.context, item.index, a)) continue; VectorCopy (a, b); }
+		else if (!ui.api.brush_bounds || !ui.api.brush_bounds (ui.api.context, item.index, a, b)) continue;
+		for (int k = 0; k < 3; ++k) { lo[k] = q_min (lo[k], a[k]); hi[k] = q_max (hi[k], b[k]); }
+		any = true;
+	}
+	for (int k = 0; k < 3; ++k) centre[k] = (lo[k] + hi[k]) * 0.5f;
+	return any;
+}
+/* Where the move gizmo stands for whichever tool has a selection. */
+static qboolean EditorUI_GizmoCentre (vec3_t centre)
+{
+	vec3_t lo = {FLT_MAX, FLT_MAX, FLT_MAX}, hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+	qboolean any = false;
+	if (ui.sector_mode == EDIT_SECTOR_VOLUME) return EditorUI_SelectionCentre (centre);
+	if (ui.sector_mode == EDIT_SECTOR_VERTEX)
+		return ui.sector_vertex >= 0 && ui.api.sector_vertex && ui.api.sector_vertex (ui.api.context, ui.drag_index, ui.sector_vertex, centre);
+	if ((ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_EDGE) && ui.api.sector_source_face_vertices)
+	{
+		if (ui.sector_mode == EDIT_SECTOR_FACE)
+		{
+			for (int i = 0; i < ui.selected_face_count; ++i)
+			{
+				const int sector = ui.selected_faces[i].sector, face = ui.selected_faces[i].face;
+				int n = ui.api.sector_source_face_vertices (ui.api.context, sector, face, NULL, 0);
+				vec3_t verts[EDITOR3D_MAX_FACE];
+				if (n < 3 || n > EDITOR3D_MAX_FACE || ui.api.sector_source_face_vertices (ui.api.context, sector, face, verts, n) != n) continue;
+				for (int v = 0; v < n; ++v) for (int k = 0; k < 3; ++k) { lo[k] = q_min (lo[k], verts[v][k]); hi[k] = q_max (hi[k], verts[v][k]); }
+				any = true;
+			}
+		}
+		else
+		{
+			for (int i = 0; i < ui.selected_edge_count; ++i)
+			{
+				const int sector = ui.selected_edges[i].sector, face = ui.selected_edges[i].face, edge = ui.selected_edges[i].edge;
+				int n = ui.api.sector_source_face_vertices (ui.api.context, sector, face, NULL, 0);
+				vec3_t verts[EDITOR3D_MAX_FACE];
+				if (n < 3 || n > EDITOR3D_MAX_FACE || edge < 0 || edge >= n ||
+					ui.api.sector_source_face_vertices (ui.api.context, sector, face, verts, n) != n) continue;
+				for (int e = 0; e < 2; ++e) for (int k = 0; k < 3; ++k) { lo[k] = q_min (lo[k], verts[(edge + e) % n][k]); hi[k] = q_max (hi[k], verts[(edge + e) % n][k]); }
+				any = true;
+			}
+		}
+	}
+	if (!any) return false;
+	for (int k = 0; k < 3; ++k) centre[k] = (lo[k] + hi[k]) * 0.5f;
+	return true;
+}
+static qboolean EditorUI_Gizmo (editor_gizmo_t *g)
+{
+	if (!EditorUI_SectorMode () || ui.box_tool) return false;
+	if (ui.sector_mode == EDIT_SECTOR_VOLUME && !ui.api.selection_translate) return false;
+	if (ui.sector_mode == EDIT_SECTOR_FACE && (!ui.selected_face_count || !ui.api.sector_move_faces)) return false;
+	if (ui.sector_mode == EDIT_SECTOR_EDGE && (!ui.selected_edge_count || !ui.api.sector_move_edges)) return false;
+	if (ui.sector_mode == EDIT_SECTOR_VERTEX && (ui.sector_vertex < 0 || !ui.api.sector_set_vertex)) return false;
+	if (ui.sector_mode == EDIT_SECTOR_KNIFE) return false;
+	if (ui.drag == EDIT_DRAG_GIZMO) VectorAdd (ui.gizmo_origin, ui.gizmo_delta, g->origin);
+	else if (ui.drag != EDIT_DRAG_NONE || !EditorUI_GizmoCentre (g->origin)) return false;
+	const float length = EDITOR_GIZMO_LENGTH * EditorUI_Scale ();
+	if (!ui.perspective)
+	{
+		const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
+		EditorUI_WorldToScreen (g->origin[h], g->origin[v], &g->base[0], &g->base[1]);
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			g->shown[axis] = axis == h || axis == v;
+			g->tip[axis][0] = g->base[0] + (axis == h ? length : 0); g->tip[axis][1] = g->base[1] - (axis == v ? length : 0);
+		}
+		return true;
+	}
+	float base[3]; qboolean any = false;
+	if (!Editor3D_ProjectPoint (g->origin, base)) return false;
+	g->base[0] = base[0]; g->base[1] = base[1];
+	/* A short step along each axis shows which way it runs on screen. An axis
+	 * that points nearly at the camera has no direction worth dragging. */
+	const float step = 16, full = step * Editor3D_Focal () * base[2]; /* base[2] is the near distance, one unit, over the depth */
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		vec3_t end; float screen[3], sign = 1;
+		VectorCopy (g->origin, end); end[axis] += step;
+		if (!Editor3D_ProjectPoint (end, screen))
+		{
+			end[axis] = g->origin[axis] - step; sign = -1;
+			if (!Editor3D_ProjectPoint (end, screen)) { g->shown[axis] = false; continue; }
+		}
+		const float dx = (screen[0] - base[0]) * sign, dy = (screen[1] - base[1]) * sign, across = sqrtf (dx * dx + dy * dy);
+		g->shown[axis] = across > 0.2f * full;
+		if (!g->shown[axis]) continue;
+		g->tip[axis][0] = base[0] + dx / across * length; g->tip[axis][1] = base[1] + dy / across * length; any = true;
+	}
+	return any;
+}
+/* Which arrow is under a place on screen, or -1. The quarter nearest the
+ * middle is left to whatever is selected there. */
+static int EditorUI_GizmoAxisAt (int px, int py)
+{
+	editor_gizmo_t g; int best = -1; float nearest = EDITOR_GIZMO_PICK * EditorUI_Scale ();
+	if (!EditorUI_Gizmo (&g)) return -1;
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		if (!g.shown[axis]) continue;
+		const float ax = g.base[0] + (g.tip[axis][0] - g.base[0]) * 0.25f, ay = g.base[1] + (g.tip[axis][1] - g.base[1]) * 0.25f;
+		const float bx = g.tip[axis][0] - ax, by = g.tip[axis][1] - ay, along = ((px - ax) * bx + (py - ay) * by) / (bx * bx + by * by);
+		const float t = CLAMP (0.0f, along, 1.0f), dx = px - (ax + bx * t), dy = py - (ay + by * t), distance = sqrtf (dx * dx + dy * dy);
+		if (distance < nearest) { nearest = distance; best = axis; }
+	}
+	return best;
+}
+/* How far along the dragged arrow's axis the pointer is: in a 2D view its
+ * world coordinate, in 3D the point of the axis nearest the pointer's ray. */
+static float EditorUI_GizmoParameter (void)
+{
+	if (!ui.perspective)
+	{
+		float x, y; EditorUI_ScreenToWorld ((float)ui.mouse_x, (float)ui.mouse_y, &x, &y);
+		return ui.gizmo_axis == EditorUI_HAxis () ? x : y;
+	}
+	vec3_t ray, offset; Editor3D_Ray ((float)ui.mouse_x, (float)ui.mouse_y, ray);
+	VectorSubtract (ui.gizmo_origin, ui.camera, offset);
+	const float b = ray[ui.gizmo_axis], c = DotProduct (ray, ray), d = offset[ui.gizmo_axis], e = DotProduct (ray, offset), spread = c - b * b;
+	if (spread > 1e-4f * c) ui.gizmo_last = (b * e - c * d) / spread; /* else the ray runs along the axis: keep the last answer */
+	return ui.gizmo_last;
+}
+static void EditorUI_BeginGizmo (int axis)
+{
+	editor_gizmo_t g;
+	if (!EditorUI_Gizmo (&g)) return;
+	ui.gizmo_axis = axis; VectorCopy (g.origin, ui.gizmo_origin); ui.gizmo_delta[0] = ui.gizmo_delta[1] = ui.gizmo_delta[2] = 0;
+	ui.gizmo_last = 0; ui.gizmo_start = EditorUI_GizmoParameter ();
+	ui.drag = EDIT_DRAG_GIZMO; ui.drag_group = false;
+	EditorUI_ClearPendingPortal ();
+	/* A face, edge or vertex selection is what this gizmo moves. */
+	if (ui.sector_mode == EDIT_SECTOR_VOLUME) { EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); }
+}
+static void EditorUI_UpdateGizmo (void)
+{
+	ui.gizmo_delta[ui.gizmo_axis] = floorf ((EditorUI_GizmoParameter () - ui.gizmo_start) / ui.grid + 0.5f) * ui.grid;
+}
+static void EditorUI_FinishGizmo (void)
+{
+	if (ui.gizmo_delta[0] || ui.gizmo_delta[1] || ui.gizmo_delta[2]) EditorUI_TranslateSelection (ui.gizmo_delta);
+}
+/* A screen-space quadrilateral in front of everything, trimmed to the scene. */
+static void EditorUI_DrawOverlayQuad (cb_context_t *cbx, const float corners[4][2], const float rgba[4])
+{
+	float a[EDITOR3D_MAX_CLIPPED][3], b[EDITOR3D_MAX_CLIPPED][3];
+	for (int i = 0; i < 4; ++i) { a[i][0] = corners[i][0]; a[i][1] = corners[i][1]; a[i][2] = 1; }
+	int n = Editor3D_Clip2D (a, 4, b, 0, EditorUI_Left (), true); if (n < 3) return;
+	n = Editor3D_Clip2D (b, n, a, 0, EditorUI_Right (), false); if (n < 3) return;
+	n = Editor3D_Clip2D (a, n, b, 1, EditorUI_Top (), true); if (n < 3) return;
+	n = Editor3D_Clip2D (b, n, a, 1, EditorUI_Bottom (), false); if (n < 3) return;
+	Draw_EditorPolygonColor (cbx, (const float (*)[3])a, n, rgba, false);
+}
+/* Red, green and blue for X, Y and Z; the arrow in use, or under the
+ * pointer, is white. */
+static void EditorUI_DrawGizmo (cb_context_t *cbx)
+{
+	static const float colors[3][4] = {{0.93f, 0.27f, 0.24f, 1}, {0.36f, 0.80f, 0.30f, 1}, {0.30f, 0.54f, 1.0f, 1}}, white[4] = {1, 1, 1, 1};
+	editor_gizmo_t g;
+	if (!EditorUI_Gizmo (&g)) return;
+	const int hot = ui.drag == EDIT_DRAG_GIZMO ? ui.gizmo_axis : EditorControls_PointerBusy () ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
+	const float scale = EditorUI_Scale (), half = 1.5f * scale, head = 4.5f * scale;
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		if (!g.shown[axis]) continue;
+		const float *color = axis == hot ? white : colors[axis];
+		const float dx = g.tip[axis][0] - g.base[0], dy = g.tip[axis][1] - g.base[1], length = sqrtf (dx * dx + dy * dy);
+		if (length < 1) continue;
+		const float ux = dx / length, uy = dy / length, nx = -uy * half, ny = ux * half;
+		const float sx = g.base[0] + ux * 6 * scale, sy = g.base[1] + uy * 6 * scale;
+		const float shaft[4][2] = {{sx + nx, sy + ny}, {g.tip[axis][0] + nx, g.tip[axis][1] + ny}, {g.tip[axis][0] - nx, g.tip[axis][1] - ny}, {sx - nx, sy - ny}};
+		const float tx = g.tip[axis][0], ty = g.tip[axis][1];
+		const float tip[4][2] = {{tx - head, ty - head}, {tx + head, ty - head}, {tx + head, ty + head}, {tx - head, ty + head}};
+		EditorUI_DrawOverlayQuad (cbx, shaft, color); EditorUI_DrawOverlayQuad (cbx, tip, color);
+	}
+}
 static qboolean EditorUI_ModelBounds (int index,vec3_t corners[8])
 {
 	if(!ui.api.point_model_bounds || !ui.api.point_model_bounds(ui.api.context,index,corners))return false;
@@ -245,6 +947,9 @@ void EditorUI_GetInspectorState (editor_inspector_state_t *state)
 		q_strlcpy (state->world_script, script ? script : "", sizeof (state->world_script));
 	}
 	if (ui.api.sector_revision) state->revision = ui.api.sector_revision (ui.api.context);
+	state->count = EditorUI_SelectionCount ();
+	/* Several items have no shared properties to edit yet. */
+	if (state->count > 1) { state->kind = EDITOR_INSPECT_MULTIPLE; return; }
 	int point = EditorUI_PointSelected ();
 	if (point >= 0 && ui.api.point_count && point < ui.api.point_count (ui.api.context))
 	{
@@ -264,6 +969,50 @@ void EditorUI_GetInspectorState (editor_inspector_state_t *state)
 	state->kind = (editor_inspector_kind_t)(EDITOR_INSPECT_WORLD + type);
 	if (state->kind == EDITOR_INSPECT_STATIC && state->supported)
 		state->collision_enabled = ui.api.sector_collision_enabled (ui.api.context, sector);
+}
+static qboolean EditorUI_DragInProgress (void);
+const editor_map_entity_t *EditorUI_Entity (int index)
+{
+	return ui.active && ui.api.entity && index >= 0 ? ui.api.entity (ui.api.context, index) : NULL;
+}
+int EditorUI_PropertyEntities (int entities[2])
+{
+	int count = 0;
+	if (!ui.active) return 0;
+	editor_inspector_state_t state; EditorUI_GetInspectorState (&state);
+	if (state.kind == EDITOR_INSPECT_LIGHT || state.kind == EDITOR_INSPECT_MODEL)
+	{
+		if (EditorUI_Entity (state.index)) entities[count++] = state.index;
+		return count;
+	}
+	/* The map's own properties, when what is selected has none of its own
+	 * to show in their place: nothing, or a room. */
+	if (state.kind != EDITOR_INSPECT_NONE && state.kind != EDITOR_INSPECT_WORLD && state.kind != EDITOR_INSPECT_BRUSH) return 0;
+	if (EditorUI_Entity (0)) entities[count++] = 0;
+	const int spawn = ui.api.spawn_entity ? ui.api.spawn_entity (ui.api.context) : -1;
+	if (spawn > 0 && EditorUI_Entity (spawn)) entities[count++] = spawn;
+	return count;
+}
+qboolean EditorUI_SetEntityProperty (int index, const char *key, const char *text)
+{
+	const editor_map_entity_t *entity = EditorUI_Entity (index);
+	if (!entity || !ui.api.entity_set_property || EditorUI_DragInProgress ()) return false;
+	if (!EditorSchema_ValidKey (key)) { EditorUI_SetStatus ("A property's name is letters, digits and underscores"); return false; }
+	const editor_schema_t *schema = EditorSchema_ForClass (EditorMap_GetProperty (entity, "classname"));
+	if (EditorSchema_Hidden (schema, key)) { EditorUI_SetStatus ("That property is set elsewhere in the inspector"); return false; }
+	const editor_prop_t *prop = EditorSchema_Find (schema, key);
+	char value[EDITOR_PROP_VALUE_MAX], error[160];
+	if (!EditorSchema_Normalize (prop, text, value, error, sizeof (error))) { EditorUI_SetStatus (error); return false; }
+	/* Under the spelling the map already uses for it, if it has one. */
+	const char *authored_key = prop ? EditorSchema_AuthoredKey (prop, entity) : key;
+	const char *authored = EditorMap_GetProperty (entity, authored_key);
+	/* Nothing to do: the same text, nothing typed for what is not there, or
+	 * the default typed for what is not there. */
+	if (authored ? !strcmp (authored, value) : (!*value || (prop && !strcmp (prop->fallback, value)))) return true;
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	const qboolean changed = ui.api.entity_set_property (ui.api.context, index, authored_key, value);
+	if (!changed) EditorUI_FallbackError (old_status, "Could not change the property");
+	return changed;
 }
 qboolean EditorUI_SetInspectorScript (const editor_inspector_state_t *selection, const char *path)
 {
@@ -356,34 +1105,6 @@ static void EditorUI_Create (const vec3_t mins, const vec3_t maxs)
 			EditorUI_FallbackError (old_status, "Could not create sector prop");
 	}
 	else if (ui.api.create_box) ui.api.create_box (ui.api.context, mins, maxs);
-}
-static qboolean EditorUI_PropKey (int key)
-{
-	if (!EditorUI_SectorMode () || (key != 'g' && key != 'o')) return false;
-	if (ui.drag != EDIT_DRAG_NONE) { EditorUI_SetStatus ("Finish the current drag first"); return true; }
-	if (key == 'g')
-	{
-		if (!ui.api.sector_create_prop) { EditorUI_SetStatus ("Sector prop creation is unavailable"); return true; }
-		ui.create_prop_type = (ui.create_prop_type + 1) % 4;
-		char message[80]; q_snprintf (message, sizeof (message), "Create: %s", EditorUI_PropName (ui.create_prop_type));
-		EditorUI_SetStatus (message); return true;
-	}
-	int sector = EditorUI_Selected ();
-	if (sector < 0) { EditorUI_SetStatus ("Select a sector first"); return true; }
-	if (!ui.api.sector_prop_type || !ui.api.sector_set_prop_type)
-	{ EditorUI_SetStatus ("Sector prop types are unavailable"); return true; }
-	int type = ui.api.sector_prop_type (ui.api.context, sector);
-	if (type < 0 || type > 3) { EditorUI_SetStatus ("Invalid sector type"); return true; }
-	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
-	if (!ui.api.sector_set_prop_type (ui.api.context, sector, (type + 1) % 4))
-		EditorUI_FallbackError (old_status, "Could not change sector type");
-	else
-	{
-		char message[80]; q_snprintf (message, sizeof (message), "Sector type: %s", EditorUI_PropName ((type + 1) % 4));
-		ui.sector_face = ui.sector_vertex = -1;
-		EditorUI_ClearPendingPortal (); EditorUI_ResetFaceCycle (); EditorUI_SetStatus (message);
-	}
-	return true;
 }
 static int EditorUI_Pick (float x, float y)
 {
@@ -484,6 +1205,7 @@ static void EditorUI_UpdateDrag (void)
 	float raw_x, raw_y;
 	EditorUI_ScreenToWorld ((float)ui.mouse_x, (float)ui.mouse_y, &raw_x, &raw_y);
 	float x = EditorUI_Snap (raw_x), y = EditorUI_Snap (raw_y);
+	if (ui.drag == EDIT_DRAG_GIZMO) { EditorUI_UpdateGizmo (); return; }
 	if (ui.drag == EDIT_DRAG_VERTEX)
 	{
 		float mx = ui.mouse_x - ui.start_x, my = ui.mouse_y - ui.start_y;
@@ -526,8 +1248,8 @@ static void EditorUI_UpdateDrag (void)
 	else if (ui.drag == EDIT_DRAG_RESIZE)
 	{
 		VectorCopy (ui.original_mins, ui.preview_mins); VectorCopy (ui.original_maxs, ui.preview_maxs);
-		ui.preview_maxs[h] = q_max (ui.preview_mins[h] + EDITOR_GRID, x);
-		ui.preview_mins[v] = q_min (ui.preview_maxs[v] - EDITOR_GRID, y);
+		ui.preview_maxs[h] = q_max (ui.preview_mins[h] + ui.grid, x);
+		ui.preview_mins[v] = q_min (ui.preview_maxs[v] - ui.grid, y);
 	}
 }
 void EditorUI_Update (void)
@@ -573,6 +1295,642 @@ void EditorUI_Update (void)
 		EditorUI_UpdateDrag ();
 }
 
+/* ---- Actions ----
+ * Every command the keyboard can reach is an entry in the action registry
+ * (editor_actions.h). Mouse buttons, the wheel and the held camera keys are
+ * continuous input and stay in the view code below. */
+static qboolean EditorUI_DragInProgress (void)
+{
+	if (ui.drag == EDIT_DRAG_NONE) return false;
+	EditorUI_SetStatus ("Finish the current drag first"); return true;
+}
+static bool EditorUI_IsSectorDocument (void *user) { (void)user; return EditorUI_SectorMode (); }
+static bool EditorUI_FaceSelected (void *user)
+{
+	(void)user;
+	return ui.perspective && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_FACE &&
+		ui.selected_face_count > 0 && ui.sector_face >= 0;
+}
+static void EditorUI_ActSession (void *user)
+{
+	editor_ui_action_t action = (editor_ui_action_t)(intptr_t)user;
+	if (!ui.api.action) return;
+	/* Undo and redo bring back a selection, but face and vertex numbers
+	 * belong to the document as it was. */
+	if (action == EDITOR_UI_UNDO || action == EDITOR_UI_REDO)
+	{
+		if (EditorUI_DragInProgress ()) return;
+		EditorUI_ClearPendingPortal (); EditorUI_ResetFaceCycle (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+	}
+	ui.api.action (ui.api.context, action);
+	if ((action == EDITOR_UI_UNDO || action == EDITOR_UI_REDO) && ui.sector_mode != EDIT_SECTOR_VOLUME) EditorUI_ReduceToPrimary ();
+}
+/* File commands go through the dialogs, which ask about unsaved changes. */
+static void EditorUI_ActFileNew (void *user) { (void)user; EditorDialogs_New (); }
+static void EditorUI_ActFileOpen (void *user) { (void)user; EditorDialogs_Open (); }
+static void EditorUI_ActFileSave (void *user) { (void)user; EditorDialogs_Save (); }
+static void EditorUI_ActFileSaveAs (void *user) { (void)user; EditorDialogs_SaveAs (); }
+static void EditorUI_ActOpenRecent (void *user) { EditorDialogs_OpenRecent ((int)(intptr_t)user); }
+static bool EditorUI_HasRecent (void *user) { return *EditorDialogs_RecentLabel ((int)(intptr_t)user) != 0; }
+static bool EditorUI_CanSaveAs (void *user) { (void)user; return ui.api.document_save_as != NULL; }
+static bool EditorUI_CanOpen (void *user) { (void)user; return ui.api.document_open != NULL; }
+static bool EditorUI_CanNew (void *user) { (void)user; return ui.api.document_new != NULL; }
+static void EditorUI_ActPalette (void *user) { (void)user; EditorDialogs_Palette (); }
+static void EditorUI_ActShortcuts (void *user) { (void)user; EditorDialogs_Shortcuts (); }
+static void EditorUI_ActInspector (void *user)
+{
+	(void)user;
+	if (!EditorUI_DragInProgress () && EditorControls_ToggleInspector ()) EditorUI_SetStatus ("Properties inspector toggled");
+}
+static bool EditorUI_InspectorOpen (void *user) { (void)user; return EditorControls_InspectorOpen (); }
+static bool EditorUI_CanDuplicate (void *user) { (void)user; return ui.api.duplicate_selected != NULL; }
+static void EditorUI_ActDuplicate (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); ui.api.duplicate_selected (ui.api.context);
+}
+/* Commands that place something aim with the pointer when a shortcut ran
+ * them and the pointer is over the scene. Run any other way, as from a menu
+ * whose dropdown lies over the scene, they use the middle of the viewport.
+ * Returns the pointer position to restore afterwards. */
+static void EditorUI_AimPlacement (int saved[2])
+{
+	saved[0] = ui.mouse_x; saved[1] = ui.mouse_y;
+	if (ui.place_override) { ui.mouse_x = ui.place_x; ui.mouse_y = ui.place_y; return; }
+	if (ui.shortcut_dispatch && EditorUI_InViewport (ui.mouse_x, ui.mouse_y)) return;
+	ui.mouse_x = (int)EditorUI_CenterX (); ui.mouse_y = (int)EditorUI_CenterY ();
+}
+static void EditorUI_ActCreateLight (void *user)
+{
+	(void)user;
+	if (!ui.api.point_create_light || EditorUI_DragInProgress ()) return;
+	int saved[2]; EditorUI_AimPlacement (saved);
+	if (ui.perspective) Editor3D_PlaceLight ();
+	else
+	{
+		int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
+		vec3_t point, mins, maxs; EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &point[h], &point[v]);
+		point[h] = EditorUI_Snap (point[h]); point[v] = EditorUI_Snap (point[v]);
+		int sector = EditorUI_Selected ();
+		point[depth] = sector >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, sector, mins, maxs) ?
+			(mins[depth] + maxs[depth]) * 0.5f : (ui.ortho_view == EDIT_ORTHO_TOP ? ui.camera[2] : ui.center[depth]);
+		point[depth] = EditorUI_Snap (point[depth]); ui.api.point_create_light (ui.api.context, point);
+	}
+	ui.mouse_x = saved[0]; ui.mouse_y = saved[1];
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+}
+/* Everything that can be selected, in whole-sector editing. */
+static bool EditorUI_CanSelectAll (void *user)
+{ (void)user; return EditorUI_MultiSelect () && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME; }
+static void EditorUI_ActSelectAll (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	editor_item_t primary; vec3_t origin;
+	const int had = ui.api.selection_count (ui.api.context);
+	const qboolean keep = had > 0 && ui.api.selection_item (ui.api.context, had - 1, &primary);
+	const int volumes = ui.api.brush_count ? ui.api.brush_count (ui.api.context) : 0;
+	const int points = ui.api.point_count && ui.api.point_origin ? ui.api.point_count (ui.api.context) : 0;
+	EditorSelection_Clear (&ui_selection_scratch);
+	for (int i = 0; i < volumes; ++i) EditorSelection_Add (&ui_selection_scratch, (editor_item_t){EDITOR_ITEM_VOLUME, i});
+	for (int i = 0; i < points; ++i)
+		if (ui.api.point_origin (ui.api.context, i, origin)) EditorSelection_Add (&ui_selection_scratch, (editor_item_t){EDITOR_ITEM_POINT, i});
+	if (keep) EditorSelection_Add (&ui_selection_scratch, primary); /* stays primary */
+	EditorUI_StoreSelection (); EditorUI_ClearPendingPortal ();
+	const int now = ui.api.selection_count (ui.api.context);
+	char message[64]; q_snprintf (message, sizeof (message), "Selected %d item%s", now, now == 1 ? "" : "s");
+	EditorUI_SetStatus (message);
+}
+static bool EditorUI_CanSelectNone (void *user) { (void)user; return EditorUI_SelectionCount () > 0; }
+static void EditorUI_ActSelectNone (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	if (ui.api.select) ui.api.select (ui.api.context, -1); /* selecting no volume replaces the whole selection */
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+}
+/* Joining rooms: at least two volumes selected, and nothing else. */
+static bool EditorUI_CanMerge (void *user)
+{
+	(void)user;
+	/* The tools that work on one sector never leave several selected. */
+	if (!ui.api.selection_merge || !EditorUI_MultiSelect () || !EditorUI_SectorMode ()) return false;
+	editor_item_t item; const int count = ui.api.selection_count (ui.api.context);
+	for (int i = 0; i < count; ++i)
+		if (!ui.api.selection_item (ui.api.context, i, &item) || item.kind != EDITOR_ITEM_VOLUME) return false;
+	return count >= 2;
+}
+static void EditorUI_ActMerge (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+	if (!ui.api.selection_merge (ui.api.context)) EditorUI_FallbackError (old_status, "Merge rejected; the rooms must be joined by portals");
+}
+/* The browser sets the material that new volumes and Apply Material use. */
+static bool EditorUI_CanBrowseMaterials (void *user) { (void)user; return ui.api.materials != NULL; }
+static void EditorUI_ActBrowseMaterials (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	EditorDialogs_Materials ();
+}
+static void EditorUI_ActDelete (void *user)
+{
+	(void)user;
+	if (EditorUI_SelectionCount () > 1)
+	{
+		if (!ui.api.selection_remove || EditorUI_DragInProgress ()) return;
+		EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); ui.api.selection_remove (ui.api.context);
+		return;
+	}
+	int point = EditorUI_PointSelected ();
+	if (point >= 0 && ui.api.point_remove) { ui.api.point_remove (ui.api.context, point); return; }
+	if (!ui.api.remove_selected) return;
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); ui.api.remove_selected (ui.api.context);
+}
+/* Move the selection one grid step along the axis the view looks down (Z in
+ * perspective). resize moves only a volume's far bound; points always move. */
+static void EditorUI_Nudge (float direction, qboolean resize)
+{
+	const int axis = ui.perspective ? 2 : EditorUI_DepthAxis (), point = EditorUI_PointSelected ();
+	const float delta = direction * ui.grid;
+	if (EditorUI_SelectionCount () > 1)
+	{
+		vec3_t move = {0, 0, 0}; move[axis] = delta;
+		if (EditorUI_DragInProgress ()) return;
+		if (resize) EditorUI_SetStatus ("Extend and shorten work on one volume at a time");
+		else EditorUI_TranslateSelection (move);
+		return;
+	}
+	if (point >= 0 && ui.api.point_origin && ui.api.point_set_origin)
+	{
+		vec3_t origin;
+		if (ui.api.point_origin (ui.api.context, point, origin))
+		{ origin[axis] += delta; ui.api.point_set_origin (ui.api.context, point, origin); }
+		return;
+	}
+	int selected = EditorUI_Selected (); vec3_t mins, maxs;
+	if (selected < 0 || !ui.api.brush_bounds || !ui.api.set_bounds || !ui.api.brush_bounds (ui.api.context, selected, mins, maxs)) return;
+	if (resize) maxs[axis] = q_max (mins[axis] + ui.grid, maxs[axis] + delta);
+	else { mins[axis] += delta; maxs[axis] += delta; }
+	ui.api.set_bounds (ui.api.context, selected, mins, maxs);
+}
+/* The grid halves and doubles between one unit and 256. */
+static bool EditorUI_CanGrid (void *user) { return (intptr_t)user > 0 ? ui.grid < EDITOR_GRID_MAX : ui.grid > EDITOR_GRID_MIN; }
+/* Whether the 3D view draws faces with their materials or in flat colours. */
+static bool EditorUI_ShowsMaterials (void *user) { (void)user; return !ui.flat_faces; }
+static void EditorUI_ActShowMaterials (void *user)
+{
+	(void)user;
+	ui.flat_faces = !ui.flat_faces;
+	EditorUI_SetStatus (ui.flat_faces ? "3D view: flat colours" : "3D view: materials");
+}
+static void EditorUI_ActGrid (void *user)
+{
+	if (EditorUI_DragInProgress ()) return;
+	ui.grid = (intptr_t)user > 0 ? ui.grid * 2 : ui.grid * 0.5f;
+	char message[32]; q_snprintf (message, sizeof (message), "Grid %.0f", ui.grid);
+	EditorUI_SetStatus (message);
+}
+static void EditorUI_ActNudge (void *user) { EditorUI_Nudge ((float)(intptr_t)user, false); }
+static void EditorUI_ActResize (void *user) { EditorUI_Nudge ((float)(intptr_t)user, true); }
+static void EditorUI_ActView (void *user) { EditorUI_SetView ((editor_ui_view_t)(intptr_t)user); }
+static bool EditorUI_ViewIs (void *user) { return EditorUI_GetView () == (editor_ui_view_t)(intptr_t)user; }
+static void EditorUI_ActNextView (void *user) { (void)user; EditorUI_SetView ((editor_ui_view_t)((EditorUI_GetView () + 1) % 4)); }
+static void EditorUI_ActCreateType (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	if (!ui.api.sector_create_prop) { EditorUI_SetStatus ("Sector prop creation is unavailable"); return; }
+	ui.create_prop_type = (ui.create_prop_type + 1) % 4;
+	char message[80]; q_snprintf (message, sizeof (message), "Create: %s", EditorUI_PropName (ui.create_prop_type));
+	EditorUI_SetStatus (message);
+}
+static void EditorUI_ActCycleType (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	int sector = EditorUI_Selected ();
+	if (sector < 0) { EditorUI_SetStatus ("Select a sector first"); return; }
+	if (!ui.api.sector_prop_type || !ui.api.sector_set_prop_type)
+	{ EditorUI_SetStatus ("Sector prop types are unavailable"); return; }
+	int type = ui.api.sector_prop_type (ui.api.context, sector);
+	if (type < 0 || type > 3) { EditorUI_SetStatus ("Invalid sector type"); return; }
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (!ui.api.sector_set_prop_type (ui.api.context, sector, (type + 1) % 4))
+		EditorUI_FallbackError (old_status, "Could not change sector type");
+	else
+	{
+		char message[80]; q_snprintf (message, sizeof (message), "Sector type: %s", EditorUI_PropName ((type + 1) % 4));
+		EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+		EditorUI_ClearPendingPortal (); EditorUI_ResetFaceCycle (); EditorUI_SetStatus (message);
+	}
+}
+/* Ctrl-click collects vertices; Merge welds them into one at their centre,
+ * or at the nearest candidate when that position cannot close the shells. */
+static bool EditorUI_CanMergeVertices (void *user)
+{
+	(void)user;
+	return EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VERTEX && ui.selected_vertex_count >= 2 && ui.api.sector_merge_vertices != NULL;
+}
+static void EditorUI_ActMergeVertices (void *user)
+{
+	(void)user;
+	if (ui.selected_vertex_count < 2) { EditorUI_SetStatus ("Ctrl-click at least two vertices, then merge"); return; }
+	int sectors[EDITOR3D_MAX_SELECTED_VERTICES], vertices[EDITOR3D_MAX_SELECTED_VERTICES];
+	for (int i = 0; i < ui.selected_vertex_count; ++i)
+	{ sectors[i] = ui.selected_vertices[i].sector; vertices[i] = ui.selected_vertices[i].vertex; }
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (!ui.api.sector_merge_vertices || !ui.api.sector_merge_vertices (ui.api.context, sectors, vertices, ui.selected_vertex_count))
+	{ EditorUI_FallbackError (old_status, "Merge rejected; it must preserve valid sectors and portals"); return; }
+	EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+	EditorUI_SetStatus ("Vertices merged");
+}
+/* Keep the chosen edge hard when the world's normals are smoothed. If every
+ * chosen edge is already hard, this softens them again. */
+static bool EditorUI_CanMarkEdgeSharp (void *user)
+{
+	(void)user;
+	return EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_EDGE && ui.selected_edge_count > 0 &&
+		ui.api.sector_edge_sharp && ui.api.sector_set_edges_sharp;
+}
+static void EditorUI_ActMarkEdgeSharp (void *user)
+{
+	(void)user;
+	if (!EditorUI_CanMarkEdgeSharp (NULL)) { EditorUI_SetStatus ("Select an edge with the Edge tool first"); return; }
+	bool all_sharp = true;
+	for (int i = 0; i < ui.selected_edge_count && all_sharp; ++i)
+	{
+		const editor_edge_ref_t *edge = &ui.selected_edges[i];
+		all_sharp = ui.api.sector_edge_sharp (ui.api.context, edge->sector, edge->face, edge->edge);
+	}
+	const qboolean sharp = !all_sharp;
+	int sectors[EDITOR3D_MAX_SELECTED_EDGES], faces[EDITOR3D_MAX_SELECTED_EDGES], edges[EDITOR3D_MAX_SELECTED_EDGES];
+	for (int i = 0; i < ui.selected_edge_count; ++i)
+	{ sectors[i] = ui.selected_edges[i].sector; faces[i] = ui.selected_edges[i].face; edges[i] = ui.selected_edges[i].edge; }
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (!ui.api.sector_set_edges_sharp (ui.api.context, sectors, faces, edges, ui.selected_edge_count, sharp))
+	{ EditorUI_FallbackError (old_status, sharp ? "Could not mark the edge sharp" : "Could not smooth the edge"); return; }
+	EditorUI_SetStatus (sharp ? "Edge kept sharp" : "Edge smoothed");
+}
+/* Face, vertex and knife are toggles back to whole-sector editing. The
+ * orthographic views edit vertices only. */
+static bool EditorUI_ModeAvailable (void *user)
+{ return EditorUI_SectorMode () && (ui.perspective || (editor_sector_mode_t)(intptr_t)user == EDIT_SECTOR_VERTEX); }
+static bool EditorUI_ModeIs (void *user) { return EditorUI_SectorMode () && ui.sector_mode == (editor_sector_mode_t)(intptr_t)user; }
+static void EditorUI_ActMode (void *user)
+{
+	editor_sector_mode_t mode = (editor_sector_mode_t)(intptr_t)user;
+	if (!ui.perspective)
+	{
+		if (mode != EDIT_SECTOR_VERTEX || EditorUI_DragInProgress ()) return;
+		ui.sector_mode = ui.sector_mode == EDIT_SECTOR_VERTEX ? EDIT_SECTOR_VOLUME : EDIT_SECTOR_VERTEX; ui.box_tool = false;
+		if (ui.sector_mode != EDIT_SECTOR_VOLUME) EditorUI_ReduceToPrimary ();
+		EditorUI_ClearFaceSelection (); EditorUI_ClearPendingPortal (); EditorUI_ClearVertexSelection ();
+		EditorUI_SetStatus (ui.sector_mode == EDIT_SECTOR_VERTEX ? "Vertex mode" : "Sector mode");
+		return;
+	}
+	EditorUI_ResetFaceCycle ();
+	ui.knife_pending = ui.knife_preview_valid = false; ui.box_tool = false;
+	ui.sector_mode = ui.sector_mode == mode ? EDIT_SECTOR_VOLUME : mode;
+	if (ui.sector_mode != EDIT_SECTOR_VOLUME) EditorUI_ReduceToPrimary ();
+	ui.drag = EDIT_DRAG_NONE; if (mode != EDIT_SECTOR_KNIFE) EditorUI_ClearFaceSelection (); else ui.selected_face_count = 0;
+	EditorUI_ClearVertexSelection ();
+	EditorUI_SetStatus (ui.sector_mode == EDIT_SECTOR_FACE ? "Face mode: click a face, drag to extrude, Ctrl-click to add" :
+		ui.sector_mode == EDIT_SECTOR_VERTEX ? "Vertex mode: click near a vertex and drag, Ctrl-click to add" :
+		ui.sector_mode == EDIT_SECTOR_EDGE ? "Edge mode: click an edge, Ctrl-click to add, drag to move" :
+		ui.sector_mode == EDIT_SECTOR_KNIFE ? "Knife: click one face edge, then another on the same surface" : "Sector mode");
+}
+/* Back to whole-sector editing from any tool, in any view. */
+static bool EditorUI_SelectToolActive (void *user)
+{ (void)user; return EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME && !ui.box_tool; }
+static void EditorUI_WholeSectorMode (void)
+{
+	EditorUI_ResetFaceCycle (); EditorUI_ClearPendingPortal ();
+	ui.knife_pending = ui.knife_preview_valid = false;
+	ui.sector_mode = EDIT_SECTOR_VOLUME; EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+}
+static void EditorUI_ActSelectTool (void *user)
+{
+	(void)user;
+	if ((ui.sector_mode == EDIT_SECTOR_VOLUME && !ui.box_tool) || EditorUI_DragInProgress ()) return;
+	EditorUI_WholeSectorMode (); ui.box_tool = false;
+	EditorUI_SetStatus ("Sector mode");
+}
+/* The Box tool draws new volumes wherever it is dragged, over existing ones
+ * too. Its key toggles back to selecting. */
+static bool EditorUI_BoxToolChecked (void *user) { (void)user; return EditorUI_BoxToolActive (); }
+static void EditorUI_ActBoxTool (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	const qboolean on = !EditorUI_BoxToolActive ();
+	EditorUI_WholeSectorMode (); ui.box_tool = on;
+	char message[96]; q_snprintf (message, sizeof (message), "Box tool: drag to create a %s", EditorUI_PropName (ui.create_prop_type));
+	EditorUI_SetStatus (on ? message : "Sector mode");
+}
+static void EditorUI_ActLinkPortal (void *user)
+{
+	(void)user; int sector = EditorUI_Selected ();
+	if (ui.portal_sector < 0)
+	{
+		ui.portal_sector = sector; ui.portal_face = ui.sector_face;
+		ui.portal_revision = ui.api.sector_revision ? ui.api.sector_revision (ui.api.context) : 0;
+		EditorUI_SetStatus ("Portal source marked; select the matching face and press L");
+	}
+	else if (ui.api.sector_revision && ui.portal_revision != ui.api.sector_revision (ui.api.context))
+	{
+		EditorUI_ClearPendingPortal (); EditorUI_SetStatus ("Portal source changed; select it again");
+	}
+	else if (ui.portal_sector == sector && ui.portal_face == ui.sector_face)
+	{
+		ui.portal_sector = ui.portal_face = -1; EditorUI_SetStatus ("Portal link cancelled");
+	}
+	else
+	{
+		char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+		if (ui.api.sector_link_portal && ui.api.sector_link_portal (ui.api.context, ui.portal_sector, ui.portal_face, sector, ui.sector_face))
+		{
+			ui.portal_sector = ui.portal_face = -1; EditorUI_ClearFaceSelection (); EditorUI_SetStatus ("Portal linked; select a face to continue");
+		}
+		else EditorUI_FallbackError (old_status, "Portal link failed; select matching opposite faces");
+	}
+}
+static void EditorUI_ActUnlinkPortal (void *user)
+{
+	(void)user; int sector = EditorUI_Selected ();
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (ui.api.sector_unlink_portal && ui.api.sector_unlink_portal (ui.api.context, sector, ui.sector_face))
+	{
+		EditorUI_ClearFaceSelection (); EditorUI_ClearPendingPortal (); EditorUI_SetStatus ("Portal unlinked; select a face to continue");
+	}
+	else EditorUI_FallbackError (old_status, "Could not unlink portal");
+}
+/* The current material goes on the face chosen with the face tool, or, with
+ * the Select tool, on every face of the selected volumes. */
+static int EditorUI_SelectedVolumes (void)
+{
+	editor_item_t item; int volumes = 0;
+	if (!EditorUI_MultiSelect ()) return EditorUI_Selected () >= 0;
+	for (int i = 0, n = ui.api.selection_count (ui.api.context); i < n; ++i)
+		volumes += ui.api.selection_item (ui.api.context, i, &item) && item.kind == EDITOR_ITEM_VOLUME;
+	return volumes;
+}
+qboolean EditorUI_CanApplyMaterial (void)
+{
+	if (EditorUI_FaceSelected (NULL)) return ui.api.sector_apply_material != NULL;
+	return ui.api.selection_apply_material && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME && EditorUI_SelectedVolumes () > 0;
+}
+qboolean EditorUI_ApplyMaterial (void)
+{
+	if (!EditorUI_CanApplyMaterial () || EditorUI_DragInProgress ()) return false;
+	const qboolean face = EditorUI_FaceSelected (NULL);
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	qboolean applied;
+	if (face)
+	{
+		int done = 0;
+		for (int i = 0; i < ui.selected_face_count; ++i)
+			if (ui.api.sector_apply_material (ui.api.context, ui.selected_faces[i].sector, ui.selected_faces[i].face)) ++done;
+		applied = done > 0;
+		if (applied)
+		{
+			if (ui.selected_face_count == 1) EditorUI_SetStatus ("Face material updated");
+			else
+			{
+				const char *name = ui.api.material_current ? ui.api.material_current (ui.api.context) : NULL;
+				char message[192];
+				q_snprintf (message, sizeof (message), "%s applied to %d faces", name && *name ? name : "Material", done);
+				EditorUI_SetStatus (message);
+			}
+		}
+	}
+	else
+	{
+		applied = ui.api.selection_apply_material (ui.api.context);
+		if (applied) EditorUI_SetStatus ("Material applied to the selected sectors");
+	}
+	if (!applied) EditorUI_FallbackError (old_status, "Could not apply the material");
+	return applied;
+}
+/* The chosen faces' alignment, for the dialog that edits it. The dialog
+ * shows the primary face and applies the values to every chosen face, as one
+ * step in the document. */
+static int EditorUI_SelectedFaces (int *sectors, int *faces)
+{
+	for (int i = 0; i < ui.selected_face_count; ++i)
+	{ sectors[i] = ui.selected_faces[i].sector; faces[i] = ui.selected_faces[i].face; }
+	return ui.selected_face_count;
+}
+qboolean EditorUI_CanAlignFace (void)
+{
+	if (!EditorUI_FaceSelected (NULL) || !ui.api.sector_face_alignment) return false;
+	return ui.api.sector_set_faces_alignment != NULL || (ui.selected_face_count == 1 && ui.api.sector_set_face_alignment != NULL);
+}
+qboolean EditorUI_FaceAlignment (double alignment[5])
+{
+	alignment[0] = alignment[1] = alignment[4] = 0; alignment[2] = alignment[3] = 1;
+	if (!EditorUI_CanAlignFace ()) return false;
+	double laid[5];
+	if (ui.api.sector_face_alignment (ui.api.context, EditorUI_Selected (), ui.sector_face, laid)) memcpy (alignment, laid, sizeof (laid));
+	return true;
+}
+qboolean EditorUI_SetFaceAlignment (const double alignment[5])
+{
+	if (!EditorUI_CanAlignFace () || EditorUI_DragInProgress ()) return false;
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	int sectors[EDITOR3D_MAX_SELECTED_FACES], faces[EDITOR3D_MAX_SELECTED_FACES];
+	const int count = EditorUI_SelectedFaces (sectors, faces);
+	const qboolean changed = ui.api.sector_set_faces_alignment ?
+		ui.api.sector_set_faces_alignment (ui.api.context, sectors, faces, count, alignment) :
+		ui.api.sector_set_face_alignment (ui.api.context, EditorUI_Selected (), ui.sector_face, alignment);
+	if (!changed) EditorUI_FallbackError (old_status, "Could not align the material");
+	return changed;
+}
+qboolean EditorUI_CanFitFace (void)
+{
+	if (!EditorUI_CanAlignFace ()) return false;
+	return ui.api.sector_fit_faces != NULL || (ui.selected_face_count == 1 && ui.api.sector_fit_face != NULL);
+}
+qboolean EditorUI_FitFace (void)
+{
+	if (!EditorUI_CanFitFace () || EditorUI_DragInProgress ()) return false;
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	int sectors[EDITOR3D_MAX_SELECTED_FACES], faces[EDITOR3D_MAX_SELECTED_FACES];
+	const int count = EditorUI_SelectedFaces (sectors, faces);
+	const qboolean fitted = ui.api.sector_fit_faces ?
+		ui.api.sector_fit_faces (ui.api.context, sectors, faces, count) :
+		ui.api.sector_fit_face (ui.api.context, EditorUI_Selected (), ui.sector_face);
+	if (!fitted) EditorUI_FallbackError (old_status, "Could not fit the material to the face");
+	return fitted;
+}
+static bool EditorUI_CanAlignFaceAction (void *user) { (void)user; return EditorUI_CanAlignFace (); }
+static void EditorUI_ActAlignFace (void *user) { (void)user; EditorDialogs_Alignment (); }
+static bool EditorUI_CanFitFaceAction (void *user) { (void)user; return EditorUI_CanFitFace (); }
+static void EditorUI_ActFitFace (void *user) { (void)user; EditorUI_FitFace (); }
+static bool EditorUI_CanApplyMaterialAction (void *user) { (void)user; return EditorUI_CanApplyMaterial (); }
+static void EditorUI_ActApplyMaterial (void *user) { (void)user; EditorUI_ApplyMaterial (); }
+/* Extrude every chosen face along its own normal by one grid step; Shift
+ * recesses instead. The face drag remains available for a live distance. */
+static qboolean EditorUI_CanExtrudeFace (void)
+{
+	return EditorUI_FaceSelected (NULL) && ui.api.sector_move_face && ui.api.sector_source_face_vertices;
+}
+typedef struct { int sector, face; vec3_t delta; } editor_face_move_t;
+static void EditorUI_ExtrudeFaces (qboolean inward)
+{
+	if (!EditorUI_CanExtrudeFace () || EditorUI_DragInProgress ()) return;
+	editor_face_move_t moves[EDITOR3D_MAX_SELECTED_FACES];
+	int wanted = 0, done = 0;
+	for (int i = 0; i < ui.selected_face_count; ++i)
+	{
+		const int sector = ui.selected_faces[i].sector, face = ui.selected_faces[i].face;
+		int n = ui.api.sector_source_face_vertices (ui.api.context, sector, face, NULL, 0);
+		if (n < 3 || n > EDITOR3D_MAX_FACE) continue;
+		vec3_t verts[EDITOR3D_MAX_FACE], a, b, normal;
+		if (ui.api.sector_source_face_vertices (ui.api.context, sector, face, verts, n) != n) continue;
+		VectorSubtract (verts[1], verts[0], a); VectorSubtract (verts[2], verts[0], b);
+		CrossProduct (a, b, normal);
+		float length = sqrtf (DotProduct (normal, normal));
+		if (length <= 0.0001f) continue;
+		float step = ui.grid > 0 ? ui.grid : EDITOR_GRID_DEFAULT;
+		VectorScale (normal, (inward ? -step : step) / length, moves[wanted].delta);
+		moves[wanted].sector = sector; moves[wanted].face = face; ++wanted;
+	}
+	for (int i = 0; i < wanted; ++i)
+		if (ui.api.sector_move_face (ui.api.context, moves[i].sector, moves[i].face, moves[i].delta)) ++done;
+	if (!done) { EditorUI_SetStatus ("Could not extrude the selected faces"); return; }
+	char message[96];
+	q_snprintf (message, sizeof (message), "%s %d face%s", inward ? "Recessed" : "Extruded",
+		done, done == 1 ? "" : "s");
+	EditorUI_SetStatus (message);
+}
+static bool EditorUI_CanExtrudeFaceAction (void *user) { (void)user; return EditorUI_CanExtrudeFace (); }
+static void EditorUI_ActExtrudeFace (void *user) { (void)user; EditorUI_ExtrudeFaces (false); }
+static void EditorUI_ActRecessFace (void *user) { (void)user; EditorUI_ExtrudeFaces (true); }
+/* Make the selected face's material the current one, to put it elsewhere. */
+static bool EditorUI_CanPickMaterial (void *user)
+{ (void)user; return EditorUI_FaceSelected (NULL) && ui.api.sector_face_material && ui.api.material_set_current; }
+static void EditorUI_ActPickMaterial (void *user)
+{
+	(void)user;
+	const char *name = ui.api.sector_face_material (ui.api.context, EditorUI_Selected (), ui.sector_face);
+	if (!name || !ui.api.material_set_current (ui.api.context, name)) { EditorUI_SetStatus ("Could not read the face's material"); return; }
+	char message[EDITOR_MATERIAL_NAME_MAX + 16]; q_snprintf (message, sizeof (message), "Material: %s", name);
+	EditorUI_SetStatus (message);
+}
+/* The player start goes under the aim point, on the ground in perspective. */
+static void EditorUI_ActPlaceSpawn (void *user)
+{
+	(void)user; vec3_t origin;
+	if (!ui.api.place_spawn) return;
+	int saved[2]; EditorUI_AimPlacement (saved);
+	const int aim_x = ui.mouse_x, aim_y = ui.mouse_y;
+	ui.mouse_x = saved[0]; ui.mouse_y = saved[1];
+	if (ui.perspective)
+	{
+		if (!Editor3D_Ground (aim_x, aim_y, origin)) { EditorUI_SetStatus ("Aim toward the ground to place the player start"); return; }
+		origin[0] = EditorUI_Snap (origin[0]); origin[1] = EditorUI_Snap (origin[1]); origin[2] = 32;
+	}
+	else
+	{
+		float x, y; EditorUI_ScreenToWorld (aim_x, aim_y, &x, &y);
+		int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
+		origin[h] = EditorUI_Snap (x); origin[v] = EditorUI_Snap (y);
+		origin[depth] = ui.ortho_view == EDIT_ORTHO_TOP ? 32 : EditorUI_Snap (ui.center[depth]);
+	}
+	ui.api.place_spawn (ui.api.context, origin);
+}
+
+#define CTRL EDITOR_ACTION_CTRL
+#define SHIFT EDITOR_ACTION_SHIFT
+#define ARG(value) ((void *)(intptr_t)(value))
+static editor_action_t editor_ui_actions[] = {
+	{"file.new", "New", "File", {{'n', CTRL}}, EditorUI_CanNew, NULL, EditorUI_ActFileNew, NULL},
+	{"file.open", "Open...", "File", {{'o', CTRL}}, EditorUI_CanOpen, NULL, EditorUI_ActFileOpen, NULL},
+	{"file.save", "Save", "File", {{'s', CTRL}}, NULL, NULL, EditorUI_ActFileSave, NULL},
+	{"file.save_as", "Save As...", "File", {{'s', CTRL | SHIFT}}, EditorUI_CanSaveAs, NULL, EditorUI_ActFileSaveAs, NULL},
+	/* Recent maps: the labels are the map names, empty for unused slots. */
+	{"recent.1", "", "File", {{0, 0}}, EditorUI_HasRecent, NULL, EditorUI_ActOpenRecent, ARG (0)},
+	{"recent.2", "", "File", {{0, 0}}, EditorUI_HasRecent, NULL, EditorUI_ActOpenRecent, ARG (1)},
+	{"recent.3", "", "File", {{0, 0}}, EditorUI_HasRecent, NULL, EditorUI_ActOpenRecent, ARG (2)},
+	{"recent.4", "", "File", {{0, 0}}, EditorUI_HasRecent, NULL, EditorUI_ActOpenRecent, ARG (3)},
+	{"edit.undo", "Undo", "Edit", {{'z', CTRL}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_UNDO)},
+	{"edit.redo", "Redo", "Edit", {{'y', CTRL}, {'z', CTRL | SHIFT}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_REDO)},
+	{"edit.duplicate", "Duplicate", "Edit", {{'d', CTRL}}, EditorUI_CanDuplicate, NULL, EditorUI_ActDuplicate, NULL},
+	{"edit.delete", "Delete", "Edit", {{K_DEL, 0}}, NULL, NULL, EditorUI_ActDelete, NULL},
+	{"edit.select_all", "Select All", "Edit", {{'a', CTRL}}, EditorUI_CanSelectAll, NULL, EditorUI_ActSelectAll, NULL},
+	{"edit.select_none", "Select None", "Edit", {{'a', CTRL | SHIFT}}, EditorUI_CanSelectNone, NULL, EditorUI_ActSelectNone, NULL},
+	{"edit.merge", "Merge Rooms", "Edit", {{'m', CTRL}}, EditorUI_CanMerge, NULL, EditorUI_ActMerge, NULL},
+	{"edit.nudge_forward", "Move Along View Axis +", "Edit", {{K_PGUP, 0}}, NULL, NULL, EditorUI_ActNudge, ARG (1)},
+	{"edit.nudge_back", "Move Along View Axis -", "Edit", {{K_PGDN, 0}}, NULL, NULL, EditorUI_ActNudge, ARG (-1)},
+	{"edit.extend", "Extend Along View Axis", "Edit", {{K_PGUP, SHIFT}}, NULL, NULL, EditorUI_ActResize, ARG (1)},
+	{"edit.shorten", "Shorten Along View Axis", "Edit", {{K_PGDN, SHIFT}}, NULL, NULL, EditorUI_ActResize, ARG (-1)},
+	{"view.perspective", "3D View", "View", {{'4', 0}}, NULL, EditorUI_ViewIs, EditorUI_ActView, ARG (EDITOR_VIEW_PERSPECTIVE)},
+	{"view.top", "Top View", "View", {{'1', 0}}, NULL, EditorUI_ViewIs, EditorUI_ActView, ARG (EDITOR_VIEW_TOP)},
+	{"view.front", "Front View", "View", {{'2', 0}}, NULL, EditorUI_ViewIs, EditorUI_ActView, ARG (EDITOR_VIEW_FRONT)},
+	{"view.right", "Right View", "View", {{'3', 0}}, NULL, EditorUI_ViewIs, EditorUI_ActView, ARG (EDITOR_VIEW_RIGHT)},
+	{"view.next", "Next View", "View", {{K_TAB, 0}}, NULL, NULL, EditorUI_ActNextView, NULL},
+	{"view.grid_smaller", "Smaller Grid", "View", {{'[', 0}}, EditorUI_CanGrid, NULL, EditorUI_ActGrid, ARG (-1)},
+	{"view.grid_larger", "Larger Grid", "View", {{']', 0}}, EditorUI_CanGrid, NULL, EditorUI_ActGrid, ARG (1)},
+	{"view.materials", "Show Materials in 3D", "View", {{0}}, EditorUI_IsSectorDocument, EditorUI_ShowsMaterials, EditorUI_ActShowMaterials, NULL},
+	{"view.inspector", "Properties Inspector", "View", {{'i', 0}}, NULL, EditorUI_InspectorOpen, EditorUI_ActInspector, NULL},
+	{"view.screenshot", "Save Screenshot", "View", {{K_F12, 0}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_SCREENSHOT)},
+	{"tool.select", "Select Tool", "Tools", {{0, 0}}, EditorUI_IsSectorDocument, EditorUI_SelectToolActive, EditorUI_ActSelectTool, NULL},
+	{"tool.box", "Box Tool", "Tools", {{'b', 0}}, EditorUI_IsSectorDocument, EditorUI_BoxToolChecked, EditorUI_ActBoxTool, NULL},
+	{"tool.face", "Face Tool", "Tools", {{'f', 0}}, EditorUI_ModeAvailable, EditorUI_ModeIs, EditorUI_ActMode, ARG (EDIT_SECTOR_FACE)},
+	{"tool.vertex", "Vertex Tool", "Tools", {{'v', 0}}, EditorUI_ModeAvailable, EditorUI_ModeIs, EditorUI_ActMode, ARG (EDIT_SECTOR_VERTEX)},
+	{"tool.merge_vertices", "Merge Vertices", "Tools", {{'m', SHIFT}}, EditorUI_CanMergeVertices, NULL, EditorUI_ActMergeVertices, NULL},
+	{"tool.edge", "Edge Tool", "Tools", {{'j', 0}}, EditorUI_ModeAvailable, EditorUI_ModeIs, EditorUI_ActMode, ARG (EDIT_SECTOR_EDGE)},
+	{"edge.sharp", "Mark Edge Sharp", "Tools", {{'j', SHIFT}}, EditorUI_CanMarkEdgeSharp, NULL, EditorUI_ActMarkEdgeSharp, NULL},
+	{"tool.knife", "Knife Tool", "Tools", {{'k', 0}}, EditorUI_ModeAvailable, EditorUI_ModeIs, EditorUI_ActMode, ARG (EDIT_SECTOR_KNIFE)},
+	{"face.link", "Link Portal", "Tools", {{'l', 0}}, EditorUI_FaceSelected, NULL, EditorUI_ActLinkPortal, NULL},
+	{"face.unlink", "Unlink Portal", "Tools", {{'u', 0}}, EditorUI_FaceSelected, NULL, EditorUI_ActUnlinkPortal, NULL},
+	{"face.material", "Apply Material", "Tools", {{'t', 0}}, EditorUI_CanApplyMaterialAction, NULL, EditorUI_ActApplyMaterial, NULL},
+	{"face.pick_material", "Pick Material From Face", "Tools", {{'t', SHIFT}}, EditorUI_CanPickMaterial, NULL, EditorUI_ActPickMaterial, NULL},
+	{"face.align", "Face Alignment...", "Tools", {{'t', CTRL}}, EditorUI_CanAlignFaceAction, NULL, EditorUI_ActAlignFace, NULL},
+	{"face.fit", "Fit Material to Face", "Tools", {{'t', CTRL | SHIFT}}, EditorUI_CanFitFaceAction, NULL, EditorUI_ActFitFace, NULL},
+	{"face.extrude", "Extrude Faces", "Tools", {{'x', 0}}, EditorUI_CanExtrudeFaceAction, NULL, EditorUI_ActExtrudeFace, NULL},
+	{"face.recess", "Recess Faces", "Tools", {{'x', SHIFT}}, EditorUI_CanExtrudeFaceAction, NULL, EditorUI_ActRecessFace, NULL},
+	{"material.browse", "Materials...", "Tools", {{'m', 0}}, EditorUI_CanBrowseMaterials, NULL, EditorUI_ActBrowseMaterials, NULL},
+	{"sector.cycle_type", "Cycle Sector Type", "Tools", {{'o', 0}}, EditorUI_IsSectorDocument, NULL, EditorUI_ActCycleType, NULL},
+	{"create.type", "Cycle Created Type", "Create", {{'g', 0}}, EditorUI_IsSectorDocument, NULL, EditorUI_ActCreateType, NULL},
+	{"create.light", "Light", "Create", {{'h', 0}}, NULL, NULL, EditorUI_ActCreateLight, NULL},
+	{"create.spawn", "Player Start", "Create", {{'p', 0}}, NULL, NULL, EditorUI_ActPlaceSpawn, NULL},
+	{"map.play", "Play", "Map", {{'p', CTRL}, {K_F9, 0}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_PLAY)},
+	{"help.palette", "Command Palette...", "Help", {{'p', CTRL | SHIFT}}, NULL, NULL, EditorUI_ActPalette, NULL},
+	{"help.shortcuts", "Keyboard Shortcuts", "Help", {{K_F1, 0}}, NULL, NULL, EditorUI_ActShortcuts, NULL},
+};
+#undef CTRL
+#undef SHIFT
+#undef ARG
+/* A failure here is a mistake in the table above, such as two actions with
+ * one shortcut. Say so in the status line rather than drop it silently. */
+static void EditorUI_RegisterActions (void)
+{
+	for (size_t i = 0; i < countof (editor_ui_actions); ++i)
+	{
+		if (!strncmp (editor_ui_actions[i].id, "recent.", 7)) editor_ui_actions[i].label = EditorDialogs_RecentLabel ((int)(intptr_t)editor_ui_actions[i].user);
+		if (!EditorActions_Register (&editor_ui_actions[i]))
+		{
+			char message[160]; q_snprintf (message, sizeof (message), "Editor action %s could not be registered", editor_ui_actions[i].id);
+			EditorUI_SetStatus (message);
+		}
+	}
+}
+static const char *EditorUI_KeyName (int key)
+{
+	return key == K_TAB ? "Tab" : key == K_DEL ? "Del" : key == K_F9 ? "F9" : key == K_F1 ? "F1" : key == K_F12 ? "F12" :
+		key == K_PGUP ? "PgUp" : key == K_PGDN ? "PgDn" : NULL;
+}
+size_t EditorUI_FormatShortcut (const editor_action_t *action, int index, char *out, size_t size)
+{
+	return EditorActions_FormatShortcut (action, index, EditorUI_KeyName, out, size);
+}
+
 qboolean EditorUI_KeyEvent (int key, qboolean down)
 {
 	if (!ui.active) return false;
@@ -584,66 +1942,32 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		EditorControls_MouseButton (key == K_MOUSE1 ? 1 : key == K_MOUSE2 ? 2 : 3, down, ui.mouse_x, ui.mouse_y)) return true;
 	if (down && (key == K_MWHEELUP || key == K_MWHEELDOWN) &&
 		EditorControls_Scroll (ui.mouse_x, ui.mouse_y, key == K_MWHEELUP ? -48 : 48)) return true;
+	/* A screenshot is the one command that must work with a menu or dialog
+	 * open, since that is often what it is a picture of. */
+	if (down && EditorControls_BlocksEditor ())
+	{
+		const editor_action_t *action = EditorActions_ForKey (key, (ui.ctrl ? EDITOR_ACTION_CTRL : 0) | (ui.shift ? EDITOR_ACTION_SHIFT : 0));
+		if (action && action->run == EditorUI_ActSession && action->user == (void *)(intptr_t)EDITOR_UI_SCREENSHOT)
+		{ EditorActions_Run (action); return true; }
+	}
 	if (EditorControls_Key (key, down, ui.ctrl, ui.shift)) return true;
-	if (down && !ui.ctrl && key == 'i')
+	if (down)
 	{
-		if (ui.drag != EDIT_DRAG_NONE) EditorUI_SetStatus ("Finish the current drag first");
-		else if (EditorControls_ToggleInspector ()) EditorUI_SetStatus ("Properties inspector toggled");
-		return true;
+		const editor_action_t *action = EditorActions_ForKey (key, (ui.ctrl ? EDITOR_ACTION_CTRL : 0) | (ui.shift ? EDITOR_ACTION_SHIFT : 0));
+		/* A bound key belongs to its action even while the action is unavailable. */
+		if (action) { ui.shortcut_dispatch = true; EditorActions_Run (action); ui.shortcut_dispatch = false; return true; }
 	}
-	if (down && ui.ctrl && key == 'd' && ui.api.duplicate_selected)
-	{
-		if (ui.drag != EDIT_DRAG_NONE) EditorUI_SetStatus ("Finish the current drag first");
-		else { EditorUI_ClearPendingPortal (); ui.sector_face = ui.sector_vertex = -1; ui.api.duplicate_selected (ui.api.context); }
-		return true;
-	}
-	if (down && !ui.ctrl && key == 'h' && ui.api.point_create_light && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
-	{
-		if (ui.drag != EDIT_DRAG_NONE) { EditorUI_SetStatus ("Finish the current drag first"); return true; }
-		if (ui.perspective) Editor3D_PlaceLight ();
-		else
-		{
-			int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
-			vec3_t point, mins, maxs; EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &point[h], &point[v]);
-			point[h] = EditorUI_Snap (point[h]); point[v] = EditorUI_Snap (point[v]);
-			int sector = EditorUI_Selected ();
-			point[depth] = sector >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, sector, mins, maxs) ?
-				(mins[depth] + maxs[depth]) * 0.5f : (ui.ortho_view == EDIT_ORTHO_TOP ? ui.camera[2] : ui.center[depth]);
-			point[depth] = EditorUI_Snap (point[depth]); ui.api.point_create_light (ui.api.context, point);
-		}
-		EditorUI_ClearPendingPortal (); ui.sector_face = ui.sector_vertex = -1; return true;
-	}
-	if (down && !ui.ctrl && EditorUI_PointSelected () >= 0)
-	{
-		int point = EditorUI_PointSelected ();
-		if (key == K_DEL && ui.api.point_remove) { ui.api.point_remove (ui.api.context, point); return true; }
-		if ((key == '[' || key == ']') && ui.api.point_origin && ui.api.point_set_origin)
-		{
-			vec3_t origin; if (ui.api.point_origin (ui.api.context, point, origin))
-			{ int axis = ui.perspective ? 2 : EditorUI_DepthAxis (); origin[axis] += key == ']' ? EDITOR_GRID : -EDITOR_GRID; ui.api.point_set_origin (ui.api.context, point, origin); }
-			return true;
-		}
-	}
-	if (down && !ui.ctrl && (key == K_TAB || (key >= '1' && key <= '4')))
-	{
-		if (key == K_TAB) EditorUI_SetView ((editor_ui_view_t)((EditorUI_GetView () + 1) % 4));
-		else EditorUI_SetView (key == '4' ? EDITOR_VIEW_PERSPECTIVE : (editor_ui_view_t)(EDITOR_VIEW_TOP + key - '1'));
-		return true;
-	}
-	if (down && !ui.ctrl && EditorUI_PropKey (key)) return true;
 	if (ui.perspective)
 		return Editor3D_KeyEvent (key, down);
-	if (down && !ui.ctrl && key == 'v' && EditorUI_SectorMode ())
-	{
-		if (ui.drag != EDIT_DRAG_NONE) { EditorUI_SetStatus ("Finish the current drag first"); return true; }
-		ui.sector_mode = ui.sector_mode == EDIT_SECTOR_VERTEX ? EDIT_SECTOR_VOLUME : EDIT_SECTOR_VERTEX;
-		ui.sector_face = ui.sector_vertex = -1; EditorUI_ClearPendingPortal ();
-		EditorUI_SetStatus (ui.sector_mode == EDIT_SECTOR_VERTEX ? "Vertex mode" : "Sector mode"); return true;
-	}
 	if (key == K_MOUSE2 || key == K_MOUSE3)
 	{
-		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y)) ui.drag = EDIT_DRAG_PAN;
-		else if (!down && ui.drag == EDIT_DRAG_PAN) ui.drag = EDIT_DRAG_NONE;
+		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
+		{ ui.drag = EDIT_DRAG_PAN; ui.context_x = ui.mouse_x; ui.context_y = ui.mouse_y; }
+		else if (!down && ui.drag == EDIT_DRAG_PAN)
+		{
+			ui.drag = EDIT_DRAG_NONE;
+			if (key == K_MOUSE2) EditorUI_ContextClick ();
+		}
 		return true;
 	}
 	if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && down && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
@@ -660,24 +1984,31 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
 		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
 		{
-			vec3_t light = {0,0,0}; int point = ui.shift ? -1 : EditorUI_PickPoint (ui.mouse_x, ui.mouse_y, light);
+			const qboolean creating = EditorUI_Creating ();
+			/* Ctrl is for choosing what is selected, also underneath an arrow. */
+			const int arrow = creating || ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
+			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
+			vec3_t light = {0,0,0}; int point = creating ? -1 : EditorUI_PickPoint (ui.mouse_x, ui.mouse_y, light);
 			if (point >= 0 && ui.api.point_select)
 			{
-				ui.api.point_select (ui.api.context, point); EditorUI_ClearPendingPortal (); ui.sector_face = ui.sector_vertex = -1;
+				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
+				EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+				if (toggled) return true;
 				ui.drag_index = point; ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y;
 				EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &ui.anchor_x, &ui.anchor_y);
 				VectorCopy (light, ui.point_original); VectorCopy (light, ui.point_preview);
 				ui.point_revision = ui.api.sector_revision ? ui.api.sector_revision (ui.api.context) : 0;
 				ui.drag = EDIT_DRAG_POINT; return true;
 			}
-			if (!ui.shift && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VERTEX)
+			if (!creating && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VERTEX)
 			{
 				int vertex = -1; vec3_t position = {0, 0, 0};
 				int sector = EditorUI_PickVertex (ui.mouse_x, ui.mouse_y, &vertex, position);
 				if (sector >= 0)
 				{
-					if (ui.api.select) ui.api.select (ui.api.context, sector);
-					ui.drag_index = sector; ui.sector_vertex = vertex; ui.sector_face = -1;
+					if (ui.ctrl) { EditorUI_ToggleVertex (sector, vertex); EditorUI_ClearFaceSelection (); return true; }
+					EditorUI_SelectVertexOnly (sector, vertex); EditorUI_ClearFaceSelection ();
+					ui.drag_index = sector; ui.sector_vertex = vertex;
 					ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y; ui.vertex_dragged = ui.vertex_snap = false;
 					EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &ui.anchor_x, &ui.anchor_y);
 					VectorCopy (position, ui.vertex_origin); VectorCopy (position, ui.vertex_preview);
@@ -688,9 +2019,19 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 			EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &x, &y);
 			ui.anchor_x = EditorUI_Snap (x); ui.anchor_y = EditorUI_Snap (y);
 			ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y;
-			int hit = ui.shift ? -1 : EditorUI_Pick (x, y), old_selected = EditorUI_Selected ();
-			ui.drag_index = hit;
-			if (ui.api.select) ui.api.select (ui.api.context, hit);
+			int hit = creating ? -1 : EditorUI_Pick (x, y), old_selected = EditorUI_Selected ();
+			const qboolean whole = !EditorUI_SectorMode () || ui.sector_mode == EDIT_SECTOR_VOLUME;
+			/* The resize handle belongs to a volume selected on its own. */
+			if (EditorUI_SelectionCount () != 1) old_selected = -1;
+			ui.drag_index = hit; ui.drag_group = false;
+			if (whole && hit >= 0) { if (EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_VOLUME, hit})) return true; }
+			else if (whole && !creating && EditorUI_CanMarquee ())
+			{
+				/* Empty space: a selection box, from the exact place pressed. */
+				ui.anchor_x = x; ui.anchor_y = y; ui.marquee_add = ui.ctrl;
+				ui.drag = EDIT_DRAG_MARQUEE; return true;
+			}
+			else if (ui.api.select) ui.api.select (ui.api.context, hit);
 			if (hit >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, hit, ui.original_mins, ui.original_maxs))
 			{
 				VectorCopy (ui.original_mins, ui.preview_mins); VectorCopy (ui.original_maxs, ui.preview_maxs);
@@ -719,7 +2060,10 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		else if (!down && ui.drag != EDIT_DRAG_NONE && ui.drag != EDIT_DRAG_PAN)
 		{
 			EditorUI_UpdateDrag ();
-			if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
+			if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
+			else if (ui.drag == EDIT_DRAG_MARQUEE) EditorUI_FinishMarquee ();
+			else if (ui.drag == EDIT_DRAG_GIZMO) EditorUI_FinishGizmo ();
+			else if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
 				ui.api.point_set_origin (ui.api.context, ui.drag_index, ui.point_preview);
 			else if (ui.drag == EDIT_DRAG_VERTEX &&
 				(memcmp (ui.vertex_origin, ui.vertex_preview, sizeof (vec3_t)) || (ui.vertex_snap && ui.api.sector_merge_vertex)) &&
@@ -730,7 +2074,7 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 					ui.api.sector_merge_vertex (ui.api.context, ui.drag_index, ui.sector_vertex, ui.vertex_snap_sector, ui.vertex_snap_vertex) :
 					ui.api.sector_set_vertex (ui.api.context, ui.drag_index, ui.sector_vertex, ui.vertex_preview);
 				if (!ok) EditorUI_FallbackError (old_status, "Vertex move rejected; it must preserve valid sectors and portals");
-				else { ui.sector_face = ui.sector_vertex = -1; EditorUI_ClearPendingPortal (); }
+				else { EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); EditorUI_ClearPendingPortal (); }
 			}
 			else if (ui.drag == EDIT_DRAG_CREATE && ui.preview_maxs[h] > ui.preview_mins[h] && ui.preview_maxs[v] > ui.preview_mins[v])
 				EditorUI_Create (ui.preview_mins, ui.preview_maxs);
@@ -742,48 +2086,14 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		}
 		return true;
 	}
-	if (!down) return true;
-	if (ui.ctrl && ui.api.action)
-	{
-		if (key == 's') ui.api.action (ui.api.context, EDITOR_UI_SAVE);
-		else if (key == 'z') { EditorUI_ClearPendingPortal (); ui.api.action (ui.api.context, ui.shift ? EDITOR_UI_REDO : EDITOR_UI_UNDO); }
-		else if (key == 'y') { EditorUI_ClearPendingPortal (); ui.api.action (ui.api.context, EDITOR_UI_REDO); }
-		else if (key == 'p') ui.api.action (ui.api.context, EDITOR_UI_PLAY);
-		return true;
-	}
-	if (key == K_DEL && ui.api.remove_selected)
-	{
-		EditorUI_ClearPendingPortal (); ui.sector_face = ui.sector_vertex = -1; ui.api.remove_selected (ui.api.context);
-	}
-	else if (key == 'p' && ui.api.place_spawn)
-	{
-		float x, y; vec3_t origin;
-		EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &x, &y);
-		int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
-		origin[h] = EditorUI_Snap (x); origin[v] = EditorUI_Snap (y);
-		origin[depth] = ui.ortho_view == EDIT_ORTHO_TOP ? 32 : EditorUI_Snap (ui.center[depth]);
-		ui.api.place_spawn (ui.api.context, origin);
-	}
-	else if ((key == '[' || key == ']') && ui.api.brush_bounds && ui.api.set_bounds)
-	{
-		int selected = EditorUI_Selected (); vec3_t mins, maxs;
-		if (selected >= 0 && ui.api.brush_bounds (ui.api.context, selected, mins, maxs))
-		{
-			float delta = key == ']' ? EDITOR_GRID : -EDITOR_GRID;
-			int axis = EditorUI_DepthAxis ();
-			if (ui.shift) maxs[axis] = q_max (mins[axis] + EDITOR_GRID, maxs[axis] + delta);
-			else { mins[axis] += delta; maxs[axis] += delta; }
-			ui.api.set_bounds (ui.api.context, selected, mins, maxs);
-		}
-	}
 	return true;
 }
 
 /* Clamp every rectangle to the viewport because Draw_Fill has no scissor. */
 static void EditorUI_FillClipped (cb_context_t *cbx, float x, float y, float w, float h, int color, float alpha)
 {
-	float right = q_min ((float)glwidth, x + w), bottom = q_min (EditorUI_Bottom (), y + h);
-	x = q_max (0.0f, x); y = q_max (EditorUI_Top (), y);
+	float right = q_min (EditorUI_Right (), x + w), bottom = q_min (EditorUI_Bottom (), y + h);
+	x = q_max (EditorUI_Left (), x); y = q_max (EditorUI_Top (), y);
 	if (right > x && bottom > y) Draw_Fill (cbx, x, y, right - x, bottom - y, color, alpha);
 }
 static void EditorUI_DrawBox (cb_context_t *cbx, const vec3_t mins, const vec3_t maxs, qboolean selected)
@@ -800,6 +2110,33 @@ static void EditorUI_DrawBox (cb_context_t *cbx, const vec3_t mins, const vec3_t
 	EditorUI_FillClipped (cbx, right - 2, top, 2, bottom - top, color, 1);
 	if (selected) EditorUI_FillClipped (cbx, right - 5, bottom - 5, 10, 10, color, 1);
 }
+/* With a grid finer than 64 units, every 64th unit is drawn stronger, so
+ * that the size of the grid can be read off the view. */
+static float EditorUI_GridLineAlpha (float position, float step)
+{
+	return step < 64 && fmodf (fabsf (position), 64) == 0 ? 0.5f : 0.28f;
+}
+/* A solid outline for a box that takes what it encloses, a dashed one for a
+ * box that takes what it touches. */
+static void EditorUI_DrawMarquee (cb_context_t *cbx)
+{
+	float mins[2], maxs[2], left, top, right, bottom; qboolean touching;
+	if (!EditorUI_Marquee (mins, maxs, &touching)) return;
+	EditorUI_WorldToScreen (mins[0], maxs[1], &left, &top); EditorUI_WorldToScreen (maxs[0], mins[1], &right, &bottom);
+	left = floorf (left); top = floorf (top); right = floorf (right); bottom = floorf (bottom);
+	EditorUI_FillClipped (cbx, left, top, right - left, bottom - top, 15, 0.08f);
+	const float dash = touching ? 6 : q_max (right - left, bottom - top) + 1, gap = touching ? 4 : 0;
+	for (float x = left; x < right; x += dash + gap)
+	{
+		EditorUI_FillClipped (cbx, x, top, q_min (dash, right - x), 1, 15, 1);
+		EditorUI_FillClipped (cbx, x, bottom - 1, q_min (dash, right - x), 1, 15, 1);
+	}
+	for (float y = top; y < bottom; y += dash + gap)
+	{
+		EditorUI_FillClipped (cbx, left, y, 1, q_min (dash, bottom - y), 15, 1);
+		EditorUI_FillClipped (cbx, right - 1, y, 1, q_min (dash, bottom - y), 15, 1);
+	}
+}
 static void EditorUI_DrawTopLine (cb_context_t *cbx, float x0, float y0, float x1, float y1, int color)
 {
 	float dx = x1 - x0, dy = y1 - y0, length = sqrtf (dx * dx + dy * dy);
@@ -807,8 +2144,8 @@ static void EditorUI_DrawTopLine (cb_context_t *cbx, float x0, float y0, float x
 	float nx = -dy / length, ny = dx / length;
 	float a[EDITOR3D_MAX_CLIPPED][3] = {{x0 + nx,y0 + ny,1},{x1 + nx,y1 + ny,1},{x1 - nx,y1 - ny,1},{x0 - nx,y0 - ny,1}};
 	float b[EDITOR3D_MAX_CLIPPED][3];
-	int n = Editor3D_Clip2D (a, 4, b, 0, 0, true); if (n < 3) return;
-	n = Editor3D_Clip2D (b, n, a, 0, glwidth, false); if (n < 3) return;
+	int n = Editor3D_Clip2D (a, 4, b, 0, EditorUI_Left (), true); if (n < 3) return;
+	n = Editor3D_Clip2D (b, n, a, 0, EditorUI_Right (), false); if (n < 3) return;
 	n = Editor3D_Clip2D (a, n, b, 1, EditorUI_Top (), true); if (n < 3) return;
 	n = Editor3D_Clip2D (b, n, a, 1, EditorUI_Bottom (), false); if (n < 3) return;
 	Draw_EditorPolygonDepth (cbx, (const float (*)[3])a, n, color, 1, false);
@@ -824,8 +2161,20 @@ static void EditorUI_DrawOrthoVertices (cb_context_t *cbx, int sector)
 		if (!ui.api.sector_vertex (ui.api.context, sector, i, point)) continue;
 		if (EditorUI_VertexMovesWithDrag (sector, i)) VectorCopy (ui.vertex_preview, point);
 		EditorUI_WorldToScreen (point[h], point[v], &x, &y);
-		EditorUI_DrawTopLine (cbx, x - 4, y, x + 4, y, i == ui.sector_vertex ? 111 : 15);
-		EditorUI_DrawTopLine (cbx, x, y - 4, x, y + 4, i == ui.sector_vertex ? 111 : 15);
+		const int color = EditorUI_VertexChosen (sector, i) ? 111 : 15;
+		EditorUI_DrawTopLine (cbx, x - 4, y, x + 4, y, color);
+		EditorUI_DrawTopLine (cbx, x, y - 4, x, y + 4, color);
+	}
+	/* Chosen vertices in other sectors stay visible while the selected
+	 * sector shows only its own. */
+	for (int i = 0; i < ui.selected_vertex_count; ++i)
+	{
+		const editor_vertex_ref_t *pick = &ui.selected_vertices[i];
+		vec3_t point; float x, y;
+		if (pick->sector == sector || !ui.api.sector_vertex (ui.api.context, pick->sector, pick->vertex, point)) continue;
+		EditorUI_WorldToScreen (point[h], point[v], &x, &y);
+		EditorUI_DrawTopLine (cbx, x - 4, y, x + 4, y, 111);
+		EditorUI_DrawTopLine (cbx, x, y - 4, x, y + 4, 111);
 	}
 }
 /* The outlines of adjacent portal fragments describe one opening. Cache the
@@ -1062,9 +2411,13 @@ static void EditorUI_DrawSectorTop (cb_context_t *cbx, int sector, qboolean sele
 		}
 		if (verts == fallback) n = ui.api.brush_face_vertices (ui.api.context, sector, face, verts, EDITOR3D_MAX_FACE);
 		if (!verts || n < 3 || (verts == fallback && n > EDITOR3D_MAX_FACE)) continue;
-		if (ui.drag == EDIT_DRAG_MOVE && sector == ui.drag_index)
+		vec3_t moved;
+		if (EditorUI_MovesWithDrag (EDITOR_ITEM_VOLUME, sector) && EditorUI_MoveDelta (moved))
 			for (int i = 0; i < n; ++i) for (int axis = 0; axis < 3; ++axis)
-				verts[i][axis] += ui.preview_mins[axis] - ui.original_mins[axis];
+				verts[i][axis] += moved[axis];
+		if (ui.drag == EDIT_DRAG_GIZMO && ui.sector_mode != EDIT_SECTOR_VOLUME)
+			for (int i = 0; i < n; ++i) if (EditorUI_GizmoMovesVertex (sector, source, verts[i]))
+				for (int axis = 0; axis < 3; ++axis) verts[i][axis] += ui.gizmo_delta[axis];
 		if (ui.drag == EDIT_DRAG_RESIZE && sector == ui.drag_index)
 			for (int i = 0; i < n; ++i) for (int axis = 0; axis < 3; ++axis)
 			{
@@ -1090,7 +2443,7 @@ static void EditorUI_DrawSectorTop (cb_context_t *cbx, int sector, qboolean sele
 				const float *a = verts[i], *b = verts[(i + 1) % n];
 				EditorUI_WorldToScreen (a[h] + (b[h]-a[h])*ranges[r].first, a[v] + (b[v]-a[v])*ranges[r].first, &x0, &y0);
 				EditorUI_WorldToScreen (a[h] + (b[h]-a[h])*ranges[r].last, a[v] + (b[v]-a[v])*ranges[r].last, &x1, &y1);
-				EditorUI_DrawTopLine (cbx, x0, y0, x1, y1, selected ? 111 : 152);
+				EditorUI_DrawTopLine (cbx, x0, y0, x1, y1, selected ? 111 : EditorUI_Hovered (EDITOR_ITEM_VOLUME, sector) ? EDITOR_HOVER_COLOR : 152);
 			}
 		}
 		if (verts != fallback) free (verts);
@@ -1104,48 +2457,116 @@ static void EditorUI_DrawModels (cb_context_t *cbx)
 	if (ui.perspective)
 	{
 		vec3_t forward, right, up; Editor3D_Basis (forward, right, up);
-		if (!EditorModelPreview_Perspective (&view, glwidth, glheight, (int)EditorUI_Top (), (int)EditorUI_Bottom (),
-			ui.camera, forward, right, up, Editor3D_Focal ())) return;
+		if (!EditorModelPreview_Perspective (&view, glwidth, glheight, (int)EditorUI_Left (), (int)EditorUI_Top (),
+			(int)EditorUI_Right (), (int)EditorUI_Bottom (), ui.camera, forward, right, up, Editor3D_Focal ())) return;
 	}
-	else if (!EditorModelPreview_Ortho (&view, glwidth, glheight, (int)EditorUI_Top (), (int)EditorUI_Bottom (),
-		ui.center, EditorUI_HAxis (), EditorUI_VAxis (), EditorUI_DepthAxis (), ui.zoom)) return;
+	else if (!EditorModelPreview_Ortho (&view, glwidth, glheight, (int)EditorUI_Left (), (int)EditorUI_Top (),
+		(int)EditorUI_Right (), (int)EditorUI_Bottom (), ui.center, EditorUI_HAxis (), EditorUI_VAxis (), EditorUI_DepthAxis (), ui.zoom)) return;
 	int points = ui.api.point_count (ui.api.context);
 	for (int i = 0; i < points; ++i)
 	{
 		editor_map_model_t placement;
 		if (!ui.api.point_model (ui.api.context, i, &placement)) continue;
+		vec3_t moved;
 		if (ui.drag == EDIT_DRAG_POINT && ui.drag_index == i)
 			for (unsigned a = 0; a < 3; ++a) placement.origin[a] = ui.point_preview[a];
+		else if (EditorUI_MovesWithDrag (EDITOR_ITEM_POINT, i) && EditorUI_MoveDelta (moved))
+			for (unsigned a = 0; a < 3; ++a) placement.origin[a] += moved[a];
 		EditorModelPreview_Draw (cbx, &placement, &view);
 	}
 }
 
+const char *EditorUI_GetStatus (void)
+{
+	const char *status = ui.active ? EditorUI_StatusText () : NULL;
+	return status ? status : "";
+}
+void EditorUI_GetInfo (char *out, size_t size)
+{
+	if (!out || !size) return;
+	*out = 0;
+	if (!ui.active) return;
+	const int selected = EditorUI_Selected (), count = ui.api.brush_count ? ui.api.brush_count (ui.api.context) : 0;
+	const int type = EditorUI_SectorMode () && selected >= 0 && ui.api.sector_prop_type ? ui.api.sector_prop_type (ui.api.context, selected) : -1;
+	if (ui.perspective && EditorUI_SectorMode ())
+	{
+		char link[48] = "", snap[48] = "";
+		if (ui.portal_sector >= 0) q_snprintf (link, sizeof (link), "  LINK %d:%d", ui.portal_sector, ui.portal_face);
+		if (ui.drag == EDIT_DRAG_VERTEX && ui.vertex_snap) q_snprintf (snap, sizeof (snap), "  SNAP %d:%d", ui.vertex_snap_sector, ui.vertex_snap_vertex);
+		q_snprintf (out, size, "CAM %.0f %.0f %.0f  %s  GRID %.0f  SECTOR %d (%s)  FACE %d  VERTEX %d  CREATE %s%s%s",
+			ui.camera[0], ui.camera[1], ui.camera[2], ui.sector_mode == EDIT_SECTOR_FACE ? "FACE" : ui.sector_mode == EDIT_SECTOR_VERTEX ? "VERTEX" : ui.sector_mode == EDIT_SECTOR_KNIFE ? "KNIFE" : "VOLUME",
+			ui.grid, selected, type < 0 ? "-" : EditorUI_PropName (type), ui.sector_face, ui.sector_vertex, EditorUI_PropName (ui.create_prop_type), link, snap);
+	}
+	else if (ui.perspective)
+		q_snprintf (out, size, "CAM %.0f %.0f %.0f   GRID %.0f   BRUSHES %d", ui.camera[0], ui.camera[1], ui.camera[2], ui.grid, count);
+	else
+	{
+		const int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
+		float mx, my; EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &mx, &my);
+		if (EditorUI_SectorMode ())
+			q_snprintf (out, size, "%s %.0f  %s %.0f  FOCUS %s %.0f  GRID %.0f  SECTORS %d  CREATE %s  SELECTED %s",
+				EditorUI_AxisName (h), EditorUI_Snap (mx), EditorUI_AxisName (v), EditorUI_Snap (my), EditorUI_AxisName (depth), EditorUI_Snap (ui.center[depth]),
+				ui.grid, count, EditorUI_PropName (ui.create_prop_type), type < 0 ? "-" : EditorUI_PropName (type));
+		else
+			q_snprintf (out, size, "%s %.0f  %s %.0f  FOCUS %s %.0f  GRID %.0f  ZOOM %.2f  BRUSHES %d", EditorUI_AxisName (h), EditorUI_Snap (mx),
+				EditorUI_AxisName (v), EditorUI_Snap (my), EditorUI_AxisName (depth), EditorUI_Snap (ui.center[depth]), ui.grid, ui.zoom, count);
+	}
+	/* The material on the face chosen with the face tool. */
+	if (EditorUI_FaceSelected (NULL) && ui.api.sector_face_material)
+	{
+		const char *material = ui.api.sector_face_material (ui.api.context, selected, ui.sector_face);
+		const size_t length = strlen (out);
+		if (material && length < size) q_snprintf (out + length, size - length, "  MAT %s", material);
+	}
+	const int point = EditorUI_PointSelected (), items = EditorUI_SelectionCount ();
+	if (ui.drag == EDIT_DRAG_GIZMO)
+	{
+		const size_t length = strlen (out);
+		if (length < size) q_snprintf (out + length, size - length, "  MOVE %s %+.0f", EditorUI_AxisName (ui.gizmo_axis), ui.gizmo_delta[ui.gizmo_axis]);
+		return;
+	}
+	float box_mins[2], box_maxs[2]; qboolean touching;
+	if (EditorUI_Marquee (box_mins, box_maxs, &touching))
+	{
+		const size_t length = strlen (out);
+		if (length < size) q_snprintf (out + length, size - length, "  BOX %s", touching ? "TOUCHES" : "ENCLOSES");
+		return;
+	}
+	const size_t used = strlen (out);
+	if (items > 1) { if (used < size) q_snprintf (out + used, size - used, "  %d ITEMS", items); }
+	else if (point >= 0)
+	{
+		editor_map_model_t model; qboolean is_model = ui.api.point_model && ui.api.point_model (ui.api.context, point, &model);
+		if (used < size) q_snprintf (out + used, size - used, "  %s %d", is_model ? "MODEL" : "LIGHT", point);
+	}
+}
 void EditorUI_Draw (cb_context_t *cbx)
 {
 	if (!ui.active) return;
+	EditorUI_RefreshShownSelection ();
 	EditorUI_PreparePortalEdges ();
-	if (ui.perspective) { Editor3D_Draw (cbx); EditorControls_Draw (cbx); return; }
-	const int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
+	if (ui.perspective) { Editor3D_Draw (cbx); EditorUI_DrawGizmo (cbx); EditorControls_Draw (cbx); return; }
+	const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
 	Draw_Fill (cbx, 0, 0, glwidth, glheight, 0, 1);
-	const float top = EditorUI_Top (), bottom = EditorUI_Bottom ();
-	EditorUI_FillClipped (cbx, 0, top, glwidth, bottom - top, 8, 1);
+	const float top = EditorUI_Top (), bottom = EditorUI_Bottom (), view_left = EditorUI_Left (), view_right = EditorUI_Right ();
+	EditorUI_FillClipped (cbx, view_left, top, view_right - view_left, bottom - top, 8, 1);
 	Draw_EditorClearDepth (cbx);
-	float step = EDITOR_GRID;
+	float step = ui.grid;
 	while (step * ui.zoom < 12) step *= 2;
 	float left, min_y, right, max_y;
-	EditorUI_ScreenToWorld (0, bottom, &left, &min_y);
-	EditorUI_ScreenToWorld (glwidth, top, &right, &max_y);
+	EditorUI_ScreenToWorld (view_left, bottom, &left, &min_y);
+	EditorUI_ScreenToWorld (view_right, top, &right, &max_y);
 	for (float x = floorf (left / step) * step; x <= right; x += step)
 	{
 		float sx; EditorUI_WorldToScreen (x, 0, &sx, NULL);
-		EditorUI_FillClipped (cbx, floorf (sx), top, x == 0 ? 2 : 1, bottom - top, x == 0 ? 112 : 15, x == 0 ? 0.75f : 0.28f);
+		EditorUI_FillClipped (cbx, floorf (sx), top, x == 0 ? 2 : 1, bottom - top, x == 0 ? 112 : 15, x == 0 ? 0.75f : EditorUI_GridLineAlpha (x, step));
 	}
 	for (float y = floorf (min_y / step) * step; y <= max_y; y += step)
 	{
 		float sy; EditorUI_WorldToScreen (0, y, NULL, &sy);
-		EditorUI_FillClipped (cbx, 0, floorf (sy), glwidth, y == 0 ? 2 : 1, y == 0 ? 112 : 15, y == 0 ? 0.75f : 0.28f);
+		EditorUI_FillClipped (cbx, view_left, floorf (sy), view_right - view_left, y == 0 ? 2 : 1, y == 0 ? 112 : 15, y == 0 ? 0.75f : EditorUI_GridLineAlpha (y, step));
 	}
 	EditorUI_DrawModels (cbx);
 	int selected = EditorUI_Selected ();
@@ -1154,8 +2575,8 @@ void EditorUI_Draw (cb_context_t *cbx)
 	{
 		if (EditorUI_SectorMode ())
 		{
-			EditorUI_DrawSectorTop (cbx, i, i == selected);
-			if (i == selected && ui.sector_mode == EDIT_SECTOR_VOLUME)
+			EditorUI_DrawSectorTop (cbx, i, ui.sector_mode == EDIT_SECTOR_VOLUME ? EditorUI_ShownSelected (EDITOR_ITEM_VOLUME, i) : i == selected);
+			if (i == selected && ui.sector_mode == EDIT_SECTOR_VOLUME && ui_shown.count == 1)
 			{
 				vec3_t mins, maxs; float x, y;
 				if (i == ui.drag_index && (ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_RESIZE))
@@ -1172,9 +2593,10 @@ void EditorUI_Draw (cb_context_t *cbx)
 		{
 			VectorCopy (ui.preview_mins, mins); VectorCopy (ui.preview_maxs, maxs);
 		}
-		EditorUI_DrawBox (cbx, mins, maxs, i == selected);
+		EditorUI_DrawBox (cbx, mins, maxs, EditorUI_ShownSelected (EDITOR_ITEM_VOLUME, i));
 	}
 	if (ui.drag == EDIT_DRAG_CREATE) EditorUI_DrawBox (cbx, ui.preview_mins, ui.preview_maxs, true);
+	EditorUI_DrawMarquee (cbx);
 	if (EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VERTEX) EditorUI_DrawOrthoVertices (cbx, selected);
 	if (ui.api.spawn_origin)
 	{
@@ -1188,13 +2610,15 @@ void EditorUI_Draw (cb_context_t *cbx)
 	}
 	if (ui.api.point_count && ui.api.point_origin)
 	{
-		int selected_point = EditorUI_PointSelected (), points = ui.api.point_count (ui.api.context);
+		int points = ui.api.point_count (ui.api.context);
 		for (int i = 0; i < points; ++i)
 		{
 			vec3_t origin; if (!ui.api.point_origin (ui.api.context, i, origin)) continue;
+			vec3_t moved;
 			if (ui.drag == EDIT_DRAG_POINT && ui.drag_index == i) VectorCopy (ui.point_preview, origin);
+			else if (EditorUI_MovesWithDrag (EDITOR_ITEM_POINT, i) && EditorUI_MoveDelta (moved)) VectorAdd (origin, moved, origin);
 			float x, y; EditorUI_WorldToScreen (origin[h], origin[v], &x, &y);
-			int color = i == selected_point ? 15 : 111;
+			int color = EditorUI_ShownSelected (EDITOR_ITEM_POINT, i) ? 15 : EditorUI_Hovered (EDITOR_ITEM_POINT, i) ? EDITOR_HOVER_COLOR : 111;
 			editor_map_model_t model; qboolean is_model = ui.api.point_model && ui.api.point_model (ui.api.context, i, &model);
 			vec3_t corners[8];
 			if(is_model && EditorUI_ModelBounds(i,corners))
@@ -1207,36 +2631,11 @@ void EditorUI_Draw (cb_context_t *cbx)
 				}
 			EditorUI_FillClipped (cbx, x - 5, y - 5, 11, 11, color, 1);
 			EditorUI_FillClipped (cbx, x - 2, y - 2, 5, 5, is_model ? color : 0, 1);
-			if(is_model && x>=0 && x<glwidth-16 && y>=EditorUI_Top()+10 && y<EditorUI_Bottom()-10)
-				Draw_String(cbx,x+8,y-8,model.model);
+			if(is_model && x>=view_left && x<view_right-16 && y>=EditorUI_Top()+10 && y<EditorUI_Bottom()-10)
+				EditorUI_Text(cbx,x+8*EditorUI_Scale(),y-8*EditorUI_Scale(),model.model);
 		}
 	}
-	Draw_Fill (cbx, 0, 0, glwidth, top, 0, 0.9f);
-	char title[128]; q_snprintf (title, sizeof (title), "%s  |  %s (%s/%s)  |  TAB: next  1/2/3/4: views",
-		EditorUI_SectorMode () ? "SECTOR EDITOR" : "MAP EDITOR", ui.ortho_view == EDIT_ORTHO_TOP ? "TOP" : ui.ortho_view == EDIT_ORTHO_FRONT ? "FRONT" : "RIGHT", EditorUI_AxisName (h), EditorUI_AxisName (v));
-	Draw_String (cbx, 8, 5, title);
-	Draw_String (cbx, 8, 19, EditorUI_SectorMode () ? "Left: select/move  Shift+drag: box sector  Right: pan  Wheel: zoom" :
-		"Left: select/move  Shift+drag: draw  Handle: resize  Right: pan  Wheel: zoom");
-	Draw_String (cbx, 8, 31, EditorUI_SectorMode () ? "V: vertex  H: light  G: create  O: type  Ctrl+D: duplicate  [ ]: depth  Del: delete  I: inspector" :
-		"H: light  Ctrl+D: duplicate  P: spawn  [ ]: depth  Del: delete  Ctrl+P: play  I: inspector");
-	Draw_Fill (cbx, 0, bottom, glwidth, glheight - bottom, 0, 0.9f);
-	float mx, my; EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &mx, &my);
-	char line[256];
-	if (EditorUI_SectorMode ())
-	{
-		int type = selected >= 0 && ui.api.sector_prop_type ? ui.api.sector_prop_type (ui.api.context, selected) : -1;
-		q_snprintf (line, sizeof (line), "%s %.0f  %s %.0f  FOCUS %s %.0f  GRID %.0f  SECTORS %d  CREATE %s  SELECTED %s",
-			EditorUI_AxisName (h), EditorUI_Snap (mx), EditorUI_AxisName (v), EditorUI_Snap (my), EditorUI_AxisName (depth), EditorUI_Snap (ui.center[depth]), EDITOR_GRID, count, EditorUI_PropName (ui.create_prop_type), type < 0 ? "-" : EditorUI_PropName (type));
-	}
-	else q_snprintf (line, sizeof (line), "%s %.0f  %s %.0f  FOCUS %s %.0f  grid %.0f  zoom %.2f  brushes %d", EditorUI_AxisName (h), EditorUI_Snap (mx), EditorUI_AxisName (v), EditorUI_Snap (my), EditorUI_AxisName (depth), EditorUI_Snap (ui.center[depth]), EDITOR_GRID, ui.zoom, count);
-	if (EditorUI_PointSelected () >= 0)
-	{
-		editor_map_model_t model; qboolean is_model = ui.api.point_model && ui.api.point_model (ui.api.context, EditorUI_PointSelected (), &model);
-		q_snprintf (line + strlen (line), sizeof (line) - strlen (line), "  %s %d", is_model ? "MODEL" : "LIGHT", EditorUI_PointSelected ());
-	}
-	Draw_String (cbx, 8, bottom + 3, line);
-	const char *status = EditorUI_StatusText ();
-	if (status && *status) Draw_String (cbx, 8, bottom + 17, status);
+	EditorUI_DrawGizmo (cbx);
 	EditorControls_Draw (cbx);
 }
 
@@ -1249,7 +2648,12 @@ typedef struct
 	/* Screen coordinates and reversed, perspective-correct depth (near / z). */
 	float xyz[EDITOR3D_MAX_CLIPPED][3];
 	int count, color;
-	qboolean selected, portal, source_outline;
+	qboolean selected, portal, source_outline, hover;
+	/* With a material's picture to show: the face as it is in the world,
+	 * where each corner is on the picture, and how brightly it is lit. */
+	void *picture;
+	float world[EDITOR3D_MAX_FACE][3], st[EDITOR3D_MAX_FACE][2], light;
+	int world_count;
 } editor3d_polygon_t;
 
 static void Editor3D_Basis (vec3_t forward, vec3_t right, vec3_t up)
@@ -1266,7 +2670,7 @@ static void Editor3D_Ray (float x, float y, vec3_t ray)
 {
 	vec3_t f, r, u;
 	Editor3D_Basis (f, r, u);
-	float sx = (x - glwidth * 0.5f) / Editor3D_Focal ();
+	float sx = (x - EditorUI_CenterX ()) / Editor3D_Focal ();
 	float sy = (EditorUI_CenterY () - y) / Editor3D_Focal ();
 	for (int i = 0; i < 3; ++i) ray[i] = f[i] + sx * r[i] + sy * u[i];
 }
@@ -1310,18 +2714,23 @@ typedef enum { EDIT_PICK_NEAREST, EDIT_PICK_NEXT, EDIT_PICK_CURRENT, EDIT_PICK_O
 static void Editor3D_SaveFaceClick (editor_face_click_t *click, int x, int y, int sector, int face)
 {
 	click->valid = true;
-	click->x = x; click->y = y; click->width = glwidth; click->height = glheight;
+	click->x = x; click->y = y; EditorUI_GetViewport (click->viewport);
 	click->sector = sector; click->face = face;
 	click->has_revision = ui.api.sector_revision != NULL;
 	click->revision = click->has_revision ? ui.api.sector_revision (ui.api.context) : 0;
 	VectorCopy (ui.camera, click->camera);
 	click->yaw = ui.yaw; click->pitch = ui.pitch;
 }
+static qboolean EditorUI_SameViewport (const float rect[4])
+{
+	float now[4]; EditorUI_GetViewport (now);
+	return !memcmp (now, rect, sizeof (now));
+}
 static qboolean Editor3D_SameFaceClickView (const editor_face_click_t *click)
 {
 	/* Do not reuse a ray after the camera, viewport, document, or mode changes. */
 	return click->valid && ui.active && ui.perspective && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_FACE &&
-		click->width == glwidth && click->height == glheight && click->yaw == ui.yaw && click->pitch == ui.pitch &&
+		EditorUI_SameViewport (click->viewport) && click->yaw == ui.yaw && click->pitch == ui.pitch &&
 		!memcmp (click->camera, ui.camera, sizeof (vec3_t)) &&
 		click->has_revision == (ui.api.sector_revision != NULL) &&
 		(!click->has_revision || click->revision == ui.api.sector_revision (ui.api.context));
@@ -1400,7 +2809,7 @@ static qboolean Editor3D_PointVisible (const vec3_t point)
 	vec3_t forward, right, up, delta, hit; Editor3D_Basis (forward, right, up);
 	VectorSubtract (point, ui.camera, delta); float depth = DotProduct (delta, forward);
 	if (depth < EDITOR3D_NEAR) return false;
-	float sx = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / depth;
+	float sx = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / depth;
 	float sy = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / depth;
 	if (Editor3D_Pick (sx, sy, hit, NULL, NULL, EDIT_PICK_OPAQUE) < 0) return true;
 	VectorSubtract (hit, ui.camera, delta);
@@ -1418,7 +2827,7 @@ static int Editor3D_PickPoint (int x, int y, vec3_t position)
 		if (!ui.api.point_origin (ui.api.context, i, point)) continue;
 		VectorSubtract (point, ui.camera, delta); float depth = DotProduct (delta, forward);
 		if (depth < EDITOR3D_NEAR) continue;
-		float sx = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / depth;
+		float sx = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / depth;
 		float sy = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / depth;
 		float dx = sx - x, dy = sy - y, distance = dx * dx + dy * dy;
 		if (distance > best || (distance == best && depth >= best_depth)) continue;
@@ -1451,7 +2860,7 @@ static qboolean Editor3D_PlaceLight (void)
 		 * by this or a neighboring wall. */
 		for (int attempt = 0; attempt < 8; ++attempt)
 		{
-			VectorMA (hit, 24.0f + attempt * EDITOR_GRID, normal, point);
+			VectorMA (hit, 24.0f + attempt * ui.grid, normal, point);
 			for (int i = 0; i < 3; ++i) point[i] = EditorUI_Snap (point[i]);
 			if (Editor3D_PointVisible (point)) return ui.api.point_create_light (ui.api.context, point);
 		}
@@ -1523,7 +2932,7 @@ static qboolean Editor3D_SnapVertex (const vec3_t raw, vec3_t snapped)
 	VectorSubtract (raw, ui.camera, delta);
 	float depth = DotProduct (delta, forward);
 	if (depth < EDITOR3D_NEAR) return false;
-	float raw_x = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / depth;
+	float raw_x = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / depth;
 	float raw_y = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / depth;
 	float best = EDITOR3D_VERTEX_SNAP_DISTANCE * EDITOR3D_VERTEX_SNAP_DISTANCE;
 	int sectors = ui.api.brush_count (ui.api.context);
@@ -1560,7 +2969,7 @@ static qboolean Editor3D_SnapVertex (const vec3_t raw, vec3_t snapped)
 			VectorSubtract (point, ui.camera, delta);
 			float z = DotProduct (delta, forward);
 			if (z < EDITOR3D_NEAR) continue;
-			float x = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / z;
+			float x = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / z;
 			float y = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / z;
 			float dx = x - raw_x, dy = y - raw_y;
 			if (dx * dx + dy * dy > EDITOR3D_VERTEX_SNAP_PIXELS * EDITOR3D_VERTEX_SNAP_PIXELS) continue;
@@ -1581,7 +2990,17 @@ static void Editor3D_UpdateDrag (void)
 	}
 	vec3_t ray, hit;
 	Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
-	if (ui.drag == EDIT_DRAG_POINT && Editor3D_RayPlane (ray, ui.point_original, ui.drag_normal, hit))
+	if (ui.drag == EDIT_DRAG_EDGE && Editor3D_RayPlane (ray, ui.edge_origin, ui.drag_normal, hit))
+	{
+		float dx = ui.mouse_x - ui.start_x, dy = ui.mouse_y - ui.start_y;
+		for (int k = 0; k < 3; ++k)
+		{
+			float delta = hit[k] - ui.drag_point[k];
+			ui.edge_delta[k] = dx * dx + dy * dy > EDITOR3D_DRAG_THRESHOLD * EDITOR3D_DRAG_THRESHOLD && fabsf (delta) > 0.0001f ?
+				EditorUI_Snap (delta) : 0.0f;
+		}
+	}
+	else if (ui.drag == EDIT_DRAG_POINT && Editor3D_RayPlane (ray, ui.point_original, ui.drag_normal, hit))
 	{
 		VectorCopy (ui.point_original, ui.point_preview);
 		float dx = ui.mouse_x - ui.start_x, dy = ui.mouse_y - ui.start_y;
@@ -1650,16 +3069,21 @@ static void Editor3D_Update (int x, int y)
 	float forward = (float)ui.move_forward - (float)ui.move_back;
 	float right = (float)ui.move_right - (float)ui.move_left;
 	if (speed != 0 && (forward || right || ui.move_up != ui.move_down)) EditorUI_ResetFaceCycle ();
-	ui.camera[0] += speed * (cosf (ui.yaw) * forward + sinf (ui.yaw) * right);
-	ui.camera[1] += speed * (sinf (ui.yaw) * forward - cosf (ui.yaw) * right);
+	/* Forward and back fly along the view direction, pitch included; strafing
+	 * stays level and Q/E move along world Z, so they remain usable when
+	 * looking straight up or down. */
+	vec3_t view_forward, view_right, view_up; Editor3D_Basis (view_forward, view_right, view_up);
+	VectorMA (ui.camera, speed * forward, view_forward, ui.camera);
+	VectorMA (ui.camera, speed * right, view_right, ui.camera);
 	ui.camera[2] += speed * ((float)ui.move_up - (float)ui.move_down);
 	ui.mouse_x = x; ui.mouse_y = y;
 	if (ui.sector_mode == EDIT_SECTOR_KNIFE)
 	{
 		int sector = -1, face = -1;
 		ui.knife_preview_valid = EditorUI_InViewport (x, y) && Editor3D_KnifePoint (x, y, &sector, &face, ui.knife_preview) &&
-			(!ui.knife_pending || (sector == ui.knife_sector && face == ui.knife_face));
+			(!ui.knife_pending || sector == ui.knife_sector);
 	}
+	if (ui.drag == EDIT_DRAG_GIZMO) EditorUI_UpdateGizmo ();
 	if (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT)
 		Editor3D_UpdateDrag ();
 }
@@ -1677,7 +3101,7 @@ static int Editor3D_NearestVertex (int sector, float mouse_x, float mouse_y, vec
 		VectorSubtract (vertex, ui.camera, delta);
 		float depth = DotProduct (delta, forward);
 		if (depth < EDITOR3D_NEAR) continue;
-		float sx = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / depth;
+		float sx = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / depth;
 		float sy = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / depth;
 		float dx = sx - mouse_x, dy = sy - mouse_y, d = dx * dx + dy * dy;
 		if (d < best_dist) { best = i; best_dist = d; VectorCopy (vertex, position); }
@@ -1687,71 +3111,6 @@ static int Editor3D_NearestVertex (int sector, float mouse_x, float mouse_y, vec
 static qboolean Editor3D_KeyEvent (int key, qboolean down)
 {
 	qboolean sectors = EditorUI_SectorMode ();
-	if (sectors && !ui.ctrl && down)
-	{
-		if (key == 'f' || key == 'v' || key == 'k')
-		{
-			EditorUI_ResetFaceCycle ();
-			editor_sector_mode_t mode = key == 'f' ? EDIT_SECTOR_FACE : key == 'v' ? EDIT_SECTOR_VERTEX : EDIT_SECTOR_KNIFE;
-			ui.knife_pending = ui.knife_preview_valid = false;
-			ui.sector_mode = ui.sector_mode == mode ? EDIT_SECTOR_VOLUME : mode;
-			ui.drag = EDIT_DRAG_NONE; if (mode != EDIT_SECTOR_KNIFE) ui.sector_face = -1;
-			ui.sector_vertex = -1;
-			EditorUI_SetStatus (ui.sector_mode == EDIT_SECTOR_FACE ? "Face mode: click a face, drag to extrude" :
-				ui.sector_mode == EDIT_SECTOR_VERTEX ? "Vertex mode: click near a vertex and drag" :
-				ui.sector_mode == EDIT_SECTOR_KNIFE ? "Knife: click near a face edge" : "Sector mode");
-			return true;
-		}
-		if (ui.sector_mode == EDIT_SECTOR_FACE && ui.sector_face >= 0 && EditorUI_Selected () >= 0)
-		{
-			int sector = EditorUI_Selected ();
-			if (key == 'l')
-			{
-				if (ui.portal_sector < 0)
-				{
-					ui.portal_sector = sector; ui.portal_face = ui.sector_face;
-					ui.portal_revision = ui.api.sector_revision ? ui.api.sector_revision (ui.api.context) : 0;
-					EditorUI_SetStatus ("Portal source marked; select the matching face and press L");
-				}
-				else if (ui.api.sector_revision && ui.portal_revision != ui.api.sector_revision (ui.api.context))
-				{
-					EditorUI_ClearPendingPortal (); EditorUI_SetStatus ("Portal source changed; select it again");
-				}
-				else if (ui.portal_sector == sector && ui.portal_face == ui.sector_face)
-				{
-					ui.portal_sector = ui.portal_face = -1; EditorUI_SetStatus ("Portal link cancelled");
-				}
-				else
-				{
-					char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
-					if (ui.api.sector_link_portal && ui.api.sector_link_portal (ui.api.context, ui.portal_sector, ui.portal_face, sector, ui.sector_face))
-					{
-						ui.portal_sector = ui.portal_face = ui.sector_face = -1; EditorUI_SetStatus ("Portal linked; select a face to continue");
-					}
-					else EditorUI_FallbackError (old_status, "Portal link failed; select matching opposite faces");
-				}
-				return true;
-			}
-			if (key == 'u')
-			{
-				char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
-				if (ui.api.sector_unlink_portal && ui.api.sector_unlink_portal (ui.api.context, sector, ui.sector_face))
-				{
-					ui.sector_face = -1; EditorUI_ClearPendingPortal (); EditorUI_SetStatus ("Portal unlinked; select a face to continue");
-				}
-				else EditorUI_FallbackError (old_status, "Could not unlink portal");
-				return true;
-			}
-			if (key == 't')
-			{
-				char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
-				if (ui.api.sector_apply_material && ui.api.sector_apply_material (ui.api.context, sector, ui.sector_face))
-					EditorUI_SetStatus ("Face material updated");
-				else EditorUI_FallbackError (old_status, "Could not update face material");
-				return true;
-			}
-		}
-	}
 	/* Always process movement releases, even when Ctrl was pressed afterwards. */
 	if (!ui.ctrl || !down)
 	{
@@ -1764,8 +3123,13 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 	}
 	if (key == K_MOUSE2 || key == K_MOUSE3)
 	{
-		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y)) ui.drag = EDIT_DRAG_PAN;
-		else if (!down && ui.drag == EDIT_DRAG_PAN) ui.drag = EDIT_DRAG_NONE;
+		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
+		{ ui.drag = EDIT_DRAG_PAN; ui.context_x = ui.mouse_x; ui.context_y = ui.mouse_y; }
+		else if (!down && ui.drag == EDIT_DRAG_PAN)
+		{
+			ui.drag = EDIT_DRAG_NONE;
+			if (key == K_MOUSE2) EditorUI_ContextClick ();
+		}
 		return true;
 	}
 	if ((key == K_MWHEELUP || key == K_MWHEELDOWN) && down && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
@@ -1777,13 +3141,17 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 	}
 	if (key == K_MOUSE1)
 	{
-		if (down && ui.drag == EDIT_DRAG_NONE && !ui.shift && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
+		if (down && ui.drag == EDIT_DRAG_NONE && !EditorUI_Creating () && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
 		{
+			const int arrow = ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
+			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
 			vec3_t position; int point = Editor3D_PickPoint (ui.mouse_x, ui.mouse_y, position);
 			if (point >= 0 && ui.api.point_select)
 			{
-				ui.api.point_select (ui.api.context, point); EditorUI_ClearPendingPortal (); EditorUI_ResetFaceCycle ();
-				ui.knife_pending = ui.knife_preview_valid = false; ui.sector_face = ui.sector_vertex = -1;
+				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
+				EditorUI_ClearPendingPortal (); EditorUI_ResetFaceCycle ();
+				ui.knife_pending = ui.knife_preview_valid = false; EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+				if (toggled) return true;
 				vec3_t ray, right, up; Editor3D_Basis (ui.drag_normal, right, up); Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
 				if (Editor3D_RayPlane (ray, position, ui.drag_normal, ui.drag_point))
 				{
@@ -1801,17 +3169,17 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			{
 				int sector = -1, face = -1; vec3_t point;
 				if (!Editor3D_KnifePoint (ui.mouse_x, ui.mouse_y, &sector, &face, point))
-					EditorUI_SetStatus ("Knife: click near a face edge");
+					EditorUI_SetStatus ("Knife: click one face edge, then another on the same surface");
 				else if (!ui.knife_pending)
 				{
 					if (ui.api.select) ui.api.select (ui.api.context, sector);
 					ui.sector_face = ui.knife_face = face; ui.knife_sector = sector;
 					ui.knife_revision = ui.api.sector_revision ? ui.api.sector_revision (ui.api.context) : 0;
 					VectorCopy (point, ui.knife_start); ui.knife_pending = true; ui.knife_preview_valid = false;
-					EditorUI_SetStatus ("Knife: select the second edge");
+					EditorUI_SetStatus ("Knife: select the second edge on the same surface");
 				}
-				else if (sector != ui.knife_sector || face != ui.knife_face)
-					EditorUI_SetStatus ("Knife: choose the second edge on the same face");
+				else if (sector != ui.knife_sector)
+					EditorUI_SetStatus ("Knife: choose the second edge on the same surface");
 				else
 				{
 					char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
@@ -1829,7 +3197,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 		if (down && ui.drag == EDIT_DRAG_NONE && EditorUI_InViewport (ui.mouse_x, ui.mouse_y))
 		{
 			vec3_t point;
-			if (ui.shift)
+			if (EditorUI_Creating ())
 			{
 				EditorUI_ResetFaceCycle ();
 				if (!Editor3D_Ground (ui.mouse_x, ui.mouse_y, point)) { EditorUI_SetStatus ("Aim toward the ground plane to create a brush"); return true; }
@@ -1840,14 +3208,44 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			}
 			else
 			{
+				if (sectors && ui.sector_mode == EDIT_SECTOR_EDGE)
+				{
+					int edge_sector = -1, edge_face = -1, edge = -1; vec3_t edge_origin;
+					if (Editor3D_NearestEdge (ui.mouse_x, ui.mouse_y, &edge_sector, &edge_face, &edge, edge_origin))
+					{
+						if (ui.api.select) ui.api.select (ui.api.context, edge_sector);
+						ui.drag_index = edge_sector; EditorUI_ClearVertexSelection ();
+						if (ui.ctrl) EditorUI_ToggleEdge (edge_sector, edge_face, edge);
+						else EditorUI_SelectEdgeOnly (edge_sector, edge_face, edge);
+						if (!ui.ctrl && ui.sector_edge >= 0)
+						{
+							vec3_t ray, right, up;
+							Editor3D_Basis (ui.drag_normal, right, up);
+							Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
+							if (Editor3D_RayPlane (ray, edge_origin, ui.drag_normal, ui.drag_point))
+							{
+								VectorCopy (edge_origin, ui.edge_origin);
+								ui.edge_delta[0] = ui.edge_delta[1] = ui.edge_delta[2] = 0;
+								ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y;
+								ui.drag = EDIT_DRAG_EDGE;
+							}
+						}
+					}
+					else if (!ui.ctrl) EditorUI_ClearEdgeSelection ();
+					return true;
+				}
 				int polygon = -1, face = -1;
 				qboolean face_mode = sectors && ui.sector_mode == EDIT_SECTOR_FACE;
-				qboolean ctrl_cycle = face_mode && ui.ctrl;
-				qboolean repeat = face_mode && !ui.ctrl && Editor3D_ShouldCycleFace (ui.mouse_x, ui.mouse_y);
+				/* Repeated clicks in one spot cycle the faces under the
+				 * pointer. Ctrl does that too when the click repeats on the
+				 * same spot, and otherwise collects faces into a selection. */
+				qboolean cycle = face_mode && Editor3D_ShouldCycleFace (ui.mouse_x, ui.mouse_y);
+				qboolean repeat = cycle && !ui.ctrl;
+				qboolean ctrl_cycle = cycle && ui.ctrl;
 				int previous_sector = EditorUI_Selected (), previous_face = ui.sector_face;
 				/* Preserve the current hit on press so a drag still moves the
 				 * face the user saw. Advance a repeated click only on release. */
-				editor3d_pick_t pick_mode = ctrl_cycle ? EDIT_PICK_NEXT : repeat ? EDIT_PICK_CURRENT : EDIT_PICK_NEAREST;
+				editor3d_pick_t pick_mode = cycle ? (ctrl_cycle ? EDIT_PICK_NEXT : EDIT_PICK_CURRENT) : EDIT_PICK_NEAREST;
 				int selected = Editor3D_Pick (ui.mouse_x, ui.mouse_y, point, &polygon, &face, pick_mode);
 				if (face_mode && selected >= 0)
 				{
@@ -1857,12 +3255,25 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 				}
 				else EditorUI_ResetFaceCycle ();
 				if (sectors && ui.sector_mode == EDIT_SECTOR_VERTEX && selected < 0) selected = EditorUI_Selected ();
-				if (ui.api.select) ui.api.select (ui.api.context, selected);
+				/* Whole volumes can be collected into a selection; the face
+				 * tool can collect faces. */
+				const qboolean whole = !sectors || ui.sector_mode == EDIT_SECTOR_VOLUME;
+				ui.drag_group = false;
+				if (whole && selected >= 0) { if (EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_VOLUME, selected})) return true; }
+				else if (whole && ui.ctrl && EditorUI_MultiSelect ()) return true; /* Ctrl on nothing keeps the selection */
+				else if (ui.api.select) ui.api.select (ui.api.context, selected);
 				ui.drag_index = selected;
 				if (selected >= 0 && sectors && ui.sector_mode == EDIT_SECTOR_FACE)
 				{
-					ui.sector_face = face; ui.sector_vertex = -1;
-					if (ui.api.brush_face_vertices)
+					EditorUI_ClearVertexSelection ();
+					if (face >= 0)
+					{
+						if (ui.ctrl && !ctrl_cycle) EditorUI_ToggleFace (selected, face);
+						else EditorUI_SelectFaceOnly (selected, face);
+					}
+					/* A plain click on the face also arms its normal drag;
+					 * Ctrl only changes which faces are selected. */
+					if (!ui.ctrl && ui.sector_face >= 0 && ui.api.brush_face_vertices)
 					{
 						vec3_t verts[EDITOR3D_MAX_FACE], a, b;
 						int n = ui.api.brush_face_vertices (ui.api.context, selected, polygon, verts, EDITOR3D_MAX_FACE);
@@ -1874,17 +3285,20 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 							if (length > 0.0001f)
 							{
 								VectorScale (ui.face_normal, 1.0f / length, ui.face_normal);
-								if (!ctrl_cycle) { ui.start_y = ui.mouse_y; ui.face_distance = 0; ui.drag = EDIT_DRAG_FACE; }
+								ui.start_y = ui.mouse_y; ui.face_distance = 0; ui.drag = EDIT_DRAG_FACE;
 							}
 						}
 					}
 				}
 				else if (selected >= 0 && sectors && ui.sector_mode == EDIT_SECTOR_VERTEX)
 				{
-					ui.sector_vertex = Editor3D_NearestVertex (selected, ui.mouse_x, ui.mouse_y, ui.vertex_origin);
+					int vertex = Editor3D_NearestVertex (selected, ui.mouse_x, ui.mouse_y, ui.vertex_origin);
 					ui.sector_face = -1;
-					if (ui.sector_vertex >= 0)
+					if (vertex >= 0)
 					{
+						if (ui.ctrl) { EditorUI_ToggleVertex (selected, vertex); return true; }
+						EditorUI_SelectVertexOnly (selected, vertex);
+						ui.drag_index = selected; ui.sector_vertex = vertex;
 						vec3_t ray, right, up;
 						Editor3D_Basis (ui.drag_normal, right, up); Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
 						if (Editor3D_RayPlane (ray, ui.vertex_origin, ui.drag_normal, ui.drag_point))
@@ -1893,7 +3307,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 							ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y; ui.vertex_snap = ui.vertex_dragged = false;
 						}
 					}
-					else EditorUI_SetStatus ("Click near a visible vertex");
+					else if (!ui.ctrl) { EditorUI_ClearVertexSelection (); EditorUI_SetStatus ("Click near a visible vertex"); }
 				}
 				else if (selected >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, selected, ui.original_mins, ui.original_maxs))
 				{
@@ -1904,10 +3318,17 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 				}
 			}
 		}
-		else if (!down && (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT))
+		else if (!down && ui.drag == EDIT_DRAG_GIZMO)
+		{
+			EditorUI_UpdateGizmo (); EditorUI_FinishGizmo ();
+			ui.drag = EDIT_DRAG_NONE;
+		}
+		else if (!down && (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE ||
+			ui.drag == EDIT_DRAG_EDGE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT))
 		{
 			Editor3D_UpdateDrag ();
-			if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
+			if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
+			else if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
 				ui.api.point_set_origin (ui.api.context, ui.drag_index, ui.point_preview);
 			else if (ui.drag == EDIT_DRAG_CREATE && ui.preview_maxs[0] > ui.preview_mins[0] && ui.preview_maxs[1] > ui.preview_mins[1])
 				EditorUI_Create (ui.preview_mins, ui.preview_maxs);
@@ -1921,6 +3342,15 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 				if (!ui.api.sector_move_face (ui.api.context, ui.drag_index, ui.sector_face, delta))
 					EditorUI_FallbackError (old_status, "Face move rejected; it must preserve valid sectors and portals");
 			}
+			else if (ui.drag == EDIT_DRAG_EDGE && (ui.edge_delta[0] != 0 || ui.edge_delta[1] != 0 || ui.edge_delta[2] != 0) && ui.api.sector_move_edges)
+			{
+				int sectors[EDITOR3D_MAX_SELECTED_EDGES], faces[EDITOR3D_MAX_SELECTED_EDGES], edges[EDITOR3D_MAX_SELECTED_EDGES];
+				for (int i = 0; i < ui.selected_edge_count; ++i)
+				{ sectors[i] = ui.selected_edges[i].sector; faces[i] = ui.selected_edges[i].face; edges[i] = ui.selected_edges[i].edge; }
+				if (!ui.api.sector_move_edges (ui.api.context, sectors, faces, edges, ui.selected_edge_count, ui.edge_delta))
+					EditorUI_SetStatus ("Edge move rejected; it must preserve valid sectors and portals");
+				ui.edge_delta[0] = ui.edge_delta[1] = ui.edge_delta[2] = 0;
+			}
 			else if (ui.drag == EDIT_DRAG_VERTEX && (memcmp (ui.vertex_origin, ui.vertex_preview, sizeof (vec3_t)) || (ui.vertex_snap && ui.api.sector_merge_vertex)) && (ui.api.sector_set_vertex || (ui.vertex_snap && ui.api.sector_merge_vertex)))
 			{
 				char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
@@ -1931,7 +3361,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 					EditorUI_FallbackError (old_status, "Vertex move rejected; it must preserve valid sectors and portals");
 				else
 				{
-					ui.sector_face = ui.sector_vertex = -1;
+					EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
 					EditorUI_ClearPendingPortal ();
 				}
 			}
@@ -1946,11 +3376,7 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			{
 				vec3_t point; int polygon = -1, face = -1;
 				int sector = Editor3D_Pick (ui.mouse_x, ui.mouse_y, point, &polygon, &face, EDIT_PICK_NEXT);
-				if (sector >= 0)
-				{
-					if (ui.api.select) ui.api.select (ui.api.context, sector);
-					ui.sector_face = face;
-				}
+				if (sector >= 0) EditorUI_SelectFaceOnly (sector, face);
 				else click = false;
 			}
 			if (click) Editor3D_SaveFaceClick (&ui.last_face_click, ui.mouse_x, ui.mouse_y, EditorUI_Selected (), ui.sector_face);
@@ -1958,35 +3384,6 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			ui.face_press.valid = false;
 		}
 		return true;
-	}
-	if (!down) return true;
-	if (ui.ctrl && ui.api.action)
-	{
-		if (key == 's') ui.api.action (ui.api.context, EDITOR_UI_SAVE);
-		else if (key == 'z') { EditorUI_ClearPendingPortal (); ui.api.action (ui.api.context, ui.shift ? EDITOR_UI_REDO : EDITOR_UI_UNDO); }
-		else if (key == 'y') { EditorUI_ClearPendingPortal (); ui.api.action (ui.api.context, EDITOR_UI_REDO); }
-		else if (key == 'p') ui.api.action (ui.api.context, EDITOR_UI_PLAY);
-		return true;
-	}
-	if (key == K_DEL && ui.api.remove_selected)
-	{
-		EditorUI_ClearPendingPortal (); ui.sector_face = ui.sector_vertex = -1; ui.api.remove_selected (ui.api.context);
-	}
-	else if (key == 'p' && ui.api.place_spawn)
-	{
-		vec3_t p; if (Editor3D_Ground (ui.mouse_x, ui.mouse_y, p))
-		{ p[0] = EditorUI_Snap (p[0]); p[1] = EditorUI_Snap (p[1]); p[2] = 32; ui.api.place_spawn (ui.api.context, p); }
-	}
-	else if ((key == '[' || key == ']') && ui.api.brush_bounds && ui.api.set_bounds)
-	{
-		int selected = EditorUI_Selected (); vec3_t mins, maxs;
-		if (selected >= 0 && ui.api.brush_bounds (ui.api.context, selected, mins, maxs))
-		{
-			float delta = key == ']' ? EDITOR_GRID : -EDITOR_GRID;
-			if (ui.shift) maxs[2] = q_max (mins[2] + EDITOR_GRID, maxs[2] + delta);
-			else { mins[2] += delta; maxs[2] += delta; }
-			ui.api.set_bounds (ui.api.context, selected, mins, maxs);
-		}
 	}
 	return true;
 }
@@ -2036,13 +3433,13 @@ static qboolean Editor3D_ProjectFace (const vec3_t *points, int count, qboolean 
 	float a2[EDITOR3D_MAX_CLIPPED][3], b2[EDITOR3D_MAX_CLIPPED][3];
 	for (int i = 0; i < n; ++i)
 	{
-		a2[i][0] = glwidth * 0.5f + clipped[i][0] * Editor3D_Focal () / clipped[i][2];
+		a2[i][0] = EditorUI_CenterX () + clipped[i][0] * Editor3D_Focal () / clipped[i][2];
 		a2[i][1] = EditorUI_CenterY () - clipped[i][1] * Editor3D_Focal () / clipped[i][2];
 		/* Screen-space interpolation of reciprocal view depth is linear. */
 		a2[i][2] = EDITOR3D_NEAR / clipped[i][2];
 	}
-	n = Editor3D_Clip2D (a2, n, b2, 0, 0, true); if (n < 3) return false;
-	n = Editor3D_Clip2D (b2, n, a2, 0, glwidth, false); if (n < 3) return false;
+	n = Editor3D_Clip2D (a2, n, b2, 0, EditorUI_Left (), true); if (n < 3) return false;
+	n = Editor3D_Clip2D (b2, n, a2, 0, EditorUI_Right (), false); if (n < 3) return false;
 	n = Editor3D_Clip2D (a2, n, b2, 1, EditorUI_Top (), true); if (n < 3) return false;
 	n = Editor3D_Clip2D (b2, n, a2, 1, EditorUI_Bottom (), false); if (n < 3) return false;
 	vec3_t e1, e2, normal;
@@ -2050,6 +3447,7 @@ static qboolean Editor3D_ProjectFace (const vec3_t *points, int count, qboolean 
 	float len = sqrtf (DotProduct (normal, normal));
 	float light = len > 0.0001f ? fabsf ((normal[0] * 0.35f + normal[1] * 0.45f + normal[2] * 0.82f) / len) : 0.5f;
 	poly->color = light > 0.7f ? 106 : light > 0.4f ? 102 : 98;
+	poly->light = light; poly->picture = NULL; poly->world_count = 0;
 	poly->count = n; poly->selected = selected;
 	memcpy (poly->xyz, a2, n * sizeof (a2[0]));
 	return true;
@@ -2086,7 +3484,7 @@ static qboolean Editor3D_ProjectEdge (const vec3_t start, const vec3_t end, floa
 	}
 	for (int i = 0; i < 2; ++i)
 	{
-		out[i][0] = glwidth * 0.5f + view[i][0] * Editor3D_Focal () / view[i][2];
+		out[i][0] = EditorUI_CenterX () + view[i][0] * Editor3D_Focal () / view[i][2];
 		out[i][1] = EditorUI_CenterY () - view[i][1] * Editor3D_Focal () / view[i][2];
 		out[i][2] = q_min (1.0f, EDITOR3D_NEAR / view[i][2]);
 	}
@@ -2094,7 +3492,7 @@ static qboolean Editor3D_ProjectEdge (const vec3_t start, const vec3_t end, floa
 	float lo = 0, hi = 1;
 	for (int axis = 0; axis < 2; ++axis)
 	{
-		float min = axis ? EditorUI_Top () : 0, max = axis ? EditorUI_Bottom () : (float)glwidth;
+		float min = axis ? EditorUI_Top () : EditorUI_Left (), max = axis ? EditorUI_Bottom () : EditorUI_Right ();
 		float delta = out[1][axis] - out[0][axis];
 		if (fabsf (delta) < 0.000001f) { if (out[0][axis] < min || out[0][axis] > max) return false; continue; }
 		float a = (min - out[0][axis]) / delta, b = (max - out[0][axis]) / delta;
@@ -2108,13 +3506,65 @@ static qboolean Editor3D_ProjectEdge (const vec3_t start, const vec3_t end, floa
 	}
 	return true;
 }
+/* The source-face edge nearest the pointer within the click radius. */
+static int Editor3D_NearestEdge (int x, int y, int *sector_out, int *face_out, int *edge_out, vec3_t origin)
+{
+	*sector_out = *face_out = *edge_out = -1;
+	if (!ui.api.brush_count || !ui.api.brush_face_count || !ui.api.sector_face_id || !ui.api.sector_source_face_vertices) return 0;
+	const int brushes = ui.api.brush_count (ui.api.context);
+	vec3_t forward, right, up; Editor3D_Basis (forward, right, up);
+	float best = EDITOR3D_CLICK_RADIUS * EDITOR3D_CLICK_RADIUS, best_depth = FLT_MAX;
+	for (int sector = 0; sector < brushes; ++sector)
+	{
+		const int faces = ui.api.brush_face_count (ui.api.context, sector);
+		if (faces <= 0) continue;
+		qboolean *seen = calloc ((size_t)faces, sizeof (*seen));
+		if (!seen) continue;
+		for (int display = 0; display < faces; ++display)
+		{
+			const int source = ui.api.sector_face_id (ui.api.context, sector, display);
+			if (source < 0 || source >= faces || seen[source]) continue;
+			seen[source] = true;
+			int n = ui.api.sector_source_face_vertices (ui.api.context, sector, source, NULL, 0);
+			if (n < 3 || n > EDITOR3D_MAX_FACE) continue;
+			vec3_t verts[EDITOR3D_MAX_FACE];
+			if (ui.api.sector_source_face_vertices (ui.api.context, sector, source, verts, n) != n) continue;
+			for (int edge = 0; edge < n; ++edge)
+			{
+				const vec3_t *a = &verts[edge], *b = &verts[(edge + 1) % n];
+				float line[2][3];
+				if (!Editor3D_ProjectEdge (*a, *b, line)) continue;
+				float vx = line[1][0] - line[0][0], vy = line[1][1] - line[0][1];
+				float length = vx * vx + vy * vy;
+				float t = length > 1e-6f ? ((x - line[0][0]) * vx + (y - line[0][1]) * vy) / length : 0.0f;
+				t = CLAMP (0.0f, t, 1.0f);
+				float dx = x - (line[0][0] + t * vx), dy = y - (line[0][1] + t * vy);
+				float distance = dx * dx + dy * dy;
+				if (distance > best + 0.01f) continue;
+				vec3_t midpoint, delta;
+				for (int k = 0; k < 3; ++k) midpoint[k] = ((*a)[k] + (*b)[k]) * 0.5f;
+				VectorSubtract (midpoint, ui.camera, delta);
+				float depth = DotProduct (delta, forward);
+				if (depth < EDITOR3D_NEAR) continue;
+				if (distance < best - 0.01f || (distance <= best + 0.01f && depth < best_depth))
+				{
+					best = distance; best_depth = depth;
+					*sector_out = sector; *face_out = source; *edge_out = edge;
+					VectorCopy (midpoint, origin);
+				}
+			}
+		}
+		free (seen);
+	}
+	return *sector_out >= 0;
+}
 static qboolean Editor3D_ProjectPoint (const vec3_t point, float screen[3])
 {
 	vec3_t forward, right, up, delta; Editor3D_Basis (forward, right, up);
 	VectorSubtract (point, ui.camera, delta);
 	float z = DotProduct (delta, forward);
 	if (z < EDITOR3D_NEAR) return false;
-	screen[0] = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / z;
+	screen[0] = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / z;
 	screen[1] = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / z;
 	screen[2] = EDITOR3D_NEAR / z; return true;
 }
@@ -2133,6 +3583,19 @@ static void Editor3D_DrawKnife (cb_context_t *cbx)
 		Editor3D_Line (cbx, x0, x1, 111); Editor3D_Line (cbx, y0, y1, 111);
 	}
 }
+static void Editor3D_DrawVertexMarker (cb_context_t *cbx, const vec3_t vertex, int color, const vec3_t forward, const vec3_t right, const vec3_t up)
+{
+	vec3_t delta; VectorSubtract (vertex, ui.camera, delta);
+	float z = DotProduct (delta, forward);
+	if (z < EDITOR3D_NEAR) return;
+	float x = EditorUI_CenterX () + DotProduct (delta, right) * Editor3D_Focal () / z;
+	float y = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / z;
+	if (x < EditorUI_Left () || x >= EditorUI_Right () || y < EditorUI_Top () || y >= EditorUI_Bottom ()) return;
+	float depth = EDITOR3D_NEAR / z;
+	float a[3] = {x - 4, y, depth}, b[3] = {x + 4, y, depth};
+	float c[3] = {x, y - 4, depth}, d[3] = {x, y + 4, depth};
+	Editor3D_Line (cbx, a, b, color); Editor3D_Line (cbx, c, d, color);
+}
 static void Editor3D_DrawVertices (cb_context_t *cbx, int sector)
 {
 	if (sector < 0 || !ui.api.sector_vertex_count || !ui.api.sector_vertex) return;
@@ -2140,33 +3603,72 @@ static void Editor3D_DrawVertices (cb_context_t *cbx, int sector)
 	int count = ui.api.sector_vertex_count (ui.api.context, sector);
 	for (int i = 0; i < count; ++i)
 	{
-		vec3_t vertex, delta;
+		vec3_t vertex;
 		if (!ui.api.sector_vertex (ui.api.context, sector, i, vertex)) continue;
 		if (EditorUI_VertexMovesWithDrag (sector, i)) VectorCopy (ui.vertex_preview, vertex);
-		VectorSubtract (vertex, ui.camera, delta);
-		float z = DotProduct (delta, forward);
-		if (z < EDITOR3D_NEAR) continue;
-		float x = glwidth * 0.5f + DotProduct (delta, right) * Editor3D_Focal () / z;
-		float y = EditorUI_CenterY () - DotProduct (delta, up) * Editor3D_Focal () / z;
-		if (x < 0 || x >= glwidth || y < EditorUI_Top () || y >= EditorUI_Bottom ()) continue;
-		float depth = EDITOR3D_NEAR / z;
-		float a[3] = {x - 4, y, depth}, b[3] = {x + 4, y, depth};
-		float c[3] = {x, y - 4, depth}, d[3] = {x, y + 4, depth};
-		int color = i == ui.sector_vertex ? 111 : 15;
-		Editor3D_Line (cbx, a, b, color); Editor3D_Line (cbx, c, d, color);
+		Editor3D_DrawVertexMarker (cbx, vertex, EditorUI_VertexChosen (sector, i) ? 111 : 15, forward, right, up);
 	}
+	for (int i = 0; i < ui.selected_vertex_count; ++i)
+	{
+		const editor_vertex_ref_t *pick = &ui.selected_vertices[i];
+		vec3_t vertex;
+		if (pick->sector == sector || !ui.api.sector_vertex (ui.api.context, pick->sector, pick->vertex, vertex)) continue;
+		Editor3D_DrawVertexMarker (cbx, vertex, 111, forward, right, up);
+	}
+}
+/* What a click of the Select tool at a place on screen would pick: a point
+ * entity before the volume behind it. */
+static editor_item_t EditorUI_ItemAt (int px, int py)
+{
+	vec3_t position;
+	if (!EditorUI_InViewport (px, py)) return (editor_item_t){EDITOR_ITEM_VOLUME, -1};
+	if (ui.perspective)
+	{
+		int polygon = -1, face = -1;
+		const int point = Editor3D_PickPoint (px, py, position);
+		if (point >= 0) return (editor_item_t){EDITOR_ITEM_POINT, point};
+		return (editor_item_t){EDITOR_ITEM_VOLUME, Editor3D_Pick ((float)px, (float)py, position, &polygon, &face, EDIT_PICK_NEAREST)};
+	}
+	float x, y; EditorUI_ScreenToWorld ((float)px, (float)py, &x, &y);
+	const int point = EditorUI_PickPoint ((float)px, (float)py, position);
+	if (point >= 0) return (editor_item_t){EDITOR_ITEM_POINT, point};
+	return (editor_item_t){EDITOR_ITEM_VOLUME, EditorUI_Pick (x, y)};
+}
+/* The right button released where it was pressed. An item under the pointer
+ * that is not selected becomes the selection, as in a file manager; then the
+ * menu offers what can be done there. */
+static void EditorUI_ContextClick (void)
+{
+	const float dx = ui.mouse_x - ui.context_x, dy = ui.mouse_y - ui.context_y;
+	if (dx * dx + dy * dy > EDITOR3D_DRAG_THRESHOLD * EDITOR3D_DRAG_THRESHOLD) return; /* it panned or looked around */
+	if ((!EditorUI_SectorMode () || ui.sector_mode == EDIT_SECTOR_VOLUME) && !EditorUI_BoxToolActive ())
+	{
+		const editor_item_t item = EditorUI_ItemAt (ui.mouse_x, ui.mouse_y);
+		if (item.index >= 0 && !EditorUI_ItemSelected (item))
+		{ EditorUI_SelectOnly (item); EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); }
+	}
+	EditorControls_OpenContextMenu (ui.mouse_x, ui.mouse_y);
+}
+qboolean EditorUI_RunActionAt (const editor_action_t *action, int x, int y)
+{
+	ui.place_override = true; ui.place_x = x; ui.place_y = y;
+	const qboolean ran = EditorActions_Run (action);
+	ui.place_override = false;
+	return ran;
 }
 static void Editor3D_DrawPoints (cb_context_t *cbx)
 {
 	if (!ui.api.point_count || !ui.api.point_origin) return;
-	int count = ui.api.point_count (ui.api.context), selected = EditorUI_PointSelected ();
+	int count = ui.api.point_count (ui.api.context);
 	for (int i = 0; i < count; ++i)
 	{
 		vec3_t origin; float screen[3];
 		if (!ui.api.point_origin (ui.api.context, i, origin)) continue;
+		vec3_t moved;
 		if (ui.drag == EDIT_DRAG_POINT && ui.drag_index == i) VectorCopy (ui.point_preview, origin);
+		else if (EditorUI_MovesWithDrag (EDITOR_ITEM_POINT, i) && EditorUI_MoveDelta (moved)) VectorAdd (origin, moved, origin);
 		editor_map_model_t model;qboolean is_model=ui.api.point_model && ui.api.point_model(ui.api.context,i,&model);
-		int color = i == selected ? 15 : 111;
+		int color = EditorUI_ShownSelected (EDITOR_ITEM_POINT, i) ? 15 : EditorUI_Hovered (EDITOR_ITEM_POINT, i) ? EDITOR_HOVER_COLOR : 111;
 		vec3_t corners[8];
 		if(is_model && EditorUI_ModelBounds(i,corners))
 			for(unsigned corner=0;corner<8;++corner)for(unsigned axis=0;axis<3;++axis)if(!(corner&(1u<<axis)))
@@ -2174,7 +3676,7 @@ static void Editor3D_DrawPoints (cb_context_t *cbx)
 				float edge[2][3];
 				if(Editor3D_ProjectEdge(corners[corner],corners[corner|(1u<<axis)],edge))Editor3D_Line(cbx,edge[0],edge[1],color);
 			}
-		if (!Editor3D_ProjectPoint (origin, screen) || screen[0] < 6 || screen[0] >= glwidth - 6 ||
+		if (!Editor3D_ProjectPoint (origin, screen) || screen[0] < EditorUI_Left () + 6 || screen[0] >= EditorUI_Right () - 6 ||
 			screen[1] < EditorUI_Top () + 6 || screen[1] >= EditorUI_Bottom () - 6) continue;
 		float a[3] = {screen[0] - 5, screen[1], screen[2]}, b[3] = {screen[0] + 5, screen[1], screen[2]};
 		float c[3] = {screen[0], screen[1] - 5, screen[2]}, d[3] = {screen[0], screen[1] + 5, screen[2]};
@@ -2184,7 +3686,7 @@ static void Editor3D_DrawPoints (cb_context_t *cbx)
 			float e[3] = {screen[0]-5,screen[1]-5,screen[2]}, f[3] = {screen[0]+5,screen[1]+5,screen[2]};
 			float g[3] = {screen[0]-5,screen[1]+5,screen[2]}, h[3] = {screen[0]+5,screen[1]-5,screen[2]};
 			Editor3D_Line (cbx,e,f,color);Editor3D_Line (cbx,g,h,color);
-			Draw_String(cbx,screen[0]+8,screen[1]-8,model.model);
+			EditorUI_Text(cbx,screen[0]+8*EditorUI_Scale(),screen[1]-8*EditorUI_Scale(),model.model);
 		}
 	}
 }
@@ -2200,7 +3702,7 @@ static qboolean Editor3D_Append (editor3d_polygon_t **polys, size_t *count, size
 	}
 	if (Editor3D_ProjectFace (verts, n, selected, &(*polys)[*count]))
 	{
-		(*polys)[*count].portal = portal;
+		(*polys)[*count].portal = portal; (*polys)[*count].hover = false;
 		(*polys)[*count].source_outline = source_outline;
 		++*count;
 	}
@@ -2221,17 +3723,24 @@ static void Editor3D_DrawSourceOutlines (cb_context_t *cbx, int brushes, int sel
 			if (source < 0 || source >= faces || seen[source]) continue;
 			seen[source] = true;
 			qboolean portal = ui.api.sector_face_is_portal && ui.api.sector_face_is_portal (ui.api.context, sector, source);
-			qboolean highlight = sector == selected && (ui.sector_mode == EDIT_SECTOR_VOLUME ||
-				((ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_KNIFE) && source == ui.sector_face));
-			if (!highlight && !portal) continue;
+			qboolean highlight = ui.sector_mode == EDIT_SECTOR_VOLUME ? EditorUI_ShownSelected (EDITOR_ITEM_VOLUME, sector) :
+				ui.sector_mode == EDIT_SECTOR_KNIFE ? source == ui.sector_face : EditorUI_FaceChosen (sector, source);
+			const qboolean hover = EditorUI_Hovered (EDITOR_ITEM_VOLUME, sector);
+			/* The edge tool needs every source edge visible to pick from. */
+			const qboolean edge_mode = ui.sector_mode == EDIT_SECTOR_EDGE;
+			if (!highlight && !portal && !hover && !edge_mode) continue;
 			int n = ui.api.sector_source_face_vertices (ui.api.context, sector, source, NULL, 0);
 			if (n < 3 || n > 65536) continue;
 			vec3_t *verts = malloc ((size_t)n * sizeof (*verts));
 			if (!verts) continue;
 			if (ui.api.sector_source_face_vertices (ui.api.context, sector, source, verts, n) != n) { free (verts); continue; }
-			if (ui.drag == EDIT_DRAG_MOVE && sector == ui.drag_index)
+			vec3_t moved;
+			if (EditorUI_MovesWithDrag (EDITOR_ITEM_VOLUME, sector) && EditorUI_MoveDelta (moved))
 				for (int v = 0; v < n; ++v) for (int axis = 0; axis < 3; ++axis)
-					verts[v][axis] += ui.preview_mins[axis] - ui.original_mins[axis];
+					verts[v][axis] += moved[axis];
+			if (ui.drag == EDIT_DRAG_GIZMO && ui.sector_mode != EDIT_SECTOR_VOLUME)
+				for (int v = 0; v < n; ++v) if (EditorUI_GizmoMovesVertex (sector, source, verts[v]))
+					for (int axis = 0; axis < 3; ++axis) verts[v][axis] += ui.gizmo_delta[axis];
 			if (ui.drag == EDIT_DRAG_FACE && sector == ui.drag_index && source == ui.sector_face)
 				for (int v = 0; v < n; ++v) for (int axis = 0; axis < 3; ++axis)
 					verts[v][axis] += ui.face_normal[axis] * ui.face_distance;
@@ -2243,7 +3752,8 @@ static void Editor3D_DrawSourceOutlines (cb_context_t *cbx, int brushes, int sel
 			for (int v = 0; v < n; ++v)
 			{
 				editor_edge_range_t ranges[129] = {{0,1}};
-				qboolean explicit_face = highlight && (ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_KNIFE);
+				qboolean explicit_face = (highlight || edge_mode) &&
+					(ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_EDGE || ui.sector_mode == EDIT_SECTOR_KNIFE);
 				qboolean deforming = vertex_deforming || (sector == ui.drag_index && ui.drag == EDIT_DRAG_FACE);
 				int nranges = portal && !explicit_face && !deforming ? EditorUI_PortalEdgeRanges (sector, source, v, ranges) : 1;
 				for (int r = 0; r < nranges; ++r)
@@ -2255,7 +3765,7 @@ static void Editor3D_DrawSourceOutlines (cb_context_t *cbx, int brushes, int sel
 						a[k] = verts[v][k] + delta * ranges[r].first;
 						b[k] = verts[v][k] + delta * ranges[r].last;
 					}
-					if (Editor3D_ProjectEdge (a, b, line)) Editor3D_Line (cbx, line[0], line[1], highlight ? 15 : 111);
+					if (Editor3D_ProjectEdge (a, b, line)) Editor3D_Line (cbx, line[0], line[1], highlight ? 15 : hover ? EDITOR_HOVER_COLOR : 111);
 				}
 			}
 			free (verts);
@@ -2263,12 +3773,67 @@ static void Editor3D_DrawSourceOutlines (cb_context_t *cbx, int brushes, int sel
 		free (seen);
 	}
 }
+/* Give a face its material's picture, if the 3D view is showing materials
+ * and the picture is ready; until then it is drawn in its flat colour. */
+static void Editor3D_Texture (editor3d_polygon_t *poly, int sector, int source, const vec3_t *verts, int n)
+{
+	int tile[2] = {0, 0};
+	if (ui.flat_faces || !ui.api.sector_face_material || !ui.api.material_picture || n < 3 || n > EDITOR3D_MAX_FACE) return;
+	const char *material = ui.api.sector_face_material (ui.api.context, sector, source);
+	void *picture = material ? ui.api.material_picture (ui.api.context, material, &tile[0], &tile[1]) : NULL;
+	if (!picture || tile[0] <= 0 || tile[1] <= 0) return;
+	/* A prop that can move is compiled around the middle of its bounds, and
+	 * carries its pictures with it; everything else is laid from the world's
+	 * origin. */
+	vec3_t origin = {0, 0, 0}, mins, maxs, moved;
+	const int type = ui.api.sector_prop_type ? ui.api.sector_prop_type (ui.api.context, sector) : 0;
+	if ((type == 2 || type == 3) && ui.api.brush_bounds && /* a dynamic or a movable prop */
+		ui.api.brush_bounds (ui.api.context, sector, mins, maxs))
+	{
+		for (int axis = 0; axis < 3; ++axis) origin[axis] = (mins[axis] + maxs[axis]) * 0.5f;
+		if (EditorUI_MovesWithDrag (EDITOR_ITEM_VOLUME, sector) && EditorUI_MoveDelta (moved)) VectorAdd (origin, moved, origin);
+	}
+	double alignment[5];
+	const qboolean aligned = ui.api.sector_face_alignment && ui.api.sector_face_alignment (ui.api.context, sector, source, alignment);
+	vec3_t e1, e2, normal;
+	VectorSubtract (verts[1], verts[0], e1); VectorSubtract (verts[2], verts[0], e2); CrossProduct (e1, e2, normal);
+	for (int v = 0; v < n; ++v)
+	{
+		vec3_t local; VectorSubtract (verts[v], origin, local);
+		VectorCopy (verts[v], poly->world[v]);
+		EditorMaterials_WorldUV (normal, local, aligned ? alignment : NULL, tile[0], tile[1], poly->st[v]);
+	}
+	poly->picture = picture; poly->world_count = n;
+}
+/* The chosen edges, bright over the edge tool's dim wireframe; during a drag
+ * they follow the pending movement. */
+static void Editor3D_DrawSelectedEdges (cb_context_t *cbx)
+{
+	if (ui.sector_mode != EDIT_SECTOR_EDGE || !ui.api.sector_source_face_vertices) return;
+	for (int i = 0; i < ui.selected_edge_count; ++i)
+	{
+		const int sector = ui.selected_edges[i].sector, face = ui.selected_edges[i].face, edge = ui.selected_edges[i].edge;
+		int n = ui.api.sector_source_face_vertices (ui.api.context, sector, face, NULL, 0);
+		vec3_t verts[EDITOR3D_MAX_FACE];
+		if (n < 3 || n > EDITOR3D_MAX_FACE || edge < 0 || edge >= n ||
+			ui.api.sector_source_face_vertices (ui.api.context, sector, face, verts, n) != n) continue;
+		vec3_t a, b;
+		VectorCopy (verts[edge], a); VectorCopy (verts[(edge + 1) % n], b);
+		if (ui.drag == EDIT_DRAG_EDGE)
+			for (int k = 0; k < 3; ++k) { a[k] += ui.edge_delta[k]; b[k] += ui.edge_delta[k]; }
+		else if (ui.drag == EDIT_DRAG_GIZMO)
+			for (int k = 0; k < 3; ++k) { a[k] += ui.gizmo_delta[k]; b[k] += ui.gizmo_delta[k]; }
+		float line[2][3];
+		const qboolean sharp = ui.api.sector_edge_sharp && ui.api.sector_edge_sharp (ui.api.context, sector, face, edge);
+		if (Editor3D_ProjectEdge (a, b, line)) Editor3D_Line (cbx, line[0], line[1], sharp ? 79 : 15);
+	}
+}
 static void Editor3D_Draw (cb_context_t *cbx)
 {
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
 	Draw_Fill (cbx, 0, 0, glwidth, glheight, 0, 1);
-	EditorUI_FillClipped (cbx, 0, EditorUI_Top (), glwidth, EditorUI_Bottom () - EditorUI_Top (), 8, 1);
+	EditorUI_FillClipped (cbx, EditorUI_Left (), EditorUI_Top (), EditorUI_Right () - EditorUI_Left (), EditorUI_Bottom () - EditorUI_Top (), 8, 1);
 	Draw_EditorClearDepth (cbx);
 	editor3d_polygon_t *polys = NULL; size_t count = 0, capacity = 0;
 	int selected = EditorUI_Selected ();
@@ -2284,22 +3849,29 @@ static void Editor3D_Draw (cb_context_t *cbx)
 				int source = sectors && ui.api.sector_face_id ? ui.api.sector_face_id (ui.api.context, i, face) : face;
 				if (source < 0) continue;
 				qboolean portal = sectors && ui.api.sector_face_is_portal && ui.api.sector_face_is_portal (ui.api.context, i, source);
-				qboolean highlight = i == selected && (!sectors || ui.sector_mode == EDIT_SECTOR_VOLUME ||
-					((ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_KNIFE) && source == ui.sector_face));
+				qboolean highlight = !sectors || ui.sector_mode == EDIT_SECTOR_VOLUME ? EditorUI_ShownSelected (EDITOR_ITEM_VOLUME, i) :
+					ui.sector_mode == EDIT_SECTOR_KNIFE ? source == ui.sector_face : EditorUI_FaceChosen (i, source);
 				vec3_t verts[EDITOR3D_MAX_FACE];
 				int n = ui.api.brush_face_vertices (ui.api.context, i, face, verts, EDITOR3D_MAX_FACE);
 				if (n < 3 || n > EDITOR3D_MAX_FACE) continue;
-				if (ui.drag == EDIT_DRAG_MOVE && i == ui.drag_index)
+				vec3_t moved;
+				if (EditorUI_MovesWithDrag (EDITOR_ITEM_VOLUME, i) && EditorUI_MoveDelta (moved))
 					for (int v = 0; v < n; ++v) for (int axis = 0; axis < 3; ++axis)
-						verts[v][axis] += ui.preview_mins[axis] - ui.original_mins[axis];
+						verts[v][axis] += moved[axis];
+				if (ui.drag == EDIT_DRAG_GIZMO && ui.sector_mode != EDIT_SECTOR_VOLUME)
+					for (int v = 0; v < n; ++v) if (EditorUI_GizmoMovesVertex (i, source, verts[v]))
+						for (int axis = 0; axis < 3; ++axis) verts[v][axis] += ui.gizmo_delta[axis];
 				if (ui.drag == EDIT_DRAG_FACE && i == ui.drag_index && source == ui.sector_face)
 					for (int v = 0; v < n; ++v) for (int axis = 0; axis < 3; ++axis)
 						verts[v][axis] += ui.face_normal[axis] * ui.face_distance;
 				if (ui.drag == EDIT_DRAG_VERTEX)
 					for (int v = 0; v < n; ++v)
 						if (EditorUI_FaceVertexMovesWithDrag (i, face, v, true, verts[v])) VectorCopy (ui.vertex_preview, verts[v]);
+				const size_t before = count;
 				if (!Editor3D_Append (&polys, &count, &capacity, verts, n, highlight, portal,
 					sectors && ui.api.sector_face_id && ui.api.sector_source_face_vertices)) break;
+				if (count > before) polys[before].hover = EditorUI_Hovered (EDITOR_ITEM_VOLUME, i);
+				if (count > before && sectors) Editor3D_Texture (&polys[before], i, source, verts, n);
 			}
 		}
 	}
@@ -2316,60 +3888,64 @@ static void Editor3D_Draw (cb_context_t *cbx)
 		}
 	}
 	qboolean selected_face_overlay = sectors && (ui.sector_mode == EDIT_SECTOR_FACE || ui.sector_mode == EDIT_SECTOR_KNIFE);
+	size_t textured = 0;
 	for (size_t i = 0; i < count; ++i)
-		if (!polys[i].portal)
-			Draw_EditorPolygonDepth (cbx, (const float (*)[3])polys[i].xyz, polys[i].count,
-				polys[i].selected && !selected_face_overlay ? 111 : polys[i].color, 1, true);
+	{
+		if (polys[i].portal) continue;
+		if (polys[i].picture) ++textured;
+		else Draw_EditorPolygonDepth (cbx, (const float (*)[3])polys[i].xyz, polys[i].count, polys[i].color, 1, true);
+	}
+	/* Faces with a picture are drawn from where they are in the world, by
+	 * the projection the models use, whose depth agrees with the rest. */
+	if (textured)
+	{
+		vec3_t forward, right, up; Editor3D_Basis (forward, right, up);
+		editor_model_view_t view;
+		const qboolean projected = EditorModelPreview_Perspective (&view, glwidth, glheight, (int)EditorUI_Left (), (int)EditorUI_Top (),
+			(int)EditorUI_Right (), (int)EditorUI_Bottom (), ui.camera, forward, right, up, Editor3D_Focal ());
+		const int rect[4] = {(int)EditorUI_Left (), (int)EditorUI_Top (), (int)EditorUI_Right (), (int)EditorUI_Bottom ()};
+		if (projected) Draw_EditorWorldBegin (cbx, view.projection, rect);
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (polys[i].portal || !polys[i].picture) continue;
+			if (!projected) { Draw_EditorPolygonDepth (cbx, (const float (*)[3])polys[i].xyz, polys[i].count, polys[i].color, 1, true); continue; }
+			const float shade = EDITOR3D_TEXTURE_SHADE + (1 - EDITOR3D_TEXTURE_SHADE) * polys[i].light, rgb[3] = {shade, shade, shade};
+			Draw_EditorWorldPolygon (cbx, polys[i].picture, (const float (*)[3])polys[i].world, (const float (*)[2])polys[i].st, polys[i].world_count, rgb);
+		}
+		if (projected) Draw_EditorWorldEnd (cbx);
+	}
 	/* Coplanar sector faces can be submitted in either order. Overlay the
 	 * selected face after opaque geometry, with depth testing and no depth
 	 * writes, so it stays visible without drawing through nearer surfaces. */
 	EditorUI_DrawModels (cbx);
-	if (selected_face_overlay)
-		for (size_t i = 0; i < count; ++i)
-			if (polys[i].selected && !polys[i].portal)
+	/* The face chosen with the face or knife tool is painted solid while it
+	 * is a flat colour. A selected volume is only tinted, so that its faces
+	 * keep their shading and it still reads as a shape, from inside as well. */
+	for (size_t i = 0; i < count; ++i)
+		if (polys[i].selected && !polys[i].portal)
+		{
+			float highlighted[EDITOR3D_MAX_CLIPPED][3];
+			for (int v = 0; v < polys[i].count; ++v)
 			{
-				float highlighted[EDITOR3D_MAX_CLIPPED][3];
-				for (int v = 0; v < polys[i].count; ++v)
-				{
-					highlighted[v][0] = polys[i].xyz[v][0]; highlighted[v][1] = polys[i].xyz[v][1];
-					highlighted[v][2] = q_min (1.0f, polys[i].xyz[v][2] * 1.00001f);
-				}
-				Draw_EditorPolygonDepth (cbx, (const float (*)[3])highlighted, polys[i].count, 111, 1, false);
+				highlighted[v][0] = polys[i].xyz[v][0]; highlighted[v][1] = polys[i].xyz[v][1];
+				highlighted[v][2] = q_min (1.0f, polys[i].xyz[v][2] * 1.00001f);
 			}
+			/* A face shown with its material is washed too, so that what is being put on it or aligned can be seen. */
+			Draw_EditorPolygonDepth (cbx, (const float (*)[3])highlighted, polys[i].count, 111,
+				selected_face_overlay && !polys[i].picture ? 1 : EDITOR3D_SELECTION_TINT, false);
+		}
 	/* Draw outlines after every opaque face so later geometry can occlude them. */
 	for (size_t i = 0; i < count; ++i)
 	{
-		if (!polys[i].source_outline && (polys[i].selected || polys[i].portal))
+		if (!polys[i].source_outline && (polys[i].selected || polys[i].portal || polys[i].hover))
 			for (int j = 0; j < polys[i].count; ++j)
-				Editor3D_Line (cbx, polys[i].xyz[j], polys[i].xyz[(j + 1) % polys[i].count], polys[i].selected ? 15 : 111);
+				Editor3D_Line (cbx, polys[i].xyz[j], polys[i].xyz[(j + 1) % polys[i].count],
+					polys[i].selected ? 15 : polys[i].hover ? EDITOR_HOVER_COLOR : 111);
 	}
 	if (sectors) Editor3D_DrawSourceOutlines (cbx, brushes, selected);
+	if (sectors) Editor3D_DrawSelectedEdges (cbx);
 	free (polys);
 	if (sectors && ui.sector_mode == EDIT_SECTOR_VERTEX) Editor3D_DrawVertices (cbx, selected);
 	if (sectors && ui.sector_mode == EDIT_SECTOR_KNIFE) Editor3D_DrawKnife (cbx);
 	Editor3D_DrawPoints (cbx);
-	Draw_Fill (cbx, 0, 0, glwidth, EditorUI_Top (), 0, 0.9f);
-	Draw_String (cbx, 8, 5, sectors ? "SECTOR EDITOR  |  PERSPECTIVE  |  TAB: TOP  1/2/3/4: views" : "MAP EDITOR  |  PERSPECTIVE  |  TAB: TOP  1/2/3/4: views");
-	Draw_String (cbx, 8, 19, "WASD: move  Q/E: down/up  Right-drag: look  Wheel: forward/back");
-	Draw_String (cbx, 8, 31, sectors && ui.sector_mode == EDIT_SECTOR_KNIFE ? "KNIFE: click two face edges  Esc: cancel  K: exit  I: inspector" :
-		sectors ? "F: face  V: vertex  K: knife  G: create  O: type  H: light  Ctrl+D: duplicate  L: link  F9: play  I: inspector" :
-		"Left: select/move  Shift+drag: create  H: light  Ctrl+D: duplicate  [ ]: elevation  F9: play  I: inspector");
-	float bottom = EditorUI_Bottom ();
-	Draw_Fill (cbx, 0, bottom, glwidth, glheight - bottom, 0, 0.9f);
-	char line[256];
-	if (sectors)
-	{
-		char link[48] = "", snap[48] = "";
-		if (ui.portal_sector >= 0) q_snprintf (link, sizeof (link), "  LINK %d:%d", ui.portal_sector, ui.portal_face);
-		if (ui.drag == EDIT_DRAG_VERTEX && ui.vertex_snap) q_snprintf (snap, sizeof (snap), "  SNAP %d:%d", ui.vertex_snap_sector, ui.vertex_snap_vertex);
-		int type = selected >= 0 && ui.api.sector_prop_type ? ui.api.sector_prop_type (ui.api.context, selected) : -1;
-		q_snprintf (line, sizeof (line), "CAM %.0f %.0f %.0f  %s  SECTOR %d (%s)  FACE %d  VERTEX %d  CREATE %s%s%s",
-			ui.camera[0], ui.camera[1], ui.camera[2], ui.sector_mode == EDIT_SECTOR_FACE ? "FACE" : ui.sector_mode == EDIT_SECTOR_VERTEX ? "VERTEX" : ui.sector_mode == EDIT_SECTOR_KNIFE ? "KNIFE" : "VOLUME",
-			selected, type < 0 ? "-" : EditorUI_PropName (type), ui.sector_face, ui.sector_vertex, EditorUI_PropName (ui.create_prop_type), link, snap);
-	}
-	else q_snprintf (line, sizeof (line), "CAM %.0f %.0f %.0f   GRID %.0f   BRUSHES %d", ui.camera[0], ui.camera[1], ui.camera[2], EDITOR_GRID, brushes);
-	if (EditorUI_PointSelected () >= 0) q_snprintf (line + strlen (line), sizeof (line) - strlen (line), "  LIGHT %d", EditorUI_PointSelected ());
-	Draw_String (cbx, 8, bottom + 3, line);
-	const char *status = EditorUI_StatusText ();
-	if (status && *status) Draw_String (cbx, 8, bottom + 17, status);
 }

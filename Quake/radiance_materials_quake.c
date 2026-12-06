@@ -2,6 +2,7 @@
 #include "radiance_materials_quake.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,11 +20,19 @@ struct radiance_quake_atlas_cache_s
 {
 	radiance_quake_atlas_record_t *records;
 	size_t count, max_bytes;
-	uint32_t max_dimension, max_layers;
+	uint32_t max_dimension, max_layers[RC_ATLAS_PAGES];
+	bool compressed;
 	const uint8_t *pixels;
 	uint32_t width, height, layers;
 	size_t bytes;
 };
+
+uint32_t (*radiance_quake_material_transmission) (const gltexture_t *texture);
+
+static uint32_t RadianceQuakeMaterials_Transmission (const gltexture_t *texture)
+{
+	return texture && radiance_quake_material_transmission ? radiance_quake_material_transmission (texture) : 0;
+}
 
 static void RadianceQuakeMaterials_ClearAtlasCache (struct radiance_quake_atlas_cache_s *cache)
 {
@@ -55,8 +64,13 @@ static uint32_t RadianceQuakeMaterials_Add (radiance_quake_materials_t *material
 	for (size_t i = 0; i < materials->count; ++i)
 	{
 		const radiance_quake_material_t *old = &materials->entries[i];
-		if (old->brush == value.brush && old->albedo == value.albedo && old->emission == value.emission &&
-			old->brush_frame == value.brush_frame && old->sky == value.sky) return (uint32_t)i;
+		/* Dedup by texture identity (albedo + emission + sky + animation
+		 * frame), not by the brush pointer. Many brushes in a large world can
+		 * reference different texture_t wrappers around the same gltexture;
+		 * they should share one atlas slot. */
+		if (old->albedo == value.albedo && old->emission == value.emission &&
+			old->brush_frame == value.brush_frame && old->sky == value.sky)
+			return (uint32_t)i;
 	}
 	if (materials->count >= UINT32_MAX) return UINT32_MAX;
 	if (materials->count == materials->capacity)
@@ -96,7 +110,10 @@ uint32_t RadianceQuakeMaterials_Brush (const texture_t *texture, void *user)
 {
 	radiance_quake_materials_t *materials = user;
 	if (!materials || !texture) return UINT32_MAX;
-	radiance_quake_material_t value = {.brush = texture, .brush_frame = materials->brush_frame,
+	/* Resolve the texture_t wrapper to its underlying gltexture so that
+	 * brushes sharing the same image dedup to one material entry. */
+	radiance_quake_material_t value = {.brush = texture, .albedo = texture->gltexture,
+		.emission = texture->fullbright, .brush_frame = materials->brush_frame,
 		.sky = texture->type == TEXTYPE_SKY};
 	return RadianceQuakeMaterials_Add (materials, value);
 }
@@ -125,6 +142,17 @@ static const texture_t *RadianceQuakeMaterials_Animated (const radiance_quake_ma
 	return entry->brush && !entry->sky ? R_TextureAnimation ((texture_t *)entry->brush, entry->brush_frame) : entry->brush;
 }
 
+/* The current albedo and emission images of a material, for bindless sampling.
+ * Either may be NULL (sky, no fullbright, or not loaded yet). */
+void RadianceQuakeMaterials_Views (const radiance_quake_material_t *entry,
+	const gltexture_t **albedo, const gltexture_t **emission)
+{
+	if (!entry) { if (albedo) *albedo = NULL; if (emission) *emission = NULL; return; }
+	const texture_t *animated = RadianceQuakeMaterials_Animated (entry);
+	if (albedo) *albedo = animated && !entry->sky ? animated->gltexture : entry->albedo;
+	if (emission) *emission = animated && !entry->sky ? animated->fullbright : entry->emission;
+}
+
 static uint64_t RadianceQuakeMaterials_Hash (uint64_t hash, const void *data, size_t size)
 {
 	const uint8_t *bytes = data;
@@ -136,7 +164,8 @@ static uint64_t RadianceQuakeMaterials_TextureHash (uint64_t hash, const gltextu
 {
 	hash = RadianceQuakeMaterials_Hash (hash, &texture, sizeof (texture));
 	if (!texture) return hash;
-	hash = RadianceQuakeMaterials_Hash (hash, &texture->image, sizeof (texture->image));
+	/* Not the image: a streamed texture gets another image whenever its mips come or go, with the same pixels. */
+	hash = RadianceQuakeMaterials_Hash (hash, &texture->content_id, sizeof (texture->content_id));
 	hash = RadianceQuakeMaterials_Hash (hash, &texture->source_crc, sizeof (texture->source_crc));
 	hash = RadianceQuakeMaterials_Hash (hash, &texture->source_width, sizeof (texture->source_width));
 	hash = RadianceQuakeMaterials_Hash (hash, &texture->source_height, sizeof (texture->source_height));
@@ -164,6 +193,8 @@ uint64_t RadianceQuakeMaterials_Revision (const radiance_quake_materials_t *mate
 		const gltexture_t *emission = animated && !entry->sky ? animated->fullbright : entry->emission;
 		hash = RadianceQuakeMaterials_TextureHash (hash, base);
 		hash = RadianceQuakeMaterials_TextureHash (hash, fullbright_enabled ? emission : NULL);
+		const uint32_t transmission = RadianceQuakeMaterials_Transmission (base);
+		hash = RadianceQuakeMaterials_Hash (hash, &transmission, sizeof (transmission));
 		if (fullbright_enabled && !emission && animated && TEXTYPE_ISLIQUID (animated->type) &&
 			base && base->source_format != SRC_INDEXED && !animated->palette)
 		{
@@ -199,10 +230,78 @@ static bool RadianceQuakeMaterials_ReadFile (int handle, uint8_t *data, size_t s
 	return true;
 }
 
+/* An inventory whose images do not fit the atlas's bytes at their own size is not refused: its images are made
+ * smaller. Every image is halved until its longer side is within `cap`, which is the same for all of them and the
+ * largest of 64, 128, 256... at which they fit; 0 is no cap, and what fits without is untouched. What the atlas is
+ * read for is the colour of a patch that light bounces off, which a small image gives as well as a large one. */
+#define RADIANCE_MATERIAL_SMALLEST_CAP 64u
+
+static void RadianceQuakeMaterials_Fit (uint32_t *width, uint32_t *height, uint32_t cap)
+{
+	while (cap && (*width > cap || *height > cap))
+	{
+		*width = *width > 1 ? *width / 2 : 1;
+		*height = *height > 1 ? *height / 2 : 1;
+	}
+}
+
+/* The next cap down, or 0 when there is none: from no cap, the largest that makes the largest image smaller. */
+static uint32_t RadianceQuakeMaterials_NextCap (uint32_t cap, uint32_t largest)
+{
+	if (cap) return cap / 2 >= RADIANCE_MATERIAL_SMALLEST_CAP ? cap / 2 : 0;
+	if (largest <= RADIANCE_MATERIAL_SMALLEST_CAP) return 0;
+	uint32_t next = RADIANCE_MATERIAL_SMALLEST_CAP;
+	while (next * 2 < largest) next *= 2;
+	return next;
+}
+
+/* A new image of to_width x to_height, each pixel the average of the block of the source it stands for. */
+static uint8_t *RadianceQuakeMaterials_Shrink (const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t to_width, uint32_t to_height)
+{
+	if (!rgba || !to_width || !to_height || to_width > width || to_height > height || (size_t)to_width > SIZE_MAX / 4 / to_height) return NULL;
+	uint8_t *out = malloc ((size_t)to_width * to_height * 4);
+	if (!out) return NULL;
+	const uint32_t across = width / to_width, down = height / to_height;
+	for (uint32_t y = 0; y < to_height; ++y)
+		for (uint32_t x = 0; x < to_width; ++x)
+		{
+			uint64_t sum[4] = {0, 0, 0, 0};
+			for (uint32_t v = 0; v < down; ++v)
+			{
+				const uint8_t *row = rgba + ((size_t)(y * down + v) * width + (size_t)x * across) * 4;
+				for (uint32_t u = 0; u < across; ++u, row += 4)
+					for (int c = 0; c < 4; ++c) sum[c] += row[c];
+			}
+			const uint64_t pixels = (uint64_t)across * down;
+			for (int c = 0; c < 4; ++c) out[((size_t)y * to_width + x) * 4 + c] = (uint8_t)((sum[c] + pixels / 2) / pixels);
+		}
+	return out;
+}
+
+/* Images decoded in one building of the atlas, by the texture manager's content number: a model written out with a
+ * file for every surface has the same picture under many names, and it is read once. */
+typedef struct
+{
+	unsigned int content_id;
+	radiance_material_image_t image;
+} radiance_quake_decoded_t;
+typedef struct
+{
+	radiance_quake_decoded_t *items;
+	size_t count, capacity;
+} radiance_quake_decodes_t;
+
+static void RadianceQuakeMaterials_ForgetDecodes (radiance_quake_decodes_t *decodes)
+{
+	for (size_t i = 0; i < decodes->count; ++i) free ((void *)decodes->items[i].image.rgba);
+	free (decodes->items);
+	memset (decodes, 0, sizeof (*decodes));
+}
+
 /* Re-read the exact source, following TexMgr_ReloadImage's path/offset rules.
  * The caller owns the malloc-backed converted RGBA pixels. */
 static bool RadianceQuakeMaterials_Load (const gltexture_t *texture, bool emissive,
-	uint32_t max_dimension, radiance_material_image_t *result)
+	uint32_t max_dimension, uint32_t cap, radiance_quake_decodes_t *decodes, radiance_material_image_t *result)
 {
 	if (!texture || !result || !texture->source_width || !texture->source_height ||
 		texture->source_width > max_dimension || texture->source_height > max_dimension ||
@@ -214,6 +313,18 @@ static bool RadianceQuakeMaterials_Load (const gltexture_t *texture, bool emissi
 	enum srcformat format = texture->source_format;
 	uint32_t width = texture->source_width, height = texture->source_height;
 	size_t palette_offset = 0, palette_count = 0;
+	/* A whole image file has nothing of the texture in its pixels but its contents: one decode serves every texture of them. */
+	const bool shareable = decodes && texture->content_id && format == SRC_RGBA && texture->source_file[0] && !texture->source_offset;
+	for (size_t i = 0; shareable && i < decodes->count; ++i)
+		if (decodes->items[i].content_id == texture->content_id)
+		{
+			const radiance_material_image_t *made = &decodes->items[i].image;
+			uint8_t *copy = malloc ((size_t)made->width * made->height * 4);
+			if (!copy) return false;
+			memcpy (copy, made->rgba, (size_t)made->width * made->height * 4);
+			*result = (radiance_material_image_t){copy, made->width, made->height};
+			return true;
+		}
 	if (texture->source_file[0] && texture->source_offset)
 	{
 		/* COM_OpenFile supports both disk-backed and memory-backed packs. The
@@ -299,7 +410,31 @@ static bool RadianceQuakeMaterials_Load (const gltexture_t *texture, bool emissi
 		pixel[3] = (texture->flags & TEXPREF_ALPHA) && index == 255 ? 0 : 255;
 	}
 	if (engine_allocated) Mem_Free (allocated); else free (allocated);
+	uint32_t fit_width = width, fit_height = height;
+	RadianceQuakeMaterials_Fit (&fit_width, &fit_height, cap);
+	if (fit_width != width || fit_height != height)
+	{
+		uint8_t *smaller = RadianceQuakeMaterials_Shrink (rgba, width, height, fit_width, fit_height);
+		free (rgba);
+		if (!smaller) return false;
+		rgba = smaller; width = fit_width; height = fit_height;
+	}
 	*result = (radiance_material_image_t){rgba, width, height};
+	if (shareable)
+	{
+		if (decodes->count == decodes->capacity)
+		{
+			const size_t grown = decodes->capacity ? decodes->capacity * 2 : 64;
+			void *memory = grown > decodes->capacity && grown <= SIZE_MAX / sizeof (*decodes->items) ? realloc (decodes->items, grown * sizeof (*decodes->items)) : NULL;
+			if (memory) { decodes->items = memory; decodes->capacity = grown; }
+		}
+		uint8_t *kept = decodes->count < decodes->capacity ? malloc ((size_t)width * height * 4) : NULL;
+		if (kept)
+		{
+			memcpy (kept, rgba, (size_t)width * height * 4);
+			decodes->items[decodes->count++] = (radiance_quake_decoded_t){texture->content_id, {kept, width, height}};
+		}
+	}
 	return true;
 failed:
 	if (engine_allocated) Mem_Free (allocated); else free (allocated);
@@ -307,19 +442,23 @@ failed:
 }
 
 static bool RadianceQuakeMaterials_Charge (const gltexture_t *texture, uint32_t max_dimension,
-	size_t max_bytes, size_t *bytes)
+	size_t max_bytes, uint32_t cap, size_t *bytes)
 {
 	if (!texture || !texture->source_width || !texture->source_height || texture->source_width > max_dimension ||
 		texture->source_height > max_dimension || texture->source_width > SIZE_MAX / texture->source_height) return false;
-	size_t pixels = (size_t)texture->source_width * texture->source_height;
+	uint32_t width = texture->source_width, height = texture->source_height;
+	RadianceQuakeMaterials_Fit (&width, &height, cap);
+	size_t pixels = (size_t)width * height;
 	if (pixels > SIZE_MAX / 4 || pixels * 4 > max_bytes || *bytes > max_bytes - pixels * 4) return false;
 	*bytes += pixels * 4;
 	return true;
 }
 
+/* `over_budget` is set when what stopped it is the room there is, which a smaller cap may still make; `final` says
+ * no smaller cap will be tried, and only then is that worth a line on the console. */
 static bool RadianceQuakeMaterials_LoadSource (const radiance_quake_material_t *entry,
-	const texture_t *animated, uint32_t max_dimension, size_t max_bytes,
-	size_t *source_bytes, radiance_material_source_t *source)
+	const texture_t *animated, uint32_t max_dimension, size_t max_bytes, uint32_t cap, bool final,
+	radiance_quake_decodes_t *decodes, bool *over_budget, size_t *source_bytes, radiance_material_source_t *source)
 {
 	const gltexture_t *base = animated && !entry->sky ? animated->gltexture : entry->albedo;
 	const gltexture_t *emission = animated && !entry->sky ? animated->fullbright : entry->emission;
@@ -348,13 +487,15 @@ static bool RadianceQuakeMaterials_LoadSource (const radiance_quake_material_t *
 		liquid_mask = original_mask = true;
 	}
 	(*source).sky = entry->sky;
-	if (!entry->sky && !RadianceQuakeMaterials_Charge (base, max_dimension, max_bytes, source_bytes))
+	if (!entry->sky && !RadianceQuakeMaterials_Charge (base, max_dimension, max_bytes, cap, source_bytes))
 	{
-		Con_Printf ("Radiance: material over budget: %s %ux%u used=%zu limit=%zu\n", base ? base->name : "(none)",
-			base ? base->source_width : 0, base ? base->source_height : 0, *source_bytes, max_bytes);
+		*over_budget = true;
+		if (final)
+			Con_Printf ("Radiance: material over budget: %s %ux%u used=%zu limit=%zu\n", base ? base->name : "(none)",
+				base ? base->source_width : 0, base ? base->source_height : 0, *source_bytes, max_bytes);
 		return false;
 	}
-	if (!entry->sky && !RadianceQuakeMaterials_Load (base, false, max_dimension, &(*source).albedo))
+	if (!entry->sky && !RadianceQuakeMaterials_Load (base, false, max_dimension, cap, decodes, &(*source).albedo))
 	{
 		Con_Printf ("Radiance: material albedo failed: %s file=%s offset=%llu format=%d\n", base->name, base->source_file,
 			(unsigned long long)base->source_offset, (int)base->source_format);
@@ -363,14 +504,15 @@ static bool RadianceQuakeMaterials_LoadSource (const radiance_quake_material_t *
 	if (gl_fullbrights.value && emission)
 	{
 		size_t before = *source_bytes;
-		if (!RadianceQuakeMaterials_Charge (emission, max_dimension, max_bytes, source_bytes) ||
-			!RadianceQuakeMaterials_Load (emission, true, max_dimension, &(*source).emission))
+		const bool charged = RadianceQuakeMaterials_Charge (emission, max_dimension, max_bytes, cap, source_bytes);
+		if (!charged && !original_mask) *over_budget = true;
+		if (!charged || !RadianceQuakeMaterials_Load (emission, true, max_dimension, cap, decodes, &(*source).emission))
 		{
 			/* An optional original source can be absent for external WADs or
 			 * exceed the atlas budget; keep the replacement material usable. */
 			if (!original_mask)
 			{
-				Con_Printf ("Radiance: material emission failed: %s file=%s %ux%u format=%d\n", emission->name, emission->source_file,
+				if (charged || final) Con_Printf ("Radiance: material emission failed: %s file=%s %ux%u format=%d\n", emission->name, emission->source_file,
 					emission->source_width, emission->source_height, (int)emission->source_format);
 				return false;
 			}
@@ -395,25 +537,131 @@ static bool RadianceQuakeMaterials_LoadSource (const radiance_quake_material_t *
 	return true;
 }
 
-bool RadianceQuakeMaterials_BuildAtlas (const radiance_quake_materials_t *materials,
-	radiance_material_atlas_t *atlas, uint32_t max_dimension, uint32_t max_layers, size_t max_bytes)
+/* What RadianceQuakeMaterials_LoadAll loads: a material's source, or with `cached` what an earlier atlas holds of it. */
+typedef struct
 {
-	if (!materials || !atlas || !materials->count || materials->count > SIZE_MAX / sizeof (radiance_material_source_t)) return false;
-	radiance_material_source_t *sources = calloc (materials->count, sizeof (*sources));
-	if (!sources) return false;
-	bool success = false;
-	size_t source_bytes = 0;
-	for (size_t i = 0; i < materials->count; ++i)
-		if (!RadianceQuakeMaterials_LoadSource (&materials->entries[i], RadianceQuakeMaterials_Animated (&materials->entries[i]),
-			max_dimension, max_bytes, &source_bytes, &sources[i])) goto done;
-	success = RadianceMaterialAtlas_Build (atlas, sources, materials->count, max_dimension, max_layers, max_bytes);
-done:
-	for (size_t i = 0; i < materials->count; ++i)
+	const radiance_quake_material_t *entry;
+	const texture_t *animated;
+	const radiance_quake_atlas_record_t *cached;
+} radiance_quake_input_t;
+
+static bool RadianceQuakeMaterials_UnpackRecord (const radiance_material_atlas_t *atlas,
+	const radiance_quake_atlas_record_t *record, uint32_t max_dimension,
+	size_t max_bytes, uint32_t cap, bool *over_budget, size_t *source_bytes, radiance_material_source_t *source, uint8_t *borrowed);
+static void RadianceQuakeMaterials_RecordSizes (const radiance_quake_atlas_record_t *record, uint32_t sizes[2][2]);
+
+static void RadianceQuakeMaterials_FreeSources (radiance_material_source_t *sources, uint8_t *borrowed, size_t count)
+{
+	for (size_t i = 0; i < count; ++i)
 	{
-		free ((void *)sources[i].albedo.rgba);
-		free ((void *)sources[i].emission.rgba);
+		if (!borrowed || !(borrowed[i] & 1u)) free ((void *)sources[i].albedo.rgba);
+		if (!borrowed || !(borrowed[i] & 2u)) free ((void *)sources[i].emission.rgba);
 	}
-	free (sources);
+	memset (sources, 0, count * sizeof (*sources));
+	if (borrowed) memset (borrowed, 0, count);
+}
+
+/* The sizes of an input's albedo and emission images before any cap, 0 x 0 for one it has not got. An estimate for
+ * choosing a cap: the charge made while loading is what holds. */
+static void RadianceQuakeMaterials_InputSizes (const radiance_quake_input_t *input, uint32_t sizes[2][2])
+{
+	memset (sizes, 0, 2 * sizeof (sizes[0]));
+	if (input->cached) { RadianceQuakeMaterials_RecordSizes (input->cached, sizes); return; }
+	if (input->entry->sky) return;
+	const gltexture_t *textures[2] = {input->animated ? input->animated->gltexture : input->entry->albedo,
+		gl_fullbrights.value ? (input->animated ? input->animated->fullbright : input->entry->emission) : NULL};
+	for (int kind = 0; kind < 2; ++kind)
+		if (textures[kind]) { sizes[kind][0] = textures[kind]->source_width; sizes[kind][1] = textures[kind]->source_height; }
+}
+
+/* Loads every input and packs them into `built`, with the images made smaller if that is what it takes to fit
+ * max_bytes. On failure nothing is loaded and `built` is as it was. */
+static bool RadianceQuakeMaterials_LoadAll (const radiance_quake_input_t *inputs, size_t count,
+	const radiance_material_atlas_t *old_atlas, uint32_t max_dimension,
+	const uint32_t max_layers[RC_ATLAS_PAGES], bool compress, size_t max_bytes,
+	radiance_material_source_t *sources, uint8_t *borrowed, radiance_material_atlas_t *built)
+{
+	/* The largest cap at which the images fit with two pages to spare for what packing leaves empty; none if they fit as they are. */
+	uint32_t largest = 0, cap = 0;
+	uint64_t capacity = 0;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p) capacity += max_layers[p];
+	for (size_t i = 0; i < count; ++i)
+	{
+		uint32_t sizes[2][2];
+		RadianceQuakeMaterials_InputSizes (&inputs[i], sizes);
+		for (int kind = 0; kind < 2; ++kind)
+			for (int side = 0; side < 2; ++side)
+				if (sizes[kind][side] > largest && sizes[kind][side] <= max_dimension) largest = sizes[kind][side];
+	}
+	for (uint32_t trial = 0;; )
+	{
+		uint64_t total = trial ? (uint64_t)trial * trial * 8 : 0;
+		for (size_t i = 0; i < count; ++i)
+		{
+			uint32_t sizes[2][2];
+			RadianceQuakeMaterials_InputSizes (&inputs[i], sizes);
+			for (int kind = 0; kind < 2; ++kind)
+			{
+				RadianceQuakeMaterials_Fit (&sizes[kind][0], &sizes[kind][1], trial);
+				total += (uint64_t)sizes[kind][0] * sizes[kind][1] * 4;
+			}
+		}
+		cap = trial;
+		if (total <= max_bytes) break;
+		trial = RadianceQuakeMaterials_NextCap (trial, largest);
+		if (!trial) break;
+	}
+	static uint32_t told_cap;
+	for (;;)
+	{
+		const uint32_t next = RadianceQuakeMaterials_NextCap (cap, largest);
+		radiance_quake_decodes_t decodes = {0};
+		size_t source_bytes = 0;
+		bool loaded = true, over_budget = false;
+		for (size_t i = 0; i < count && loaded; ++i)
+			loaded = inputs[i].cached ?
+				RadianceQuakeMaterials_UnpackRecord (old_atlas, inputs[i].cached, max_dimension, max_bytes, cap, &over_budget, &source_bytes, &sources[i], &borrowed[i]) :
+				RadianceQuakeMaterials_LoadSource (inputs[i].entry, inputs[i].animated, max_dimension, max_bytes, cap, !next, &decodes, &over_budget, &source_bytes, &sources[i]);
+		RadianceQuakeMaterials_ForgetDecodes (&decodes);
+		const bool packed = loaded && RadianceMaterialAtlas_Build (built, sources, count, max_dimension, max_layers, compress, max_bytes);
+		if (packed)
+		{
+			if (cap != told_cap)
+			{
+				if (cap)
+					Con_Printf ("Radiance: %zu material images exceed the %zu MB atlas budget at full size; packed at %u across. Raise r_radiance_atlas_mb for more detail.\n",
+						count, max_bytes >> 20, cap);
+				told_cap = cap;
+			}
+			return true;
+		}
+		/* Smaller images are worth trying only if it was room that was short: a file that cannot be read stays so. */
+		const bool room = loaded || over_budget;
+		if (loaded && !next)
+			Con_Printf ("Radiance: material atlas pack failed: %zu sources %zu bytes, limit %zu bytes %llu layers\n", count, source_bytes, max_bytes, (unsigned long long)capacity);
+		RadianceQuakeMaterials_FreeSources (sources, borrowed, count);
+		if (!room || !next) return false;
+		cap = next;
+	}
+}
+
+bool RadianceQuakeMaterials_BuildAtlas (const radiance_quake_materials_t *materials,
+	radiance_material_atlas_t *atlas, uint32_t max_dimension,
+	const uint32_t max_layers[RC_ATLAS_PAGES], bool compress, size_t max_bytes)
+{
+	if (!materials || !atlas || !materials->count ||
+		materials->count > SIZE_MAX / sizeof (radiance_material_source_t)) return false;
+	radiance_material_source_t *sources = calloc (materials->count, sizeof (*sources));
+	radiance_quake_input_t *inputs = calloc (materials->count, sizeof (*inputs));
+	bool success = false;
+	if (sources && inputs)
+	{
+		for (size_t i = 0; i < materials->count; ++i)
+			inputs[i] = (radiance_quake_input_t){&materials->entries[i], RadianceQuakeMaterials_Animated (&materials->entries[i]), NULL};
+		success = RadianceQuakeMaterials_LoadAll (inputs, materials->count, NULL, max_dimension, max_layers, compress, max_bytes, sources, NULL, atlas);
+		if (success) RadianceQuakeMaterials_FreeSources (sources, NULL, materials->count);
+	}
+	free (sources); free (inputs);
 	return success;
 }
 
@@ -455,8 +703,10 @@ static radiance_quake_atlas_record_t RadianceQuakeMaterials_Record (
 static bool RadianceQuakeMaterials_SameRecord (const radiance_quake_atlas_record_t *a,
 	const radiance_quake_atlas_record_t *b)
 {
-	return a->source.brush == b->source.brush && a->source.albedo == b->source.albedo &&
-		a->source.emission == b->source.emission && a->source.sky == b->source.sky && a->signature == b->signature;
+	/* Dedup by texture identity (albedo, emission, sky) and content
+	 * signature, not by the texture_t wrapper pointer. */
+	return a->source.albedo == b->source.albedo && a->source.emission == b->source.emission &&
+		a->source.sky == b->source.sky && a->signature == b->signature;
 }
 
 static size_t RadianceQuakeMaterials_FindRecord (const radiance_quake_atlas_record_t *records,
@@ -511,6 +761,8 @@ static radiance_material_t *RadianceQuakeMaterials_SelectRecords (const radiance
 		size_t at = RadianceQuakeMaterials_FindRecord (records, count, &wanted);
 		if (at == SIZE_MAX) { free (selected); return NULL; }
 		selected[i] = records[at].packed;
+		/* A material's parameters are no part of its pixels: read them anew. */
+		selected[i].layers_flags[3] = RadianceQuakeMaterials_Transmission (wanted.source.albedo);
 	}
 	return selected;
 }
@@ -519,9 +771,21 @@ static radiance_material_t *RadianceQuakeMaterials_SelectRecords (const radiance
  * A matching record owns exact decoded texels in the old atlas; recover those
  * before the transactional pack replaces it. Never dereference retired source
  * handles kept only as cache identities. */
+static void RadianceQuakeMaterials_RecordSizes (const radiance_quake_atlas_record_t *record, uint32_t sizes[2][2])
+{
+	for (unsigned kind = 0; kind < 2; ++kind)
+		if (record->packed.layers_flags[2] & (kind ? RADIANCE_MATERIAL_EMISSION_TEXTURE : RADIANCE_MATERIAL_ALBEDO_TEXTURE))
+		{
+			const uint32_t *rect = kind ? record->packed.emission_rect : record->packed.albedo_rect;
+			sizes[kind][0] = rect[2]; sizes[kind][1] = rect[3];
+		}
+}
+
+/* With a cap the old atlas's texels are made smaller as a source's are; they are not read from their file again,
+ * so an image once made smaller stays so for as long as its record is kept. */
 static bool RadianceQuakeMaterials_UnpackRecord (const radiance_material_atlas_t *atlas,
 	const radiance_quake_atlas_record_t *record, uint32_t max_dimension,
-	size_t max_bytes, size_t *source_bytes, radiance_material_source_t *source, uint8_t *borrowed)
+	size_t max_bytes, uint32_t cap, bool *over_budget, size_t *source_bytes, radiance_material_source_t *source, uint8_t *borrowed)
 {
 	source->sky = record->source.sky;
 	for (unsigned kind = 0; kind < 2; ++kind)
@@ -534,28 +798,72 @@ static bool RadianceQuakeMaterials_UnpackRecord (const radiance_material_atlas_t
 			continue;
 		}
 		const uint32_t *rect = kind ? material->emission_rect : material->albedo_rect;
-		uint32_t layer = material->layers_flags[kind], width = rect[2], height = rect[3];
+		const uint32_t packed_layer = material->layers_flags[kind];
+		const uint32_t page = Radiance_AtlasPage (packed_layer), local = Radiance_AtlasLayer (packed_layer);
+		uint32_t width = rect[2], height = rect[3];
+		uint32_t layer = 0;
+		if (page >= RC_ATLAS_PAGES || local >= atlas->page_layers[page]) return false;
+		for (uint32_t p = 0; p < page; ++p) layer += atlas->page_layers[p];
+		layer += local;
 		if (!atlas->rgba || !width || !height || width > max_dimension || height > max_dimension ||
 			layer >= atlas->layers || rect[0] > atlas->width || width > atlas->width - rect[0] ||
 			rect[1] > atlas->height || height > atlas->height - rect[1] ||
 			(size_t)width > SIZE_MAX / height || (size_t)width * height > SIZE_MAX / 4) return false;
-		size_t bytes = (size_t)width * height * 4;
-		if (bytes > max_bytes || *source_bytes > max_bytes - bytes) return false;
-		uint64_t layer_pixels = (uint64_t)atlas->width * atlas->height;
-		if (layer_pixels > UINT64_MAX / (layer + UINT64_C (1)) / 4 ||
-			layer_pixels * (layer + UINT64_C (1)) * 4 > atlas->bytes) return false;
-		const uint8_t *packed = atlas->rgba + ((size_t)layer * atlas->height + rect[1]) * atlas->width * 4 + (size_t)rect[0] * 4;
-		const uint8_t *pixels = packed;
-		if (width == atlas->width)
-			*borrowed |= (uint8_t)(1u << kind); /* Full-width rows are already tightly packed. */
+		uint32_t fit_width = width, fit_height = height;
+		RadianceQuakeMaterials_Fit (&fit_width, &fit_height, cap);
+		const bool smaller = fit_width != width || fit_height != height;
+		size_t bytes = (size_t)fit_width * fit_height * 4;
+		if (bytes > max_bytes || *source_bytes > max_bytes - bytes) { *over_budget = true; return false; }
+		uint8_t *decoded = NULL;
+		const uint8_t *packed;
+		if (atlas->compressed)
+		{
+			decoded = malloc ((size_t)width * height * 4);
+			if (!decoded) return false;
+			if (!RadianceMaterialAtlas_ReadRect (atlas, layer, rect[0], rect[1], width, height, decoded))
+			{ free (decoded); return false; }
+			packed = decoded;
+		}
 		else
 		{
-			uint8_t *copy = malloc (bytes);
+			uint64_t layer_pixels = (uint64_t)atlas->width * atlas->height;
+			if (layer_pixels > UINT64_MAX / (layer + UINT64_C (1)) / 4 ||
+				layer_pixels * (layer + UINT64_C (1)) * 4 > atlas->bytes) return false;
+			packed = atlas->rgba + ((size_t)layer * atlas->height + rect[1]) * atlas->width * 4 + (size_t)rect[0] * 4;
+		}
+		const uint8_t *pixels = packed;
+		if (!decoded && width == atlas->width && !smaller)
+			*borrowed |= (uint8_t)(1u << kind); /* Full-width rows are already tightly packed. */
+		else if (!decoded && width == atlas->width)
+		{
+			pixels = RadianceQuakeMaterials_Shrink (packed, width, height, fit_width, fit_height);
+			if (!pixels) return false;
+		}
+		else if (decoded)
+		{
+			if (smaller)
+			{
+				pixels = RadianceQuakeMaterials_Shrink (decoded, width, height, fit_width, fit_height);
+				free (decoded);
+				decoded = NULL;
+				if (!pixels) return false;
+			}
+		}
+		else
+		{
+			uint8_t *copy = malloc ((size_t)width * height * 4);
 			if (!copy) return false;
 			for (uint32_t row = 0; row < height; ++row)
 				memcpy (copy + (size_t)row * width * 4, packed + (size_t)row * atlas->width * 4, (size_t)width * 4);
 			pixels = copy;
+			if (smaller)
+			{
+				pixels = RadianceQuakeMaterials_Shrink (copy, width, height, fit_width, fit_height);
+				free (copy);
+				if (!pixels) return false;
+			}
 		}
+		width = fit_width; height = fit_height;
 		*(kind ? &source->emission : &source->albedo) = (radiance_material_image_t){pixels, width, height};
 		*source_bytes += bytes;
 	}
@@ -563,14 +871,18 @@ static bool RadianceQuakeMaterials_UnpackRecord (const radiance_material_atlas_t
 }
 
 bool RadianceQuakeMaterials_UpdateAtlas (radiance_quake_materials_t *materials,
-	radiance_material_atlas_t *atlas, uint32_t max_dimension, uint32_t max_layers,
-	size_t max_bytes, bool *pixels_changed)
+	radiance_material_atlas_t *atlas, uint32_t max_dimension,
+	const uint32_t max_layers[RC_ATLAS_PAGES], bool compress, size_t max_bytes, bool *pixels_changed)
 {
 	if (pixels_changed) *pixels_changed = false;
 	if (!materials || !atlas || !materials->count || !materials->entries || !max_dimension || !max_layers || !max_bytes) return false;
+	uint64_t max_capacity = 0;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p) max_capacity += max_layers[p];
+	if (!max_capacity) return false;
 	radiance_quake_atlas_record_t *inventory = NULL;
 	size_t count = 0, capacity = 0;
 	radiance_material_source_t *sources = NULL;
+	radiance_quake_input_t *inputs = NULL;
 	uint8_t *borrowed = NULL;
 	radiance_material_atlas_t pending = {0};
 	struct radiance_quake_atlas_cache_s *replacement = NULL;
@@ -590,7 +902,9 @@ bool RadianceQuakeMaterials_UpdateAtlas (radiance_quake_materials_t *materials,
 	bool cached_pixels = cache && cache->pixels == atlas->rgba && cache->width == atlas->width &&
 		cache->height == atlas->height && cache->layers == atlas->layers && cache->bytes == atlas->bytes;
 	bool reusable = cached_pixels &&
-		cache->max_dimension == max_dimension && cache->max_layers == max_layers && cache->max_bytes == max_bytes;
+		cache->max_dimension == max_dimension && cache->max_bytes == max_bytes && cache->compressed == compress;
+	for (uint32_t c = 0; reusable && c < RC_ATLAS_PAGES; ++c)
+		if (cache->max_layers[c] != max_layers[c]) reusable = false;
 	for (size_t i = 0; reusable && i < count; ++i)
 		if (RadianceQuakeMaterials_FindRecord (cache->records, cache->count, &inventory[i]) == SIZE_MAX) reusable = false;
 	if (reusable)
@@ -605,30 +919,21 @@ bool RadianceQuakeMaterials_UpdateAtlas (radiance_quake_materials_t *materials,
 	if (count > SIZE_MAX / sizeof (*sources)) goto done;
 	sources = calloc (count, sizeof (*sources)); borrowed = calloc (count, sizeof (*borrowed));
 	replacement = calloc (1, sizeof (*replacement));
-	if (!sources || !borrowed || !replacement) goto done;
-	size_t source_bytes = 0;
+	inputs = calloc (count, sizeof (*inputs));
+	if (!sources || !borrowed || !replacement || !inputs) goto done;
 	for (size_t i = 0; i < count; ++i)
 	{
 		size_t old = cached_pixels ? RadianceQuakeMaterials_FindRecord (cache->records, cache->count, &inventory[i]) : SIZE_MAX;
-		if (old != SIZE_MAX)
-		{
-			if (!RadianceQuakeMaterials_UnpackRecord (atlas, &cache->records[old], max_dimension,
-				max_bytes, &source_bytes, &sources[i], &borrowed[i])) goto done;
-		}
-		else if (!RadianceQuakeMaterials_LoadSource (&inventory[i].source, inventory[i].source.brush,
-			max_dimension, max_bytes, &source_bytes, &sources[i])) goto done;
+		inputs[i] = (radiance_quake_input_t){&inventory[i].source, inventory[i].source.brush, old != SIZE_MAX ? &cache->records[old] : NULL};
 	}
-	if (!RadianceMaterialAtlas_Build (&pending, sources, count, max_dimension, max_layers, max_bytes))
-	{
-		Con_Printf ("Radiance: material atlas pack failed: %zu sources %zu bytes, limit %zu bytes %u layers\n", count, source_bytes, max_bytes, max_layers);
-		goto done;
-	}
+	if (!RadianceQuakeMaterials_LoadAll (inputs, count, atlas, max_dimension, max_layers, compress, max_bytes, sources, borrowed, &pending)) goto done;
 	for (size_t i = 0; i < count; ++i) inventory[i].packed = pending.materials[i];
 	selected = RadianceQuakeMaterials_SelectRecords (materials, inventory, count);
 	if (!selected) goto done;
 	free (pending.materials); pending.materials = selected; selected = NULL; pending.material_count = materials->count;
 	replacement->records = inventory; inventory = NULL; replacement->count = count;
-	replacement->max_dimension = max_dimension; replacement->max_layers = max_layers; replacement->max_bytes = max_bytes;
+	replacement->max_dimension = max_dimension; replacement->max_bytes = max_bytes; replacement->compressed = compress;
+	for (uint32_t c = 0; c < RC_ATLAS_PAGES; ++c) replacement->max_layers[c] = max_layers[c];
 	replacement->pixels = pending.rgba; replacement->width = pending.width; replacement->height = pending.height;
 	replacement->layers = pending.layers; replacement->bytes = pending.bytes;
 	RadianceMaterialAtlas_Clear (atlas); *atlas = pending; memset (&pending, 0, sizeof (pending));
@@ -641,7 +946,70 @@ done:
 		if (!borrowed || !(borrowed[i] & 1u)) free ((void *)sources[i].albedo.rgba);
 		if (!borrowed || !(borrowed[i] & 2u)) free ((void *)sources[i].emission.rgba);
 	}
-	free (sources); free (borrowed); free (inventory); free (selected);
+	free (sources); free (inputs); free (borrowed); free (inventory); free (selected);
 	RadianceQuakeMaterials_ClearAtlasCache (replacement); RadianceMaterialAtlas_Clear (&pending);
 	return success;
+}
+
+/* Bindless material records and per-material average emission, without
+ * packing an atlas. The GPU samples the streamed gltexture views directly, so
+ * only metadata and emission averages are needed here. */
+bool RadianceQuakeMaterials_PrepareBindless (const radiance_quake_materials_t *materials,
+	radiance_material_t *records, size_t record_capacity, double (*colors)[3], size_t color_capacity,
+	uint32_t max_dimension, size_t max_bytes, size_t *count_out)
+{
+	if (!materials || !records || !colors || !count_out) return false;
+	(void)max_bytes;
+	const size_t count = materials->count;
+	if (count > record_capacity || count > color_capacity) return false;
+	for (size_t i = 0; i < count; ++i)
+	{
+		const radiance_quake_material_t *entry = &materials->entries[i];
+		radiance_material_t *record = &records[i];
+		memset (record, 0, sizeof (*record));
+		colors[i][0] = colors[i][1] = colors[i][2] = 0;
+		const gltexture_t *albedo = NULL, *emission = NULL;
+		RadianceQuakeMaterials_Views (entry, &albedo, &emission);
+		const bool sky = entry->sky;
+		const bool has_albedo = !sky && albedo;
+		const bool has_emission = !sky && gl_fullbrights.value && emission;
+		if (!sky)
+			record->albedo_alpha[0] = record->albedo_alpha[1] = record->albedo_alpha[2] = record->albedo_alpha[3] = 1;
+		if (has_albedo) record->layers_flags[2] |= RADIANCE_MATERIAL_ALBEDO_TEXTURE;
+		if (has_emission)
+		{
+			record->layers_flags[2] |= RADIANCE_MATERIAL_EMISSION_TEXTURE;
+			record->emission[0] = record->emission[1] = record->emission[2] = record->emission[3] = 1;
+			radiance_quake_decodes_t decodes = {0};
+			radiance_material_image_t image = {0};
+			if (RadianceQuakeMaterials_Load (emission, true, max_dimension, 0, &decodes, &image))
+			{
+				/* Average linear emission over the whole mask, weighted by
+				 * alpha, as the atlas-based emissive pass did. */
+				if (image.rgba && image.width && image.height)
+				{
+					const size_t pixels = (size_t)image.width * image.height;
+					double sum[3] = {0};
+					for (size_t p = 0; p < pixels; ++p)
+					{
+						const uint8_t *texel = image.rgba + p * 4;
+						const double alpha = texel[3] / 255.0;
+						if (alpha <= 0) continue;
+						for (int c = 0; c < 3; ++c)
+						{
+							double s = texel[c] / 255.0;
+							s = s <= 0.04045 ? s / 12.92 : pow ((s + 0.055) / 1.055, 2.4);
+							sum[c] += s * alpha;
+						}
+					}
+					for (int c = 0; c < 3; ++c) colors[i][c] = sum[c] / (double)pixels;
+				}
+				free ((void *)image.rgba);
+			}
+			RadianceQuakeMaterials_ForgetDecodes (&decodes);
+		}
+		record->layers_flags[3] = RadianceQuakeMaterials_Transmission (albedo);
+	}
+	*count_out = count;
+	return true;
 }

@@ -61,7 +61,7 @@ static const byte *texel (const radiance_material_atlas_t *atlas, size_t materia
 	return atlas->rgba+(((size_t)m->layers_flags[emission?1:0]*atlas->height+r[1])*atlas->width+r[0])*4;
 }
 static bool update (radiance_quake_materials_t *materials, radiance_material_atlas_t *atlas, bool *pixels)
-{ return RadianceQuakeMaterials_UpdateAtlas(materials,atlas,1024,16,16u<<20,pixels); }
+{ return RadianceQuakeMaterials_UpdateAtlas(materials,atlas,1024,(uint32_t[RC_ATLAS_PAGES]){16},false,16u<<20,pixels); }
 
 int main (void)
 {
@@ -112,9 +112,41 @@ int main (void)
 	assert(update(&materials,&atlas,&pixels) && pixels);
 	for(unsigned i=0;i<5;++i) assert(images[i].calls==1);
 	packed=atlas.rgba;
-	assert(!RadianceQuakeMaterials_UpdateAtlas(&materials,&atlas,1024,1,16u<<20,&pixels) && !pixels && atlas.rgba==packed);
-	assert(!RadianceQuakeMaterials_UpdateAtlas(&materials,&atlas,1024,16,4u<<20,&pixels) && !pixels && atlas.rgba==packed);
+	assert(!RadianceQuakeMaterials_UpdateAtlas(&materials,&atlas,1024,(uint32_t[RC_ATLAS_PAGES]){1},false,16u<<20,&pixels) && !pixels && atlas.rgba==packed);
+	/* Fewer bytes than the images take even at their smallest: the 1024 cannot go under 64 across. */
+	assert(!RadianceQuakeMaterials_UpdateAtlas(&materials,&atlas,1024,(uint32_t[RC_ATLAS_PAGES]){16},false,4u<<10,&pixels) && !pixels && atlas.rgba==packed);
 	assert(update(&materials,&atlas,&pixels) && !pixels && atlas.rgba==packed);
+	/* Fewer bytes than the images take at their own size, but enough for them smaller: they are not refused. The
+	 * 1024 is halved until all of it fits, from the texels the atlas already has and without its file being read
+	 * again (it cannot be: images[0].fail), and is the same colour. What is small stays as it is. */
+	{
+		radiance_material_atlas_t tight={0}; bool tight_pixels=false; unsigned calls[6];
+		for(unsigned i=0;i<6;++i) calls[i]=images[i].calls;
+		radiance_quake_materials_t again; RadianceQuakeMaterials_Init(&again);
+		assert(RadianceQuakeMaterials_Alias(&entity,0,&texture[0],NULL,&again)==0);
+		assert(RadianceQuakeMaterials_Alias(&entity,0,&texture[5],NULL,&again)==1);
+		images[0].fail=false;
+		/* 4 MB is the 1024 alone: with the small one beside it, it goes in at 512, read from its file once. */
+		assert(RadianceQuakeMaterials_UpdateAtlas(&again,&tight,1024,(uint32_t[RC_ATLAS_PAGES]){16},false,4u<<20,&tight_pixels) && tight_pixels);
+		assert(tight.materials[0].albedo_rect[2]==512 && tight.materials[0].albedo_rect[3]==512);
+		assert(tight.materials[1].albedo_rect[2]==2 && tight.materials[1].albedo_rect[3]==2);
+		assert(texel(&tight,0,false)[0]==43 && texel(&tight,0,false)[1]==7 && texel(&tight,0,false)[3]==123 && texel(&tight,1,false)[0]==77);
+		assert(images[0].calls==calls[0]+1);
+		/* Less room still: smaller again, now from the atlas's own texels. */
+		images[0].fail=true;
+		assert(RadianceQuakeMaterials_UpdateAtlas(&again,&tight,1024,(uint32_t[RC_ATLAS_PAGES]){16},false,1u<<20,&tight_pixels) && tight_pixels);
+		assert(tight.materials[0].albedo_rect[2]==256 && texel(&tight,0,false)[0]==43 && texel(&tight,1,false)[0]==77);
+		assert(images[0].calls==calls[0]+1);
+		/* With room for it at its own size, an inventory is as it always was. */
+		RadianceMaterialAtlas_Clear(&tight);RadianceQuakeMaterials_Clear(&again);RadianceQuakeMaterials_Init(&again);
+		images[0].fail=false;
+		assert(RadianceQuakeMaterials_Alias(&entity,0,&texture[0],NULL,&again)==0);
+		assert(RadianceQuakeMaterials_UpdateAtlas(&again,&tight,1024,(uint32_t[RC_ATLAS_PAGES]){16},false,16u<<20,&tight_pixels) && tight.materials[0].albedo_rect[2]==1024);
+		RadianceMaterialAtlas_Clear(&tight);RadianceQuakeMaterials_Clear(&again);
+		images[0].fail=true;
+		for(unsigned i=1;i<6;++i) assert(images[i].calls==calls[i]+(i==5?1u:0u));
+		images[0].calls=calls[0];images[5].calls=calls[5];
+	}
 	images[0].fail=false;
 	/* Reload an inactive alternate frame; the current selection is unchanged,
 	 * but its cached pixels must be invalidated before it becomes visible. */

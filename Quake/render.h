@@ -83,11 +83,26 @@ typedef struct entity_s
 {
 	qboolean forcelink; // no previous update to lerp from, snap to the new state
 	qboolean is_static;
+	/* Takes no part in the scene that light is traced through: it casts no
+	 * shadow and nothing is bounced off it. For what is small and many, a
+	 * drop of blood, whose shadow would cost more than it shows. */
+	qboolean no_occlusion;
+	/* Is never quite black: it is given the least light a player's model is
+	 * given, so that it is made out in the dark. */
+	qboolean never_black;
 	/* Compiled BSPX placements have no network model slot. The world owns
 	 * their instance records; entity storage follows ordinary static blocks. */
 	const qsm_instance_t *compiled_instance;
 	uint32_t compiled_instance_index;
 	float modelscale_override; // zero keeps the legacy network byte scale
+	/* Local ECS visuals only: the model's box is stretched by this much along
+	 * each world axis, about the entity's origin. Zeroes for no stretch. */
+	vec3_t stretch;
+	/* A ragdoll on this machine's own server: this frame's joints, as the
+	 * client copied them (CL_RagdollPose). No joints, no ragdoll. */
+	int ragdoll_first, ragdoll_joints;
+	double exploded_at; /* when it was last seen to turn into the picture of an explosion: it is an explosion once for that */
+	double smoked_msgtime; /* the update at which its gun last smoked: a shot smokes once, however many frames its flash is drawn for */
 	qboolean compiled_bounds_valid;
 	vec3_t compiled_mins, compiled_maxs; // conservative world-space bounds
 
@@ -145,6 +160,27 @@ typedef struct entity_s
 static inline float R_EntityModelScale (const entity_t *entity)
 {
 	return entity->modelscale_override > 0 ? entity->modelscale_override : ENTSCALE_DECODE (entity->netstate.scale);
+}
+
+/* The entity's stretch along each world axis: ones unless it has one. */
+static inline qboolean R_EntityStretch (const entity_t *entity, float stretch[3])
+{
+	const qboolean stretched = entity->stretch[0] > 0 && entity->stretch[1] > 0 && entity->stretch[2] > 0;
+	for (int axis = 0; axis < 3; ++axis)
+		stretch[axis] = stretched ? entity->stretch[axis] : 1.0f;
+	return stretched;
+}
+
+/* Stretches a model-to-world matrix along the world's axes about a point,
+ * which is where a stretched entity's origin stays. */
+static inline void R_StretchMatrix (float matrix[16], const float stretch[3], const float about[3])
+{
+	for (int column = 0; column < 4; ++column)
+		for (int row = 0; row < 3; ++row)
+		{
+			const float offset = column == 3 ? about[row] : 0;
+			matrix[column * 4 + row] = (matrix[column * 4 + row] - offset) * stretch[row] + offset;
+		}
 }
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!
@@ -235,6 +271,7 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type);
 void R_EntityParticles (entity_t *ent);
 void R_BlobExplosion (vec3_t org);
 void R_ParticleExplosion (vec3_t org);
+void R_MuzzleFire (vec3_t org, vec3_t dir, int count); /* the fire a gun spits out of its muzzle, the way it points */
 void R_ParticleExplosion2 (vec3_t org, int colorStart, int colorLength);
 void R_LavaSplash (vec3_t org);
 void R_TeleportSplash (vec3_t org);

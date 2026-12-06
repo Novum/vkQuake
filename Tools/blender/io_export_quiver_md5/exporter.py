@@ -44,6 +44,32 @@ class _Texture:
     color: tuple = None
     alpha: float | None = None
     path: Path = None  # A finished PNG, published byte for byte.
+    tint: tuple = None  # Linear RGB factor multiplied into the image's pixels.
+    cutoff: float | None = None  # Alpha becomes 0 below this and 1 from it up.
+    channels: tuple = None  # A data map: (image, channel) or a constant for R, G and B.
+    mask: tuple = None  # (image, channel): the colour is multiplied by this channel, texel by texel.
+    fill: tuple = None  # Scene-linear RGB put in place of the image's colours; its alpha is kept.
+    alpha_from: object = None  # Another image whose alpha is used as this texture's (before the cutoff).
+    text: str = None  # A text file instead of an image.
+
+
+@dataclass(frozen=True)
+class _UVSource:
+    """Where a surface's textures read their coordinates."""
+    uv_map: str | None = None  # None: the render UV map.
+    matrix: tuple = None  # Rows of a 2x3 affine applied to (u, v); None: identity.
+
+    def apply(self, uv):
+        if self.matrix is None:
+            return uv[0], uv[1]
+        (a, b, c), (d, e, f) = self.matrix
+        return a * uv[0] + b * uv[1] + c, d * uv[0] + e * uv[1] + f
+
+
+@dataclass(frozen=True)
+class _Resolved:
+    skins: tuple
+    uv: _UVSource = _UVSource()
 
 
 class NeedsBaking(ExportError):
@@ -163,21 +189,106 @@ def _source_node(socket):
     return None, None
 
 
-def _image_from_socket(socket, material, uv_name):
+def _uv_source(node, material, uv_name):
+    """Coordinates of an Image Texture node: a UV map, optionally through a
+    Mapping node that stays in the UV plane. Such a Mapping is applied to the
+    exported UVs, which may then leave the 0-1 tile like any repeating texture."""
+    vector, output = _source_node(node.inputs['Vector'])
+    matrix = None
+    if vector is not None and vector.type == 'MAPPING':
+        location, rotation, scale = (vector.inputs[name] for name in ('Location', 'Rotation', 'Scale'))
+        if vector.vector_type != 'POINT' or location.is_linked or rotation.is_linked or scale.is_linked:
+            raise NeedsBaking(f"{material.name}: this Mapping node needs material baking")
+        angle = tuple(rotation.default_value)
+        if abs(angle[0]) > 1e-6 or abs(angle[1]) > 1e-6:
+            raise NeedsBaking(f"{material.name}: a Mapping rotation out of the UV plane needs material baking")
+        (sx, sy), (lx, ly) = tuple(scale.default_value)[:2], tuple(location.default_value)[:2]
+        c, sn = math.cos(angle[2]), math.sin(angle[2])
+        # Point mapping scales, then rotates, then translates.
+        matrix = ((c * sx, -sn * sy, lx), (sn * sx, c * sy, ly))
+        vector, output = _source_node(vector.inputs['Vector'])
+        if vector is None:
+            raise NeedsBaking(f"{material.name}: a Mapping node without UV input needs material baking")
+    name = None
+    if vector is not None:
+        if vector.type == 'UVMAP':
+            name = vector.uv_map or None
+        elif not (vector.type == 'TEX_COORD' and output.name == 'UV'):
+            raise NeedsBaking(f"{material.name}: texture coordinates other than UVs need material baking")
+    return _UVSource(None if name == uv_name else name, matrix)
+
+
+def _image_node(socket, material, uv_name, outputs=('Color',)):
+    """(node, output name, _UVSource) of a directly usable Image Texture, or Nones."""
     node, output = _source_node(socket)
     if node is None:
-        return None
-    if node.type != 'TEX_IMAGE' or output.name != 'Color' or node.image is None:
+        return None, None, None
+    if node.type != 'TEX_IMAGE' or output.name not in outputs or node.image is None:
         raise NeedsBaking(f"{material.name}: {socket.name} needs material baking; enable Automatic baking")
     if node.projection != 'FLAT' or node.extension != 'REPEAT':
         raise NeedsBaking(f"{material.name}: image projection or extension needs material baking")
-    vector, vector_output = _source_node(node.inputs['Vector'])
-    if vector is not None:
-        valid_uv = (vector.type == 'UVMAP' and (not vector.uv_map or vector.uv_map == uv_name))
-        valid_uv |= vector.type == 'TEX_COORD' and vector_output.name == 'UV'
-        if not valid_uv:
-            raise NeedsBaking(f"{material.name}: alternate UV maps or Mapping nodes need material baking")
-    return node.image
+    return node, output.name, _uv_source(node, material, uv_name)
+
+
+def _image_from_socket(socket, material, uv_name):
+    node, _, uv = _image_node(socket, material, uv_name)
+    if node is not None and uv != _UVSource():
+        raise NeedsBaking(f"{material.name}: alternate UV maps or Mapping nodes need material baking")
+    return node.image if node else None
+
+
+def _input(node, identifier):
+    return next(socket for socket in node.inputs if socket.identifier == identifier)
+
+
+def _tinted_image(socket, material, uv_name):
+    """An image, optionally multiplied by a constant colour (glTF's base colour
+    factor). Returns (node, _UVSource, linear tint or None)."""
+    node, _ = _source_node(socket)
+    tint = None
+    if node is not None and node.type in {'MIX', 'MIX_RGB'} and node.blend_type == 'MULTIPLY':
+        if node.type == 'MIX':
+            if node.data_type != 'RGBA':
+                raise NeedsBaking(f"{material.name}: {socket.name} needs material baking; enable Automatic baking")
+            factor, a, b = _input(node, 'Factor_Float'), _input(node, 'A_Color'), _input(node, 'B_Color')
+        else:
+            factor, a, b = node.inputs['Fac'], node.inputs['Color1'], node.inputs['Color2']
+        amount = min(1.0, max(0.0, float(factor.default_value)))
+        # Multiply gives A * (1 - factor) + A * B * factor: a pure tint of A
+        # by a constant B, and of B by a constant A only at full strength.
+        if factor.is_linked or a.is_linked == b.is_linked or (b.is_linked and amount != 1.0):
+            raise NeedsBaking(f"{material.name}: {socket.name} needs material baking; enable Automatic baking")
+        constant = tuple((a if b.is_linked else b).default_value)[:3]
+        tint = tuple(1.0 + (value - 1.0) * amount for value in constant)
+        if all(abs(value - 1.0) < 1e-6 for value in tint):
+            tint = None
+        socket = a if a.is_linked else b
+    image, _, uv = _image_node(socket, material, uv_name)
+    return image, uv, tint
+
+
+def _alpha_cutoff(alpha, base_node, material):
+    """None when Alpha is the base image's own alpha; a threshold when it is
+    that alpha through glTF's mask nodes. Anything else needs baking."""
+    def is_base_alpha(socket):
+        node, output = _source_node(socket)
+        return base_node is not None and node == base_node and output.name == 'Alpha'
+
+    if is_base_alpha(alpha):
+        return None
+    node, _ = _source_node(alpha)
+    if node is not None and node.type == 'MATH':
+        first, second = node.inputs[0], node.inputs[1]
+        if node.operation == 'ROUND' and is_base_alpha(first):
+            return 0.5
+        if node.operation == 'GREATER_THAN' and is_base_alpha(first) and not second.is_linked:
+            return float(second.default_value)
+        if node.operation == 'SUBTRACT' and not first.is_linked and first.default_value == 1 and second.is_linked:
+            inner, _ = _source_node(second)  # 1 - (alpha < cutoff)
+            if (inner.type == 'MATH' and inner.operation == 'LESS_THAN' and is_base_alpha(inner.inputs[0]) and
+                    not inner.inputs[1].is_linked):
+                return float(inner.inputs[1].default_value)
+    raise NeedsBaking(f"{material.name}: linked opacity needs material baking")
 
 
 def _validate_image(image):
@@ -187,7 +298,19 @@ def _validate_image(image):
         raise ExportError(f"{image.name}: image pixels are unavailable; reload or pack the image")
 
 
-def _material_skins(material, uv_name):
+def _principled(material):
+    """The Principled BSDF feeding the active output, or None."""
+    if not material or not material.use_nodes:
+        return None
+    outputs = [n for n in material.node_tree.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output]
+    shader, _ = _source_node(outputs[0].inputs['Surface']) if outputs else (None, None)
+    return shader if shader is not None and shader.type == 'BSDF_PRINCIPLED' else None
+
+
+def _resolve_material(material, uv_name):
+    """Skins of a material whose textures can be used as authored: source images
+    with the mesh's own UVs. Raises NeedsBaking when a channel needs evaluation."""
+    uv = _UVSource()
     if material and material.quiver_md5.skins:
         skins = []
         for i, skin in enumerate(material.quiver_md5.skins):
@@ -196,45 +319,206 @@ def _material_skins(material, uv_name):
             skins.append((_Texture(image=skin.diffuse), _Texture(image=skin.fullbright) if skin.fullbright else None))
     else:
         color = tuple(material.diffuse_color) if material else (0.8, 0.8, 0.8, 1.0)
-        diffuse, fullbright, alpha_override = None, None, None
+        diffuse, fullbright, alpha_override, tint, cutoff = None, None, None, None, None
+        alpha_node = None
         if material and material.use_nodes:
-            outputs = [n for n in material.node_tree.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output]
-            shader, _ = _source_node(outputs[0].inputs['Surface']) if outputs else (None, None)
-            if shader is None or shader.type != 'BSDF_PRINCIPLED':
+            shader = _principled(material)
+            if shader is None:
                 raise NeedsBaking(f"{material.name}: this surface shader needs material baking or explicit MD5 skins")
             base = shader.inputs['Base Color']
-            diffuse = _image_from_socket(base, material, uv_name)
+            base_node, base_uv, tint = _tinted_image(base, material, uv_name)
+            diffuse = base_node.image if base_node else None
+            if base_node:
+                uv = base_uv
             color = tuple(base.default_value)
             alpha = shader.inputs['Alpha']
+            emission = shader.inputs.get('Emission Color') or shader.inputs.get('Emission')
+            alpha_node = base_node
+            if alpha.is_linked and base_node is None and emission is not None:
+                # A plain base colour can take its coverage from the emission image: a lit sign or screen.
+                alpha_node = _tinted_image(emission, material, uv_name)[0]
             if alpha.is_linked:
-                base_node, _ = _source_node(base)
-                alpha_node, alpha_output = _source_node(alpha)
-                if not diffuse or alpha_node != base_node or alpha_output.name != 'Alpha':
-                    raise NeedsBaking(f"{material.name}: linked opacity needs material baking")
+                cutoff = _alpha_cutoff(alpha, alpha_node, material)
             else:
                 alpha_override = float(alpha.default_value)
                 color = (*color[:3], alpha_override)
-            emission = shader.inputs.get('Emission Color') or shader.inputs.get('Emission')
             strength = shader.inputs.get('Emission Strength')
             if emission and (strength is None or strength.is_linked or strength.default_value != 0):
+                glow_node, glow_uv, glow_tint = _tinted_image(emission, material, uv_name)
+                if glow_node:
+                    if base_node and glow_uv != uv:
+                        raise NeedsBaking(f"{material.name}: emission and base colour use different UVs")
+                    uv = glow_uv
+                mask = None
                 if strength and strength.is_linked:
-                    raise NeedsBaking(f"{material.name}: linked emission strength needs material baking")
-                glow_image = _image_from_socket(emission, material, uv_name)
-                if glow_image:
-                    if strength and strength.default_value != 1:
-                        raise NeedsBaking(f"{material.name}: emission intensity needs material baking")
-                    fullbright = _Texture(image=glow_image, alpha=1.0)
-                elif any(v > 0 for v in emission.default_value[:3]):
-                    intensity = strength.default_value if strength else 1
-                    fullbright = _Texture(color=tuple(v * intensity for v in emission.default_value[:3]) + (1.0,))
-        skins = [(_Texture(image=diffuse, alpha=alpha_override) if diffuse else _Texture(color=color), fullbright)]
+                    # A strength read from one channel of an image on the surface's own UVs
+                    # (an emission mask) scales the glow texel by texel; anything else is baked.
+                    mask = _data_image(strength, material, uv_name, uv)
+                    if mask is None:
+                        raise NeedsBaking(f"{material.name}: linked emission strength needs material baking")
+                # A constant strength is part of the glow's colour. The glow is an 8-bit image,
+                # so light brighter than white is cut off there, as it is in a bake.
+                intensity = float(strength.default_value) if strength and not mask else 1.0
+                # The glow's alpha is how much of the surface is there to glow: the engine's lighting
+                # weighs emission by it, so a mostly clear card must not shine from all of its area.
+                covered_by = alpha_node.image if alpha_override is None and alpha_node is not None else None
+                glow_color = tuple(v * intensity for v in emission.default_value[:3])
+                if glow_node:
+                    if intensity != 1.0:
+                        glow_tint = tuple(v * intensity for v in (glow_tint or (1.0, 1.0, 1.0)))
+                    fullbright = _Texture(
+                        image=glow_node.image, mask=mask, tint=glow_tint, cutoff=cutoff if covered_by else None,
+                        alpha=None if covered_by else (1.0 if alpha_override is None else alpha_override),
+                        alpha_from=covered_by if covered_by not in (None, glow_node.image) else None)
+                elif any(v > 0 for v in glow_color) and covered_by and mask is None:
+                    fullbright = _Texture(image=covered_by, fill=glow_color, cutoff=cutoff)
+                elif any(v > 0 for v in glow_color):
+                    fullbright = _Texture(color=glow_color + (1.0,), mask=mask)
+        if diffuse:
+            skin = _Texture(image=diffuse, alpha=alpha_override, tint=tint, cutoff=cutoff)
+        elif alpha_override is None and alpha_node is not None:
+            skin = _Texture(image=alpha_node.image, fill=tuple(color[:3]), cutoff=cutoff)
+        else:
+            skin = _Texture(color=color)
+        skins = [(skin, fullbright)]
     if not 1 <= len(skins) <= 32:
         raise ExportError("vkQuake supports 1 to 32 contiguous skins per surface")
     for pair in skins:
         for texture in pair:
             if texture and texture.image:
                 _validate_image(texture.image)
-    return tuple(skins)
+    return _Resolved(tuple(skins), uv)
+
+
+def _material_skins(material, uv_name):
+    return _resolve_material(material, uv_name).skins
+
+
+# OpenPBR Surface defaults, for leaving unchanged parameters out of the file.
+_OPENPBR_DEFAULTS = {
+    'base_diffuse_roughness': 0.0, 'specular_color': (1.0, 1.0, 1.0), 'specular_roughness_anisotropy': 0.0,
+    'coat_weight': 0.0, 'coat_roughness': 0.0, 'coat_ior': 1.6, 'coat_color': (1.0, 1.0, 1.0),
+    'fuzz_weight': 0.0, 'fuzz_roughness': 0.5, 'fuzz_color': (1.0, 1.0, 1.0),
+    'subsurface_weight': 0.0, 'transmission_weight': 0.0, 'normal_scale': 1.0,
+}
+
+
+def _data_image(socket, material, uv_name, uv):
+    """(image, channel) when a scalar input reads one channel of an image that
+    shares the surface's UVs; None otherwise."""
+    node, output = _source_node(socket)
+    channel = 0
+    if node is not None and node.type in {'SEPARATE_COLOR', 'SEPRGB', 'SEPARATE_RGB'}:
+        if getattr(node, 'mode', 'RGB') != 'RGB':
+            return None
+        channel = {'Red': 0, 'Green': 1, 'Blue': 2, 'R': 0, 'G': 1, 'B': 2}.get(output.name)
+        socket = node.inputs[0]
+    try:
+        image, name, image_uv = _image_node(socket, material, uv_name, outputs=('Color', 'Alpha'))
+        if image is None or channel is None or image_uv != uv:
+            return None
+        _validate_image(image.image)
+    except ExportError:
+        return None
+    return image.image, 3 if name == 'Alpha' else channel
+
+
+def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
+    """Principled BSDF as an OpenPBR Surface material for vkQuake's r_openpbr.
+    Returns (text, normal map texture, ORM texture), or None for a material
+    without a Principled BSDF, which keeps the engine's plain shading.
+
+    Base Color is the skin itself and emission the fullbright skin; neither is
+    repeated here. With maps False (a baked surface, whose UVs are not the
+    source images') linked inputs fall back to their unlinked values."""
+    shader = _principled(material)
+    if shader is None:
+        return None
+    lines, ignored = [f'// {material.name}: exported from its Principled BSDF'], []
+
+    def scalar(name, fallback=None):
+        socket = shader.inputs.get(name)
+        if socket is None:
+            return fallback
+        if socket.is_linked:
+            ignored.append(name)
+        return float(socket.default_value)
+
+    def color(name):
+        socket = shader.inputs.get(name)
+        if socket is None or not hasattr(socket.default_value, '__len__'):
+            return None
+        if socket.is_linked:
+            ignored.append(name)
+        return tuple(float(v) for v in socket.default_value[:3])
+
+    def emit(name, value):
+        default = _OPENPBR_DEFAULTS.get(name)
+        if value is None:
+            return
+        if isinstance(value, tuple):
+            if default is None or any(abs(a - b) > 1e-6 for a, b in zip(value, default)):
+                lines.append(f'{name} ' + ' '.join(f'{v:.6g}' for v in value))
+        elif default is None or abs(value - default) > 1e-6:
+            lines.append(f'{name} {value:.6g}')
+
+    channels, multipliers = [1.0, 1.0, 1.0], {}
+    for name, parameter, index in (('Roughness', 'specular_roughness', 1), ('Metallic', 'base_metalness', 2)):
+        socket = shader.inputs[name]
+        source = _data_image(socket, material, uv_name, uv) if maps and socket.is_linked else None
+        if source:
+            channels[index], multipliers[parameter] = source, 1.0
+        else:
+            if socket.is_linked:
+                ignored.append(name)
+            multipliers[parameter] = float(socket.default_value)
+    emit('base_metalness', multipliers['base_metalness'])
+    emit('specular_roughness', multipliers['specular_roughness'])
+    emit('specular_ior', scalar('IOR', 1.5))
+    # Blender's level 0.5 is the reflectance of the IOR; OpenPBR's weight 1 is.
+    emit('specular_weight', 2.0 * scalar('Specular IOR Level', 0.5))
+    emit('specular_color', color('Specular Tint'))
+    emit('specular_roughness_anisotropy', scalar('Anisotropic'))
+    emit('base_diffuse_roughness', scalar('Diffuse Roughness'))
+    emit('coat_weight', scalar('Coat Weight'))
+    if scalar('Coat Weight', 0.0) > 0:
+        emit('coat_roughness', scalar('Coat Roughness'))
+        emit('coat_ior', scalar('Coat IOR'))
+        emit('coat_color', color('Coat Tint'))
+    emit('fuzz_weight', scalar('Sheen Weight'))
+    if scalar('Sheen Weight', 0.0) > 0:
+        emit('fuzz_roughness', scalar('Sheen Roughness'))
+        emit('fuzz_color', color('Sheen Tint'))
+    thickness = scalar('Thin Film Thickness', 0.0)  # nanometres
+    if thickness > 0:
+        lines += ['thin_film_weight 1', f'thin_film_thickness {thickness / 1000.0:.6g}']
+        emit('thin_film_ior', scalar('Thin Film IOR'))
+    emit('subsurface_weight', scalar('Subsurface Weight'))
+    emit('transmission_weight', scalar('Transmission Weight'))
+    if not material.quiver_md5.casts_shadow:
+        lines.append('casts_shadow 0')
+
+    normal, orm = None, None
+    socket = shader.inputs['Normal']
+    if socket.is_linked:
+        node, _ = _source_node(socket)
+        strength = node.inputs.get('Strength') if node is not None else None
+        source = None
+        if (maps and node is not None and node.type == 'NORMAL_MAP' and node.space == 'TANGENT' and
+                strength is not None and not strength.is_linked):
+            source = _data_image(node.inputs['Color'], material, uv_name, uv)
+        if source and source[1] == 0:
+            normal = _Texture(image=source[0])
+            lines.append(f'normal_map {shader_stem}_normal')
+            emit('normal_scale', float(strength.default_value))
+        else:
+            ignored.append('Normal')
+    if any(not isinstance(channel, float) for channel in channels):
+        orm = _Texture(channels=tuple(channels))
+        lines.append(f'orm_map {shader_stem}_orm')
+    if ignored:
+        warnings.add(f"{material.name}: OpenPBR material uses the unlinked value of " + ', '.join(sorted(set(ignored))))
+    return '\n'.join(lines) + '\n', normal, orm
 
 
 def _skin_stem(filepath, material, index, prefix):
@@ -253,7 +537,8 @@ def _skin_stem(filepath, material, index, prefix):
     return shader, basename
 
 
-def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefix, warnings, material_skins):
+def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefix, warnings, material_skins,
+             export_materials=True, export_normals=True):
     if rig:
         joints, inverses, deform = _skeleton(rig, conversion)
     else:
@@ -275,6 +560,9 @@ def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefi
             if not mesh.polygons:
                 raise ExportError(f"{obj.name}: mesh has no non-degenerate faces to export")
             mesh.calc_loop_triangles()
+            # Corner normals carry custom normals, sharp edges and flat faces as authored.
+            corner_normals = mesh.corner_normals if export_normals else None
+            normal_matrix = matrix.to_3x3().inverted().transposed()
             # Unconnected image Vector inputs and Texture Coordinate UV nodes
             # use the render UV map, which can differ from the editing map.
             uv_layer = next((layer for layer in mesh.uv_layers if layer.active_render), mesh.uv_layers.active)
@@ -290,12 +578,38 @@ def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefi
                 # copied custom skin properties may lag edits made since the
                 # last dependency-graph update. Read live settings from the ID.
                 material = material.original if material else None
-                skins, baked_uvs = material_skins(obj, mesh, material_index, material,
-                                                  uv_layer.name if uv_layer else None)
+                if material is not None and material.quiver_md5.exclude:
+                    continue
+                uv_name = uv_layer.name if uv_layer else None
+                skins, baked_uvs, uv_source = material_skins(obj, mesh, material_index, material, uv_name)
                 if baked_uvs is not None and len(baked_uvs) != len(mesh.loops):
                     raise ExportError(f"{obj.name}: generated bake UVs do not match exported mesh topology")
+                # Textures are used with the UVs they were authored for: the
+                # coordinates are exported as they are, repeats included.
+                surface_uv = uv_layer
+                if baked_uvs is None and uv_source.uv_map is not None:
+                    surface_uv = mesh.uv_layers.get(uv_source.uv_map)
+                    if surface_uv is None:
+                        raise ExportError(f"{obj.name}: material {material.name} reads missing UV map {uv_source.uv_map}")
                 skin_counts.append(len(skins))
                 shader, basename = _skin_stem(filepath, material, len(surfaces), prefix)
+                extras = {}
+                if export_materials and material is not None:
+                    pbr = _material_openpbr(material, uv_name, uv_source, f'{shader}_00_00', warnings, maps=baked_uvs is None)
+                    if pbr is not None:
+                        text, normal, orm = pbr
+                        # The engine looks for the material beside each skin texture.
+                        for skin_index in range(len(skins)):
+                            extras[f'{basename}_{skin_index:02d}_00.openpbr'] = _Texture(text=text)
+                        if normal:
+                            extras[f'{basename}_00_00_normal.png'] = normal
+                        if orm:
+                            extras[f'{basename}_00_00_orm.png'] = orm
+                for name, texture in extras.items():
+                    previous = texture_files.get(name)
+                    if previous and previous != texture:
+                        raise ExportError(f"Texture Stem collision: {basename}; choose a unique stem for each material")
+                    texture_files[name] = texture
                 for skin_index, (diffuse, glow) in enumerate(skins):
                     for suffix, texture in (('', diffuse), ('_glow', glow)):
                         if texture is None:
@@ -313,15 +627,24 @@ def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefi
                         continue
                     for loop_index in triangle.loops:
                         vertex_index = mesh.loops[loop_index].vertex_index
-                        uv = tuple(baked_uvs[loop_index] if baked_uvs is not None else uv_layer.data[loop_index].uv)
-                        key = (vertex_index, uv)
+                        uv = (tuple(baked_uvs[loop_index]) if baked_uvs is not None else
+                              uv_source.apply(surface_uv.data[loop_index].uv))
+                        normal = None
+                        if corner_normals is not None:
+                            direction = normal_matrix @ corner_normals[loop_index].vector
+                            if direction.length_squared > 0:
+                                direction.normalize()
+                            else:
+                                direction = (matrix.to_3x3() @ mesh.polygons[triangle.polygon_index].normal).normalized()
+                            normal = tuple(round(value, 6) for value in direction)
+                        key = (vertex_index, uv, normal)
                         if key not in lookup:
                             vertex = mesh.vertices[vertex_index]
                             position = matrix @ vertex.co
                             weights = (_weights(obj, vertex, position, inverses, groups, warnings) if rig else
                                        (Weight(0, 1.0, tuple(position)),))
                             lookup[key] = len(vertices)
-                            vertices.append(Vertex((uv[0], 1.0 - uv[1]), weights))
+                            vertices.append(Vertex((uv[0], 1.0 - uv[1]), weights, normal))
                         indices.append(lookup[key])
                     if determinant > 0:
                         indices[1], indices[2] = indices[2], indices[1]
@@ -335,6 +658,8 @@ def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefi
                 bpy.data.meshes.remove(mesh)
     if len(set(skin_counts)) > 1:
         raise ExportError("All surfaces must define the same number of skins; add matching variants to each material")
+    if not surfaces:
+        raise ExportError("Every face uses a material that is left out of the export")
     return Model(joints, tuple(surfaces)), texture_files
 
 
@@ -354,22 +679,145 @@ def _solid_png(path, color):
                      chunk(b'IDAT', zlib.compress(b'\x00' + rgba)) + chunk(b'IEND', b''))
 
 
+def _image_pixels(image):
+    """Rows of RGBA floats, bottom row first, in the image's own encoding."""
+    import numpy
+    pixels = numpy.empty(len(image.pixels), dtype=numpy.float32)
+    image.pixels.foreach_get(pixels)
+    return pixels.reshape(image.size[1], image.size[0], 4)
+
+
+def _resized(pixels, width, height):
+    """Rows of pixels at another size, by nearest texel."""
+    import numpy
+    if pixels.shape[:2] == (height, width):
+        return pixels
+    rows = (numpy.arange(height) * pixels.shape[0] // height).clip(0, pixels.shape[0] - 1)
+    columns = (numpy.arange(width) * pixels.shape[1] // width).clip(0, pixels.shape[1] - 1)
+    return pixels[rows][:, columns]
+
+
+def _save_data_map(path, channels):
+    """Pack image channels and constants into the R, G and B of one data PNG."""
+    import numpy
+    images = [entry[0] for entry in channels if not isinstance(entry, float)]
+    width, height = images[0].size
+    packed = numpy.ones((height, width, 4), dtype=numpy.float32)
+    for index, entry in enumerate(channels):
+        if isinstance(entry, float):
+            packed[..., index] = min(1.0, max(0.0, entry))
+            continue
+        image, channel = entry
+        _validate_image(image)
+        packed[..., index] = _resized(_image_pixels(image), width, height)[..., channel]
+    temporary = bpy.data.images.new('__quiver_md5_export', width=width, height=height, alpha=True)
+    try:
+        temporary.colorspace_settings.name = 'Non-Color'
+        temporary.alpha_mode = 'STRAIGHT'
+        temporary.pixels.foreach_set(packed.ravel())
+        temporary.file_format = 'PNG'
+        temporary.filepath_raw = str(path)
+        temporary.save()
+    finally:
+        bpy.data.images.remove(temporary)
+    if not path.is_file():
+        raise ExportError(f"Failed to save data map {path.name}")
+
+
+def _tint_pixels(pixels, tint, encoded):
+    """Multiply colours by a scene-linear factor: one number for each of R, G and B,
+    or one array of them with a value per pixel. Byte images hold sRGB values."""
+    import numpy
+    rgb = pixels[0::4], pixels[1::4], pixels[2::4]
+    for channel, value in zip(rgb, tint):
+        value = numpy.asarray(value, dtype=numpy.float32)
+        if not encoded:
+            channel *= value
+            continue
+        linear = numpy.where(channel <= 0.04045, channel / 12.92, ((channel + 0.055) / 1.055) ** 2.4) * value
+        channel[:] = numpy.where(linear <= 0.0031308, linear * 12.92, 1.055 * numpy.clip(linear, 0, None) ** (1 / 2.4) - 0.055)
+
+
+def _mask_values(mask, width, height):
+    """One value per pixel of a width x height image, from a channel of the mask image."""
+    import numpy
+    image, channel = mask
+    _validate_image(image)
+    values = _resized(_image_pixels(image), width, height)[..., channel]
+    return numpy.clip(numpy.nan_to_num(values), 0, None).ravel()
+
+
+def _save_masked_color(path, color, mask):
+    """A constant scene-linear colour times a mask channel, as an sRGB PNG the size of the mask."""
+    import numpy
+    if len(color) != 4 or not all(math.isfinite(v) for v in color):
+        raise ExportError("Material color must contain four finite values")
+    width, height = mask[0].size
+    pixels = numpy.ones(width * height * 4, dtype=numpy.float32)
+    values = _mask_values(mask, width, height)
+    for index in range(3):
+        linear = max(0.0, color[index]) * values
+        pixels[index::4] = numpy.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055)
+    temporary = bpy.data.images.new('__quiver_md5_export', width=width, height=height, alpha=True)
+    try:
+        temporary.alpha_mode = 'STRAIGHT'
+        temporary.pixels.foreach_set(pixels)
+        temporary.file_format = 'PNG'
+        temporary.filepath_raw = str(path)
+        temporary.save()
+    finally:
+        bpy.data.images.remove(temporary)
+    if not path.is_file():
+        raise ExportError(f"Failed to save emission texture {path.name}")
+
+
 def _save_texture(path, texture):
+    if texture.text is not None:
+        path.write_text(texture.text, encoding='utf-8', newline='\n')
+        return
+    if texture.channels is not None:
+        _save_data_map(path, texture.channels)
+        return
     if texture.path is not None:
         shutil.copyfile(texture.path, path)
         return
-    if texture.image is None:
+    if texture.image is None and texture.mask is None:
         _solid_png(path, texture.color)
+        return
+    if texture.image is None:
+        _save_masked_color(path, texture.color, texture.mask)
         return
     source = texture.image
     # Copy pixels explicitly: Image.copy() can omit unsaved edits to the buffer.
     # Keeping the source image untouched also preserves packed/filepath state.
-    pixels = array('f', [0.0]) * len(source.pixels)
+    import numpy
+    pixels = numpy.empty(len(source.pixels), dtype=numpy.float32)
     source.pixels.foreach_get(pixels)
+    encoded = not source.is_float and source.colorspace_settings.name == 'sRGB'
+    if texture.fill is not None:
+        if len(texture.fill) != 3 or not all(math.isfinite(v) for v in texture.fill):
+            raise ExportError(f"{source.name}: fill colour must be three finite values")
+        for index, value in enumerate(texture.fill):
+            value = max(0.0, value)
+            if encoded:
+                value = value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+            pixels[index::4] = min(1.0, value)
+    if texture.tint is not None:
+        if len(texture.tint) != 3 or not all(math.isfinite(v) and v >= 0 for v in texture.tint):
+            raise ExportError(f"{source.name}: colour factor must be three finite, non-negative values")
+        _tint_pixels(pixels, texture.tint, encoded)
+    if texture.mask is not None:
+        _tint_pixels(pixels, (_mask_values(texture.mask, source.size[0], source.size[1]),) * 3, encoded)
+    if texture.alpha_from is not None:
+        pixels[3::4] = _mask_values((texture.alpha_from, 3), source.size[0], source.size[1])
+    if texture.cutoff is not None:
+        if not math.isfinite(texture.cutoff):
+            raise ExportError(f"{source.name}: alpha cutoff must be finite")
+        pixels[3::4] = (pixels[3::4] >= texture.cutoff).astype(numpy.float32)
     if texture.alpha is not None:
         if not math.isfinite(texture.alpha) or not 0 <= texture.alpha <= 1:
             raise ExportError(f"{source.name}: opacity must be finite and between zero and one")
-        pixels[3::4] = array('f', [texture.alpha]) * (len(pixels) // 4)
+        pixels[3::4] = texture.alpha
     temporary = bpy.data.images.new('__quiver_md5_export', width=source.size[0], height=source.size[1],
                                     alpha=True, float_buffer=source.is_float)
     try:
@@ -396,7 +844,8 @@ def _previous_textures(filepath, manifest_name):
         names = data['textures']
         if (data['version'] != 1 or data['mesh'] != filepath.name or not isinstance(names, list) or
                 not all(isinstance(name, str) and
-                        re.fullmatch(r'[A-Za-z0-9_-]+_[0-9]{2}_00(?:_glow)?\.png', name) for name in names)):
+                        re.fullmatch(r'[A-Za-z0-9_-]+_[0-9]{2}_00(?:(?:_glow|_normal|_orm)?\.png|\.openpbr)', name)
+                        for name in names)):
             raise ValueError('invalid manifest')
         return set(names)
     except (KeyError, TypeError, ValueError) as exc:
@@ -437,14 +886,20 @@ def _publish(staging, target, names, obsolete=()):
 
 def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NEG_Y',
            export_rig=False, apply_modifiers=True, texture_prefix='progs', copy_textures=True,
-           bake_mode='AUTO', bake_size=2048, bake_margin=8, bake_samples=16,
+           bake_mode='OFF', bake_size=2048, bake_margin=8, bake_samples=16,
            bake_uv_mode='AUTO', bake_size_mode='AUTO', bake_texel_density=DEFAULT_DENSITY,
-           bake_min_size=64, bake_max_size=2048, force_rebake=False, bake_cache_dir=''):
+           bake_min_size=64, bake_max_size=2048, force_rebake=False, bake_cache_dir='',
+           export_materials=True, export_normals=True):
     """Write .md5mesh, one-frame .md5anim, and adjacent Quake-named PNG skins.
 
     ``texture_prefix`` describes the eventual directory inside the game/mod;
     it never changes the disk destination selected in the file browser.
-    AUTO bakes material channels that cannot be represented by direct images.
+
+    Materials export as authored by default: source images with the mesh's own
+    UVs, which may repeat outside the 0-1 tile. ``export_materials`` also writes
+    each Principled BSDF as an OpenPBR material (.openpbr) with its normal and
+    roughness/metalness maps. Baking is the legacy path for materials that have
+    no source image: AUTO bakes those onto generated UVs, ALWAYS bakes all.
     Explicit per-material skin lists always take precedence over baking.
 
     ``bake_size_mode`` AUTO sizes each bake from its surface area at
@@ -479,12 +934,13 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
             if material and material.quiver_md5.skins:
                 if uv_name is None:
                     raise ExportError(f"{obj.name}: explicit skin images require an existing UV map")
-                return _material_skins(material, uv_name), None
+                return _material_skins(material, uv_name), None, _UVSource()
             if uv_name is None and (bake_mode == 'OFF' or bake_uv_mode == 'EXISTING'):
                 raise ExportError(f"{obj.name}: add and unwrap a UV map or enable Automatic Bake UVs")
             if uv_name is not None and (bake_mode != 'ALWAYS' or not material or not material.use_nodes):
                 try:
-                    return _material_skins(material, uv_name), None
+                    resolved = _resolve_material(material, uv_name)
+                    return resolved.skins, None, resolved.uv
                 except NeedsBaking:
                     if bake_mode == 'OFF':
                         raise
@@ -499,17 +955,20 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
                                      margin=bake_margin, samples=bake_samples, uv_mode=bake_uv_mode,
                                      apply_modifiers=apply_modifiers, scale=scale, force=force_rebake)
             baked = baker.bake(obj, mesh, material_index, material, uv_name)
-            return ((_Texture(path=baked.diffuse), _Texture(path=baked.glow) if baked.glow else None),), baked.uvs
+            return (((_Texture(path=baked.diffuse), _Texture(path=baked.glow) if baked.glow else None),), baked.uvs,
+                    _UVSource())
 
         result = _export_bundle(context, filepath, selected_only, scale, forward_axis, export_rig,
-                                apply_modifiers, texture_prefix, copy_textures, material_skins, warnings)
+                                apply_modifiers, texture_prefix, copy_textures, material_skins, warnings,
+                                export_materials and copy_textures, export_normals)
         if baker is None:
             return result
         return replace(result, warnings=tuple(sorted({*result.warnings, *baker.finish()})), bakes=tuple(baker.records))
 
 
 def _export_bundle(context, filepath, selected_only, scale, forward_axis, export_rig,
-                   apply_modifiers, texture_prefix, copy_textures, material_skins, warnings):
+                   apply_modifiers, texture_prefix, copy_textures, material_skins, warnings, export_materials=True,
+                   export_normals=True):
     if context.mode != 'OBJECT':
         raise ExportError("Switch to Object Mode before exporting")
     if not filepath:
@@ -533,7 +992,7 @@ def _export_bundle(context, filepath, selected_only, scale, forward_axis, export
                         modifier.show_viewport = False
             context.view_layer.update()
         model, texture_files = _extract(context, objects, filepath, conversion, rig, apply_modifiers,
-                                        prefix, warnings, material_skins)
+                                        prefix, warnings, material_skins, export_materials, export_normals)
         mesh_text = md5.mesh_text(model)
         anim_text = md5.bind_animation_text(model)
     finally:

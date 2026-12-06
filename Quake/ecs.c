@@ -24,6 +24,11 @@ struct ecs_world_s
     uint64_t id;
     uint32_t capacity;
     uint32_t component_count;
+    /* One past the highest slot ever spawned. Slots from here on have never
+     * been written: not alive, no components, and at generation one whatever
+     * their zeroed memory says. Nothing looks at them, so a world with room
+     * for a million entities and a hundred in use touches a hundred. */
+    uint32_t used;
     size_t bytes_allocated;
     ecs_slot_t *slots;
     ecs_storage_t components[ECS_MAX_COMPONENTS];
@@ -49,8 +54,6 @@ ecs_world_t *ECS_CreateWorld(uint32_t capacity)
     world->id = ecs_next_world_id++;
     world->bytes_allocated = sizeof(*world) + (size_t)capacity * sizeof(*world->slots);
     world->capacity = capacity;
-    for (uint32_t i = 0; i < capacity; ++i)
-        world->slots[i].generation = 1;
     return world;
 }
 
@@ -91,13 +94,13 @@ ecs_component_t ECS_Register(ecs_world_t *world, size_t size)
 
 bool ECS_Alive(const ecs_world_t *world, ecs_entity_t entity)
 {
-    return world && entity.world == world->id && entity.index < world->capacity &&
+    return world && entity.world == world->id && entity.index < world->used &&
            world->slots[entity.index].alive && world->slots[entity.index].generation == entity.generation;
 }
 
 ecs_entity_t ECS_At(const ecs_world_t *world, uint32_t index)
 {
-    if (!world || index >= world->capacity || !world->slots[index].alive)
+    if (!world || index >= world->used || !world->slots[index].alive)
         return ecs_invalid_entity;
     ecs_entity_t entity = {world->id, index, world->slots[index].generation};
     return entity;
@@ -105,7 +108,12 @@ ecs_entity_t ECS_At(const ecs_world_t *world, uint32_t index)
 
 ecs_entity_t ECS_Spawn(ecs_world_t *world, uint32_t index)
 {
-    if (!world || index >= world->capacity || !world->slots[index].generation)
+    if (!world || index >= world->capacity)
+        return ecs_invalid_entity;
+    /* First use of this slot and of any below it that were skipped. */
+    while (world->used <= index)
+        world->slots[world->used++].generation = 1;
+    if (!world->slots[index].generation)
         return ecs_invalid_entity;
     world->slots[index].alive = true;
     return ECS_At(world, index);
@@ -161,8 +169,8 @@ void *ECS_NextComponentUntil(const ecs_world_t *world, uint32_t start, uint32_t 
         *out_index = ECS_INVALID_INDEX;
     if (!world || component >= world->component_count)
         return NULL;
-    if (end > world->capacity)
-        end = world->capacity;
+    if (end > world->used)
+        end = world->used;
     const uint64_t mask = ECS_MASK(component);
     for (uint32_t i = start; i < end; ++i)
     {
@@ -186,7 +194,7 @@ void *ECS_NextComponentRun(const ecs_world_t *world, uint32_t start, uint32_t en
     if (out_count) *out_count = 0;
     if (out_stride) *out_stride = 0;
     if (!world || component >= world->component_count) return NULL;
-    if (end > world->capacity) end = world->capacity;
+    if (end > world->used) end = world->used;
     const uint64_t mask = ECS_MASK(component);
     uint32_t first = start;
     while (first < end && (!world->slots[first].alive || !(world->slots[first].components & mask)))
@@ -207,7 +215,7 @@ void *ECS_NextComponentEntityUntil(const ecs_world_t *world, uint32_t start, uin
 {
     if (out_entity) *out_entity = ecs_invalid_entity;
     if (!world || component >= world->component_count) return NULL;
-    if (end > world->capacity) end = world->capacity;
+    if (end > world->used) end = world->used;
     const uint64_t mask = ECS_MASK(component);
     for (uint32_t i = start; i < end; ++i)
     {
@@ -226,8 +234,8 @@ uint32_t ECS_NextUntil(const ecs_world_t *world, uint32_t start, uint32_t end, u
 {
     if (!world)
         return ECS_INVALID_INDEX;
-    if (end > world->capacity)
-        end = world->capacity;
+    if (end > world->used)
+        end = world->used;
     for (uint32_t i = start; i < end; ++i)
     {
         const ecs_slot_t *slot = &world->slots[i];
@@ -240,4 +248,45 @@ uint32_t ECS_NextUntil(const ecs_world_t *world, uint32_t start, uint32_t end, u
 uint32_t ECS_Next(const ecs_world_t *world, uint32_t start, uint64_t required_mask)
 {
     return ECS_NextUntil(world, start, UINT32_MAX, required_mask);
+}
+
+uint32_t ECS_NextMatchUntil(const ecs_world_t *world, uint32_t start, uint32_t end,
+                            uint64_t required_mask, uint64_t excluded_mask)
+{
+    if (!world)
+        return ECS_INVALID_INDEX;
+    if (end > world->used)
+        end = world->used;
+    for (uint32_t i = start; i < end; ++i)
+    {
+        const ecs_slot_t *slot = &world->slots[i];
+        if (slot->alive && (slot->components & required_mask) == required_mask && !(slot->components & excluded_mask))
+            return i;
+    }
+    return ECS_INVALID_INDEX;
+}
+
+void *ECS_SlotComponent(const ecs_world_t *world, uint32_t index, ecs_component_t component)
+{
+    if (!world || index >= world->used || component >= world->component_count ||
+        !world->slots[index].alive || !(world->slots[index].components & ECS_MASK(component)))
+        return NULL;
+    const ecs_storage_t *storage = &world->components[component];
+    return (char *)storage->data + (size_t)index * storage->stride;
+}
+
+uint64_t ECS_SlotMask(const ecs_world_t *world, uint32_t index)
+{
+    return world && index < world->used && world->slots[index].alive ? world->slots[index].components : 0;
+}
+
+uint32_t ECS_Count(const ecs_world_t *world, uint64_t required_mask)
+{
+    uint32_t count = 0;
+    if (!world)
+        return 0;
+    for (uint32_t i = 0; i < world->used; ++i)
+        if (world->slots[i].alive && (world->slots[i].components & required_mask) == required_mask)
+            ++count;
+    return count;
 }

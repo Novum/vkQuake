@@ -51,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define VM_EXERTION_GAIN 0.3f  // extra gait amplitude when spent
 
 #define VM_MIN_STEP_PERIOD 0.1f
+#define VM_MAX_BOB_SCALE	   4.0f // the most v_bob_intensity and v_bob_frequency are taken for
 #define VM_CADENCE_BASE	   0.72f // footfalls per cl_bobcycle at a standstill
 #define VM_CADENCE_RUN	   0.68f // additional footfalls per cl_bobcycle at run speed
 
@@ -113,6 +114,14 @@ float ViewMotion_StepRate (float speed, float bob_cycle)
 	return (VM_CADENCE_BASE + VM_CADENCE_RUN * ViewMotion_RunFraction (speed)) / ViewMotion_Clamp (bob_cycle, VM_MIN_STEP_PERIOD, 1e6f);
 }
 
+// The footfall period after v_bob_frequency: twice as often is half the period, and none is no gait at all.
+static float ViewMotion_Cycle (const view_motion_params_t *params)
+{
+	if (!(params->bob_cycle > 0.0f) || !(params->bob_frequency > 0.0f))
+		return 0.0f;
+	return ViewMotion_Clamp (params->bob_cycle, VM_MIN_STEP_PERIOD, 1e6f) / ViewMotion_Clamp (params->bob_frequency, 0.0f, VM_MAX_BOB_SCALE);
+}
+
 // One footfall per turn of phase, with the foot landing at phase 0. The second
 // harmonic sharpens the impact at the bottom and rounds the flight at the top,
 // which is what separates a stride from a sine wave. Bottoms out at -1 and peaks
@@ -144,7 +153,7 @@ void ViewMotion_Step (view_motion_state_t *state, const view_motion_params_t *pa
 	const float dt = input->dt < VM_MAX_STEP ? input->dt : VM_MAX_STEP;
 
 	// phases integrate by trapezoid so that accelerating is frame-rate independent too
-	const float old_step_speed = VM_PI * ViewMotion_StepRate (state->speed, params->bob_cycle) * state->ground;
+	const float old_step_speed = VM_PI * ViewMotion_StepRate (state->speed, ViewMotion_Cycle (params)) * state->ground;
 	const float old_breath_speed = VM_TAU * ViewMotion_BreathRate (state->breath_drive);
 
 	const bool	planted = input->active && input->on_ground && !input->in_water;
@@ -167,7 +176,7 @@ void ViewMotion_Step (view_motion_state_t *state, const view_motion_params_t *pa
 	// the jump above is a step in exertion; nothing visible reads exertion directly
 	ViewMotion_Approach (&state->breath_drive, state->exertion, VM_BREATH_LAG, dt);
 
-	const float new_step_speed = VM_PI * ViewMotion_StepRate (state->speed, params->bob_cycle) * state->ground;
+	const float new_step_speed = VM_PI * ViewMotion_StepRate (state->speed, ViewMotion_Cycle (params)) * state->ground;
 	const float new_breath_speed = VM_TAU * ViewMotion_BreathRate (state->breath_drive);
 	state->gait_phase = ViewMotion_WrapPhase (state->gait_phase + 0.5f * (old_step_speed + new_step_speed) * dt);
 	state->breath_phase = ViewMotion_WrapPhase (state->breath_phase + 0.5f * (old_breath_speed + new_breath_speed) * dt);
@@ -192,7 +201,10 @@ void ViewMotion_Pose (const view_motion_state_t *state, const view_motion_params
 	const float breath_roll = breath * roll_master * ViewMotion_Lerp (VM_BREATH_ROLL_REST, VM_BREATH_ROLL_SPENT, drive) * cosf (state->breath_phase);
 
 	// footfalls land at phase 0 (right) and pi (left)
-	const float stride = (params->bob_cycle > 0.0f) ? state->ground * ViewMotion_RunFraction (state->speed) : 0.0f;
+	// v_bob_intensity is how far a step moves the view, up and down and round: all of the gait and none of the breathing
+	const float stride = (ViewMotion_Cycle (params) > 0.0f)
+							 ? state->ground * ViewMotion_RunFraction (state->speed) * ViewMotion_Clamp (params->bob_intensity, 0.0f, VM_MAX_BOB_SCALE)
+							 : 0.0f;
 	const float step_phase = 2.0f * state->gait_phase;
 	const float body = master * ViewMotion_Clamp (params->gait, 0.0f, 3.0f) * stride * (1.0f + VM_EXERTION_GAIN * drive);
 	const float across = sinf (state->gait_phase);

@@ -358,6 +358,48 @@ size_t CL_ECSBytesAllocated (void);
 unsigned int CL_ECSBindingCount (void);
 /* Full frame-stable local visual array when the batch renderer owns it. */
 uint32_t CL_ECSVisualBatch (entity_t **entities);
+/* Puts the player's flashlight, if it is on, where this frame's view has
+ * it: `eye` and `view_angles` as drawn, `bob` the view's rise in units and
+ * `sway` its shift to the right. */
+void CL_PlaceFlashlight (const vec3_t eye, const vec3_t view_angles, float bob, float sway);
+/* The joints of an entity's ragdoll this frame, each in the world, if it has
+ * one of that many joints; else NULL. Good until the next relink. */
+/* Smoke as a volume: cl_volume.c. */
+void	 CL_Smoke_Init (void);
+void	 CL_Smoke_Run (void);
+void	 CL_Smoke_Stop (void); /* before a map is let go: nothing of it is looked at after */
+qboolean CL_Smoke_Replaces (void); /* the particles that were smoke are not made */
+void	 CL_Smoke_Puff (const vec3_t at, float radius, float thick, float warm, const vec3_t going, float burst);
+void	 CL_Smoke_Trail (const vec3_t start, const vec3_t end, qboolean rocket);
+void	 CL_Smoke_Explosion (const vec3_t at);
+void	 CL_Smoke_Dust (const vec3_t at, int count);
+void	 CL_Smoke_Muzzle (const vec3_t at, const vec3_t forward, float much); /* what a gun lets out when it is fired: `much` is 1 for a shotgun */
+struct cb_context_s;
+void CL_Smoke_Draw (struct cb_context_s *cbx);
+/* Clouds as a volume: cl_volume.c. */
+void	 CL_Clouds_Run (void);
+qboolean CL_Clouds_Ready (void); /* there are clouds to draw in the sky */
+/* Binds what the sky's shader needs for them after the sky's own texture: `flat` is the colour the map's own clouds are on the whole, and `behind` the sky behind them. */
+void CL_Clouds_Bind (struct cb_context_s *cbx, const float flat[3], const float behind[3]);
+/* Which way the sun is and how much of it comes through the clouds, 0 to 1, while a sky with clouds in it is being drawn. */
+qboolean CL_Clouds_Sun (vec3_t toward, float *through);
+/* How much grain smoke, clouds and flares have: none but in 8-bit colour. */
+float CL_Volume_Noise (void);
+/* The lens flares of the lights in view: r_flare.c. Drawn last of all. */
+void R_Flare_Init (void);
+void R_Flare_Gather (void); /* between frames: which surfaces give light */
+void R_Flare_Draw (struct cb_context_s *cbx);
+/* Blood as drops: cl_blood.c. */
+#define CL_BLOOD_MOST 2048
+void	  CL_Blood_Init (void);
+void	  CL_Blood_Splash (const vec3_t org, const vec3_t dir, int count);
+void	  CL_Blood_Trail (const vec3_t at, const vec3_t along);
+qboolean  CL_Blood_Replaces (void);
+void	  CL_Blood_Run (float seconds);
+uint32_t  CL_Blood_Count (void);
+entity_t *CL_Blood_Entity (uint32_t place);
+float CL_FlashlightCharge (void); /* how full the flashlight's battery is, 0 to 1 */
+const struct jointpose_s *CL_RagdollPose (const entity_t *e, int numjoints);
 
 void CL_Init (void);
 
@@ -385,6 +427,11 @@ typedef struct
 extern kbutton_t in_mlook, in_klook;
 extern kbutton_t in_strafe;
 extern kbutton_t in_speed;
+extern kbutton_t in_crouch, in_lean;
+extern float	 cl_lean_want[2]; /* how far the player is leaning as the mouse has it, to the right and up, -1 to 1 */
+qboolean		 CL_Leaning (void);
+void			 CL_LeanMouse (float right, float down, float seconds, float aim[2]);
+void			 CL_LeanSettle (float seconds, float aim[2]);
 
 void	 CL_InitInput (void);
 void	 CL_AccumulateCmd (void);

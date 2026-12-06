@@ -145,6 +145,22 @@ typedef struct
 #define NUM_BASIC_SPAWN_PARMS 16
 #define NUM_TOTAL_SPAWN_PARMS 64
 
+/* How a player holds itself: see sv_stance.h. All of it nought is a player
+ * standing upright and fresh. */
+typedef struct
+{
+	int		 buttons;				 /* what its last move asked for: SV_STANCE_ */
+	float	 spent;					 /* how much of its wind is gone, 0 to 1 */
+	qboolean crouched;
+	qboolean exact;					 /* moved as the box it is, not as the nearest hull */
+	float	 stand_top, stand_eye;	 /* its box's top and its eye's height when it stood */
+	float	 lifted;				 /* how far its feet came up when it crouched in the air */
+	float	 lean_want[2], lean[2];	 /* to the right and up, -1 to 1: asked for, and as it is */
+	vec3_t	 lean_offset;			 /* how far its eye is from where it would be */
+	qboolean shifted;				 /* its entity is where its shots come from, for its game code */
+	vec3_t	 shift;
+} sv_stance_t;
+
 typedef struct client_s
 {
 	qboolean active;   // false = client is free
@@ -174,6 +190,7 @@ typedef struct client_s
 
 	usercmd_t cmd;	   // movement
 	vec3_t	  wishdir; // intended motion calced from cmd
+	sv_stance_t stance;
 
 	sizebuf_t message; // can be added to at any time,
 					   // copied and clear once per frame
@@ -391,9 +408,12 @@ void SV_BroadcastPrintf (const char *fmt, ...) FUNC_PRINTF (1, 2);
 void SV_Physics (void);
 void SV_ECSStressTick (void);
 void SV_QuiverMapTick (void);
+#include "sv_ecs.h"
 /* Copies the current local scripted stress visuals, returning their total count.
+ * A size is the box the marker is drawn as, with the position at its middle,
+ * or zeroes for the model as it is. Either array may be NULL.
  * The caller must use the result on the host thread after the server tick. */
-uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, uint32_t capacity);
+uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, vec3_t *sizes, uint32_t capacity);
 /* Nonzero serial for a complete local snapshot, changing at every publish and
  * across map changes; zero means no complete snapshot is currently valid. */
 uint64_t SV_ECSStressVisualRevision (void);

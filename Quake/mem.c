@@ -50,6 +50,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 
 #ifndef _WIN32
+#include <sys/mman.h>
 #include <pthread.h>
 #endif
 
@@ -77,6 +78,39 @@ void Mem_Init ()
 		return;
 	max_thread_stack_alloc_size = (size_t)CLAMP (0ll, (int64_t)stacksize - THREAD_STACK_RESERVATION, MAX_STACK_ALLOC_SIZE);
 	pthread_attr_destroy (&attr);
+#endif
+}
+
+/*
+====================
+Mem_Reserve, Mem_Release
+
+Straight from the system, not the allocator: a block the allocator hands out
+again after a free is cleared by writing to all of it, which is what this is
+for avoiding.
+====================
+*/
+void *Mem_Reserve (const size_t size)
+{
+	if (!size)
+		return NULL;
+#ifdef _WIN32
+	return VirtualAlloc (NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+	void *ptr = mmap (NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	return ptr == MAP_FAILED ? NULL : ptr;
+#endif
+}
+
+void Mem_Release (void *ptr, const size_t size)
+{
+	if (!ptr)
+		return;
+#ifdef _WIN32
+	(void)size;
+	VirtualFree (ptr, 0, MEM_RELEASE);
+#else
+	munmap (ptr, size);
 #endif
 }
 

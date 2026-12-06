@@ -63,6 +63,10 @@ bool RC_ReceiverOccluded(ivec2 pixel,uvec2 id,float fragmentDepth)
         any(equal(id,uvec2(0))) || isnan(fragmentDepth) || isinf(fragmentDepth) || fragmentDepth<0.0 || fragmentDepth>1.0) return false;
     uvec2 front=RC_ResolveID(pixel);
     if(any(equal(front,uvec2(0))) || all(equal(front,id))) return false;
+    /* The same draw's adjacent triangle can be the one nearer at a shared
+     * edge. Culling against it cuts a dashed line of sky through the model;
+     * only another draw can prove this fragment is hidden. */
+    if(front.x==id.x) return false;
     float depth=RC_ResolveDepth(pixel);
     if(isnan(depth) || isinf(depth) || depth<0.0 || depth>1.0) return false;
     float margin=max(1e-7,max(abs(depth),abs(fragmentDepth))*1e-6);

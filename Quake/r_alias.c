@@ -26,10 +26,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "atomics.h"
 #include "radiance_graphics.h"
+#include "openpbr.h"
 #include "ecs_gpu_cull.h"
 #include "editor_model_preview.h"
 #include "radiance_receiver_model.h"
 
+extern cvar_t r_viewmodel_minlight; // how much of Quake's floor under the weapon's light is kept: none by default
 extern cvar_t r_drawflat, gl_fullbrights, r_lerpmodels, r_lerpmove, r_showtris; // johnfitz
 extern cvar_t r_lerpturn;
 extern cvar_t cl_gun_fovscale, cl_gun_x, cl_gun_y, cl_gun_z;
@@ -65,9 +67,11 @@ typedef struct
 {
 	vec3_t origin;
 	vec3_t light;
+	vec3_t stretch; /* along each world axis, about the origin */
 } alias_instance_t;
 
-COMPILE_TIME_ASSERT (alias_instance_size, sizeof (alias_instance_t) == 24);
+/* alias_instanced.vert, alias_ecs_cull.comp and r_ecs_gpu.c read this layout. */
+COMPILE_TIME_ASSERT (alias_instance_size, sizeof (alias_instance_t) == 36);
 
 /* Written by the preparation task and consumed after its dependency releases
  * the entity-draw task. GPU resources themselves are owned by the frame slot. */
@@ -143,6 +147,14 @@ static qboolean R_IsClientPlayerEntity (const entity_t *entity)
 	return offset % sizeof (*entity) == 0 && offset / sizeof (*entity) <= (uintptr_t)cl.maxclients;
 }
 
+/* Whether an entity is given the least light Quake gives a player's model,
+ * so that it is made out in the dark: a player, or what is never to be
+ * quite black. */
+static qboolean R_EntityHasLeastLight (const entity_t *entity)
+{
+	return R_IsClientPlayerEntity (entity) || (entity && entity->never_black);
+}
+
 /*
 =============
 GL_DrawAliasFrame -- ericw
@@ -158,14 +170,15 @@ Based on code by MH from RMQEngine
 */
 static void R_CaptureReceiverModel (rc_receiver_model_capture_t *capture,const cb_context_t *cbx,
 	const aliashdr_t *header,const VkBuffer *vertices,const VkDeviceSize *offsets,uint32_t vertex_count,
-	const VkDescriptorSet *sets,uint32_t set_count,uint32_t uniform_offset,uint32_t flags,float alpha,qboolean alpha_test,bool reuse_eligible)
+	const VkDescriptorSet *sets,uint32_t set_count,uint32_t uniform_offset,uint32_t flags,float alpha,qboolean alpha_test,bool reuse_eligible,
+	VkDescriptorSet material_set,bool two_sided)
 {
 	if(!capture)return;
 	rc_receiver_model_draw_t draw={.kind=header->poseverttype==PV_MD5?1u:header->poseverttype==PV_MD5_8?2u:0u,
 		.index_buffer=header->index_buffer,.index_count=(uint32_t)header->numindexes,.vertex_count=vertex_count,
 		.set_count=set_count,.uniform_offset=uniform_offset,.shader_flags=flags,.alpha=alpha,.alpha_test=alpha_test,.reuse_eligible=reuse_eligible,
 		.fallback_pipeline=cbx->current_pipeline.handle,.fallback_layout=cbx->current_pipeline.layout.handle,
-		.lighting_set=RCGraphics_FrameDescriptor()};
+		.lighting_set=RCGraphics_FrameDescriptor(),.material_set=OpenPBR_Active()?material_set:VK_NULL_HANDLE,.two_sided=two_sided};
 	memcpy(draw.vertices,vertices,vertex_count*sizeof(*vertices));memcpy(draw.vertex_offsets,offsets,vertex_count*sizeof(*offsets));
 	memcpy(draw.sets,sets,set_count*sizeof(*sets));memcpy(draw.constants,vulkan_globals.view_projection_matrix,16*sizeof(float));
 	float fog[4];Fog_GetColor(fog);memcpy(draw.constants+16,fog,3*sizeof(float));draw.constants[19]=Fog_GetDensity()/64.f;
@@ -180,7 +193,40 @@ static void GL_DrawAliasFrame (
 
 	// only enable alpha management if entity have alpha or the surface texture has effective
 	// non-opaque pixels:
-	const bool has_alpha = (entity_alpha < 1.0f) || (tx->flags & TEXPREF_ALPHAPIXELS);
+	/* A skin whose alpha is a mask is a cutout: alpha-tested, depth-writing and
+	 * lit with the opaque surfaces. Blending it would shade every fragment in
+	 * full, hidden ones included, and leave it out of the shared lighting. An
+	 * explicit alpha-test request (a holey model, or the editor's cutout pass)
+	 * wins over the blend heuristic, so a mask with a few semi-transparent
+	 * edge texels still writes depth and does not lose to a later surface of
+	 * the same model. */
+	const bool has_alpha = (entity_alpha < 1.0f) ||
+		(((tx->flags & (TEXPREF_ALPHAPIXELS | TEXPREF_ALPHACUTOUT)) == TEXPREF_ALPHAPIXELS) && !alphatest);
+
+	/* A streamed texture is told how large it is drawn: that decides which of its mips are kept in memory. */
+	if (tx->shared || tx->openpbr || (fb && fb->shared))
+	{
+		float texels = TEXMGR_WANT_FULL;
+		if (paliashdr->uv_density > 0)
+		{
+			const float *view = editor_projection ? editor_projection : vulkan_globals.view_projection_matrix;
+			float		 mvp[16];
+			for (int column = 0; column < 4; ++column)
+				for (int row = 0; row < 4; ++row)
+				{
+					mvp[column * 4 + row] = 0;
+					for (int k = 0; k < 4; ++k)
+						mvp[column * 4 + row] += view[k * 4 + row] * model_matrix[column * 4 + k];
+				}
+			/* An editor's view is some part of the window: the window's height asks for no less than it needs. */
+			const float height = (float)(editor_projection ? glheight : vid.render_height);
+			/* Twice the size at which a texel is a pixel on average: no surface is mapped evenly, and a pose moves it. */
+			texels = 2.0f * TexMgr_PixelsPerUnit (mvp, paliashdr->uv_center, paliashdr->uv_radius, height) / paliashdr->uv_density;
+		}
+		TexMgr_Want (tx, texels);
+		TexMgr_Want (fb, texels);
+	}
+	if ((tx->flags & TEXPREF_ALPHACUTOUT) && !has_alpha) alphatest = true;
 	const rc_graphics_t *radiance = (showtris || editor_projection) ? NULL : RCGraphics_Frame ();
 	rc_receiver_model_capture_t *model_capture=NULL;
 	const bool reuse_eligible=!has_alpha && entity_alpha==1.f && !r_fullbright_cheatsafe && !(r_lightmap_cheatsafe && r_fullbright.value);
@@ -237,8 +283,12 @@ static void GL_DrawAliasFrame (
 		R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), constants);
 	}
 	else R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	const VkDescriptorSet material_set = OpenPBR_TextureSet (tx);
 	if (radiance)
+	{
 		RCGraphics_BindFrame (cbx);
+		RCGraphics_BindMaterial (cbx, material_set);
+	}
 
 	float blend;
 
@@ -263,8 +313,8 @@ static void GL_DrawAliasFrame (
 		memcpy (ubo->light_color, lightcolor, 3 * sizeof (float));
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
 		if (has_alpha && !editor_projection && showtris == 0) ubo->flags |= 0x20;
-		if (radiance && e == &cl.viewent) ubo->flags |= 0x8;
-		if (radiance && R_IsClientPlayerEntity (e)) ubo->flags |= 0x10;
+		if (radiance && e == &cl.viewent && r_viewmodel_minlight.value > 0) ubo->flags |= 0x8;
+		if (radiance && R_EntityHasLeastLight (e)) ubo->flags |= 0x10;
 
 		if (!editor_projection && (r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value)))
 			ubo->flags |= 0x2;
@@ -286,7 +336,7 @@ static void GL_DrawAliasFrame (
 
 		vulkan_globals.vk_cmd_draw_indexed (cbx->cb, paliashdr->numindexes, 1, 0, 0, 0);
 		R_CaptureReceiverModel(model_capture,cbx,paliashdr,vertex_buffers,vertex_offsets,3,descriptor_sets,3,
-			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible);
+			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx));
 		break;
 	}
 	case PV_MD5:
@@ -303,8 +353,8 @@ static void GL_DrawAliasFrame (
 		memcpy (ubo->light_color, lightcolor, 3 * sizeof (float));
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
 		if (has_alpha && !editor_projection && showtris == 0) ubo->flags |= 0x20;
-		if (radiance && e == &cl.viewent) ubo->flags |= 0x8;
-		if (radiance && R_IsClientPlayerEntity (e)) ubo->flags |= 0x10;
+		if (radiance && e == &cl.viewent && r_viewmodel_minlight.value > 0) ubo->flags |= 0x8;
+		if (radiance && R_EntityHasLeastLight (e)) ubo->flags |= 0x10;
 		if (!editor_projection && (r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value)))
 			ubo->flags |= 0x2;
 		ubo->entalpha = entity_alpha;
@@ -313,6 +363,24 @@ static void GL_DrawAliasFrame (
 		ubo->joints_bind_offset = paliashdr->numframes * paliashdr->numjoints;
 
 		VkDescriptorSet descriptor_sets[4] = {tx->descriptor_set, (fb != NULL) ? fb->descriptor_set : tx->descriptor_set, ubo_set, paliashdr->joints_set};
+		/* A ragdoll is skinned with its body's joints in the place of a pose
+		 * of the animation: this frame's, with the way back from the bind
+		 * pose after them, as a model's own buffer has it. */
+		const jointpose_t *body = paliashdr->skeleton ? CL_RagdollPose (e, paliashdr->numjoints) : NULL;
+		if (body)
+		{
+			VkDescriptorSet set;
+			uint32_t		first;
+			jointpose_t	   *joints = R_JointsAllocate (paliashdr->numjoints * 2, &set, &first, NULL);
+			if (joints)
+			{
+				memcpy (joints, body, sizeof (*joints) * (size_t)paliashdr->numjoints);
+				memcpy (joints + paliashdr->numjoints, paliashdr->skeleton->inverse_bind, sizeof (*joints) * (size_t)paliashdr->numjoints);
+				ubo->joints_offsets[0] = ubo->joints_offsets[1] = first;
+				ubo->joints_bind_offset = first + (uint32_t)paliashdr->numjoints;
+				descriptor_sets[3] = set;
+			}
+		}
 		vulkan_globals.vk_cmd_bind_descriptor_sets (
 			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout.handle, 0, 4, descriptor_sets, 1, &uniform_offset);
 
@@ -324,7 +392,7 @@ static void GL_DrawAliasFrame (
 		//
 		vulkan_globals.vk_cmd_draw_indexed (cbx->cb, paliashdr->numindexes, 1, 0, 0, 0);
 		R_CaptureReceiverModel(model_capture,cbx,paliashdr,vertex_buffers,vertex_offsets,1,descriptor_sets,4,
-			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible);
+			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx));
 		break;
 	}
 	default:
@@ -554,10 +622,10 @@ static void R_SetupAliasLightingFiltered (entity_t *e, vec3_t *shadevector, vec3
 		}
 	}
 
-	// minimum light value on gun (24)
-	if (e == &cl.viewent)
+	// minimum light value on gun (24), for as much of it as is wanted: none by default
+	if (e == &cl.viewent && r_viewmodel_minlight.value > 0)
 	{
-		add = 72.0f - ((*lightcolor)[0] + (*lightcolor)[1] + (*lightcolor)[2]);
+		add = 72.0f * q_min (r_viewmodel_minlight.value, 1.0f) - ((*lightcolor)[0] + (*lightcolor)[1] + (*lightcolor)[2]);
 		if (add > 0.0f)
 		{
 			(*lightcolor)[0] += add / 3.0f;
@@ -566,8 +634,8 @@ static void R_SetupAliasLightingFiltered (entity_t *e, vec3_t *shadevector, vec3
 		}
 	}
 
-	// minimum light value on players (8)
-	if (R_IsClientPlayerEntity (e))
+	// minimum light value on players (8), and on what is never to be quite black
+	if (R_EntityHasLeastLight (e))
 	{
 		add = 24.0f - ((*lightcolor)[0] + (*lightcolor)[1] + (*lightcolor)[2]);
 		if (add > 0.0f)
@@ -626,7 +694,11 @@ static void R_AliasModelMatrix (entity_t *e, const aliashdr_t *paliashdr, lerpda
 		VectorMA (origin, cl_gun_y.value * paliashdr->scale[1] * fovscale, vup, origin);
 		VectorMA (origin, cl_gun_z.value * paliashdr->scale[2], vpn, origin);
 	}
-	R_RotateForEntityScale (model_matrix, origin, lerpdata->angles, R_EntityModelScale (e));
+	/* A ragdoll's joints are in the world already: its model is not turned
+	 * or moved to where the entity is. */
+	if (!CL_RagdollPose (e, paliashdr->numjoints)) R_RotateForEntityScale (model_matrix, origin, lerpdata->angles, R_EntityModelScale (e));
+	float stretch[3];
+	if (R_EntityStretch (e, stretch)) R_StretchMatrix (model_matrix, stretch, origin);
 
 	float translation_matrix[16];
 	TranslationMatrix (translation_matrix, paliashdr->scale_origin[0], paliashdr->scale_origin[1] * fovscale, paliashdr->scale_origin[2] * fovscale);
@@ -663,6 +735,48 @@ qboolean R_DrawEditorAlias (cb_context_t *cbx, qmodel_t *model, aliashdr_t *head
 		gltexture_t *texture = surface->gltextures[placement->skin][0];
 		if (!texture) texture = nulltexture;
 		gltexture_t *fullbright = gl_fullbrights.value ? surface->fbtextures[placement->skin][0] : NULL;
+		float matrix[16]; R_AliasModelMatrix (&entity, surface, &pose, matrix);
+		qboolean cutout = (model->flags & MF_HOLEY) || (texture->flags & TEXPREF_ALPHAPIXELS);
+		GL_DrawAliasFrame (cbx, &entity, surface, pose, texture, fullbright, matrix, 1, cutout, shade, color, 0, projection);
+	}
+	return true;
+}
+
+/* A model as the model editor shows it: any of its frames, a skin (a surface that has not got it shows its first, as
+ * in a game), turned as asked about the origin, and each surface in the colour its material gives it. Neutral light,
+ * as R_DrawEditorAlias has. The headers must have been made ready on the main thread: nothing is loaded here. */
+qboolean R_DrawModelEditorAlias (cb_context_t *cbx, qmodel_t *model, aliashdr_t *header, int frame, int skin, const float angles[3], const float projection[16])
+{
+	if (!model || !header || !angles || !projection || model->needload) return false;
+	for (const aliashdr_t *surface = header; surface; surface = surface->nextsurface)
+	{
+		graphics_pipeline_t kind = surface->poseverttype == PV_MD5 ? PIPELINE_EDITOR_MD5 :
+			surface->poseverttype == PV_MD5_8 ? PIPELINE_EDITOR_MD5_8 : PIPELINE_EDITOR_ALIAS;
+		if (!R_HasGraphicsPipeline (cbx, kind) || !R_HasGraphicsPipeline (cbx, (graphics_pipeline_t)(kind + 1))) return false;
+	}
+	entity_t entity = {0}; entity.model = model; entity.skinnum = skin;
+	entity.modelscale_override = 1;
+	lerpdata_t pose = {0};
+	for (unsigned a = 0; a < 3; ++a) pose.angles[a] = angles[a];
+	float rotation[16]; IdentityMatrix (rotation); vec3_t zero = {0};
+	R_RotateForEntityScale (rotation, zero, pose.angles, 1);
+	const vec3_t world_light = {.30f, -.40f, .70f};
+	vec3_t shade;
+	for (unsigned a = 0; a < 3; ++a)
+		shade[a] = rotation[a * 4] * world_light[0] + rotation[a * 4 + 1] * world_light[1] + rotation[a * 4 + 2] * world_light[2];
+	for (aliashdr_t *surface = header; surface; surface = surface->nextsurface)
+	{
+		if (surface->numframes < 1 || surface->numposes < 1) continue;
+		const int shown = CLAMP (0, frame, surface->numframes - 1), first = surface->frames[shown].firstpose;
+		pose.pose1 = pose.pose2 = (short)CLAMP (0, first, surface->numposes - 1);
+		const int	 face = skin >= 0 && skin < surface->numskins ? skin : 0;
+		gltexture_t *texture = surface->numskins > 0 ? surface->gltextures[face][0] : NULL;
+		if (!texture) texture = nulltexture;
+		gltexture_t *fullbright = gl_fullbrights.value && surface->numskins > 0 ? surface->fbtextures[face][0] : NULL;
+		vec3_t		 color = {.36f, .36f, .36f};
+		float		 tint[3];
+		if (OpenPBR_TextureBaseColor (texture, tint))
+			for (unsigned a = 0; a < 3; ++a) color[a] *= tint[a];
 		float matrix[16]; R_AliasModelMatrix (&entity, surface, &pose, matrix);
 		qboolean cutout = (model->flags & MF_HOLEY) || (texture->flags & TEXPREF_ALPHAPIXELS);
 		GL_DrawAliasFrame (cbx, &entity, surface, pose, texture, fullbright, matrix, 1, cutout, shade, color, 0, projection);
@@ -717,7 +831,12 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 	vec3_t shadevector, lightcolor;
 	R_SetupAliasLighting (e, &shadevector, &lightcolor);
 
-	// Draw each surface of the model independently:
+	// Draw each surface of the model independently. A surface whose texture
+	// only asks for alpha blending (a chain-link mask with anti-aliased edges,
+	// say) is drawn after the model's opaque surfaces, so that a later opaque
+	// surface of the same model does not paint over it: such a surface writes
+	// no depth of its own.
+	for (int pass = 0; pass < 2; ++pass)
 	for (aliashdr_t *hdr = paliashdr; hdr != NULL; hdr = hdr->nextsurface)
 	{
 		//
@@ -765,6 +884,12 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 			}
 		}
 
+		/* Whether this surface is the one GL_DrawAliasFrame will blend rather
+		 * than depth-write; those go in the second pass. */
+		const bool blends = entalpha < 1.0f ||
+			(((tx->flags & (TEXPREF_ALPHAPIXELS | TEXPREF_ALPHACUTOUT)) == TEXPREF_ALPHAPIXELS) && !alphatest);
+		if ((pass == 1) != blends) continue;
+
 		//
 		// draw it
 		//
@@ -776,8 +901,9 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 }
 
 /* Only the local ECS visual array uses this fast path. All entities in that
- * array have the same static model, skin, unit scale and zero rotation. Keep
- * unusual models and the editor's wireframe passes on the normal renderer. */
+ * array have the same static model, skin, unit scale and zero rotation; each
+ * may be stretched along the world's axes. Keep unusual models and the
+ * editor's wireframe passes on the normal renderer. */
 qboolean R_ECSVisualBatchSupported (qmodel_t *model)
 {
 	if (!r_ecs_batch.value || r_showtris.value || !model || model->type != mod_alias || (model->flags & MF_HOLEY))
@@ -849,10 +975,11 @@ static qboolean R_ECSGPUUploadLightingBlock (uint32_t begin, uint32_t end)
 		entity_t *entity = &ecs_gpu_entities[i];
 		VectorCopy (entity->origin, ecs_gpu_input[i].origin);
 		memset (ecs_gpu_input[i].light, 0, sizeof (ecs_gpu_input[i].light));
+		R_EntityStretch (entity, ecs_gpu_input[i].stretch);
 		for (int axis = 0; axis < 3; ++axis)
 		{
-			float lo = entity->origin[axis] + entity->model->mins[axis];
-			float hi = entity->origin[axis] + entity->model->maxs[axis];
+			float lo = entity->origin[axis] + entity->model->mins[axis] * ecs_gpu_input[i].stretch[axis];
+			float hi = entity->origin[axis] + entity->model->maxs[axis] * ecs_gpu_input[i].stretch[axis];
 			if (!isfinite (lo) || !isfinite (hi)) finite = false;
 			if (i == begin || lo < mins[axis]) mins[axis] = lo;
 			if (i == begin || hi > maxs[axis]) maxs[axis] = hi;
@@ -933,6 +1060,7 @@ void R_DrawECSVisualBatch (cb_context_t *cbx, unsigned part, unsigned parts)
 			if (R_CullModelForEntity (e)) continue;
 			alias_instance_t *instance = &instances[visible++];
 			VectorCopy (e->origin, instance->origin);
+			R_EntityStretch (e, instance->stretch);
 			R_SetupAliasLightingFiltered (e, &shadevector, &instance->light, active_lights, active_count);
 			if (r_fullbright_cheatsafe) instance->light[0] = instance->light[1] = instance->light[2] = 0.5f;
 			if (r_lightmap_cheatsafe && r_fullbright.value) instance->light[0] = instance->light[1] = instance->light[2] = 1;
@@ -958,7 +1086,10 @@ void R_DrawECSVisualBatch (cb_context_t *cbx, unsigned part, unsigned parts)
 	vulkan_pipeline_t pipeline = radiance ? radiance->instanced[cbx->pipeline_variant] : vulkan_globals.alias_instanced_pipelines[cbx->pipeline_variant];
 	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 	if (radiance)
+	{
 		RCGraphics_BindFrame (cbx);
+		RCGraphics_BindMaterial (cbx, OpenPBR_TextureSet (tx));
+	}
 	VkDescriptorSet sets[3] = {tx->descriptor_set, fb ? fb->descriptor_set : tx->descriptor_set, ubo_set};
 	vulkan_globals.vk_cmd_bind_descriptor_sets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout.handle, 0, 3, sets, 1, &uniform_offset);
 	VkBuffer buffers[4] = {hdr->vertex_buffer, hdr->vertex_buffer, hdr->vertex_buffer, instance_buffer};

@@ -144,6 +144,64 @@ static void test_static_multiple_weights (void)
 	RCAlias_Destroy (mesh); RCScene_Clear (&scene); assert (!RCAlias_TotalBytes ());
 }
 
+/* A skeletal mesh that moves is kept as it is before any pose and skinned when it is appended: by the joints
+ * of two poses, and between the two, as the vertex shader does it. */
+static void test_skinned_poses (void)
+{
+	skin4_t vertices[3] = {0};
+	/* Two of the corners hang from the first joint and one from the second, each all of its weight. */
+	for (int v = 0; v < 3; ++v) vertices[v].weights[0] = 255;
+	vertices[2].joints[0] = 1;
+	vertices[1].local[0][0] = 4; /* four along the joint's x */
+	vertices[2].local[1][0] = 4; /* four along the second joint's y */
+	vertices[1].uv[0] = 1; vertices[2].uv[1] = 1;
+	uint16_t indices[3] = {0, 1, 2};
+	rc_alias_mesh_t *mesh = RCAlias_CreateSkinned (3, 3, vertices, sizeof (*vertices), 4, 2, indices);
+	assert (mesh && RCAlias_IsSkinned (mesh) && RCAlias_TriangleCount (mesh) == 1 && RCAlias_TotalBytes () == RCAlias_Bytes (mesh));
+	memset (vertices, 0xff, sizeof (vertices)); memset (indices, 0xff, sizeof (indices)); /* it owns what it needs */
+	/* The first pose leaves both joints where the mesh was made; the second lifts the first joint ten and turns the
+	 * second a quarter turn about z, so that its y is the world's -x. */
+	float rest[2][12], moved[2][12];
+	memcpy (rest[0], joint_identity, sizeof (rest[0])); memcpy (rest[1], joint_identity, sizeof (rest[1]));
+	memcpy (moved[0], joint_identity, sizeof (moved[0])); moved[0][11] = 10;
+	const float turned[12] = {0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+	memcpy (moved[1], turned, sizeof (turned));
+	rc_scene_t scene; RCScene_Init (&scene);
+	assert (RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &rest[0][0], 2, 0, identity, 3, 0, 5, 6) && scene.triangle_count == 1);
+	close_enough (scene.triangles[0].position[1][0], 4); close_enough (scene.triangles[0].position[2][1], 4); close_enough (scene.triangles[0].position[0][2], 0);
+	assert (scene.triangles[0].metadata[0] == 3 && scene.triangles[0].metadata[2] == 5 && scene.triangles[0].metadata[3] == 6 && (scene.triangles[0].metadata[1] & RC_SCENE_DYNAMIC));
+	/* In the second pose the corners of the first joint are ten up, and the corner of the second is where the turn puts it. */
+	assert (RCAlias_AppendSkinned (&scene, mesh, &moved[0][0], &moved[0][0], 2, 0, identity, 3, 0, 5, 6) && scene.triangle_count == 2);
+	close_enough (scene.triangles[1].position[0][2], 10); close_enough (scene.triangles[1].position[1][0], 4); close_enough (scene.triangles[1].position[1][2], 10);
+	close_enough (scene.triangles[1].position[2][0], -4); close_enough (scene.triangles[1].position[2][1], 0);
+	/* Half way between the two it is half way: each corner between where the two poses have it. */
+	assert (RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &moved[0][0], 2, .5f, identity, 3, 0, 5, 6) && scene.triangle_count == 3);
+	close_enough (scene.triangles[2].position[0][2], 5); close_enough (scene.triangles[2].position[2][0], -2); close_enough (scene.triangles[2].position[2][1], 2);
+	/* And the whole is then put where the entity is. */
+	float matrix[16]; memcpy (matrix, identity, sizeof (matrix)); matrix[12] = 100;
+	assert (RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &rest[0][0], 2, 0, matrix, 3, 0, 5, 6) && scene.triangle_count == 4);
+	close_enough (scene.triangles[3].position[1][0], 104);
+	/* It has no pose of its own; the joints must be as many as it was kept with, and numbers; nothing is left half appended. */
+	assert (!RCAlias_Append (&scene, mesh, 0, 0, 0, identity, 3, 0, 5, 6));
+	assert (!RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &rest[0][0], 1, 0, identity, 3, 0, 5, 6));
+	assert (!RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], NULL, 2, 0, identity, 3, 0, 5, 6));
+	assert (!RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &rest[0][0], 2, 1.5f, identity, 3, 0, 5, 6));
+	moved[1][3] = NAN;
+	assert (!RCAlias_AppendSkinned (&scene, mesh, &rest[0][0], &moved[0][0], 2, .5f, identity, 3, 0, 5, 6) && scene.triangle_count == 4);
+	RCAlias_Destroy (mesh); RCScene_Clear (&scene); assert (!RCAlias_TotalBytes ());
+	/* A corner that hangs from a joint that is not there, or bad input, makes no mesh; and a mesh of another kind is not skinned. */
+	skin4_t bad[3] = {0};
+	for (int v = 0; v < 3; ++v) bad[v].weights[0] = 255;
+	uint16_t triangle[3] = {0, 1, 2};
+	bad[2].joints[0] = 2;
+	assert (!RCAlias_CreateSkinned (3, 3, bad, sizeof (*bad), 4, 2, triangle));
+	bad[2].joints[0] = 0;
+	assert (!RCAlias_CreateSkinned (3, 3, bad, sizeof (*bad), 5, 2, triangle) && !RCAlias_CreateSkinned (3, 3, bad, sizeof (*bad), 4, 0, triangle) &&
+		!RCAlias_CreateSkinned (3, 4, bad, sizeof (*bad), 4, 2, triangle) && !RCAlias_CreateSkinned (3, 3, NULL, sizeof (*bad), 4, 2, triangle));
+	triangle[2] = 3;
+	assert (!RCAlias_CreateSkinned (3, 3, bad, sizeof (*bad), 4, 2, triangle) && !RCAlias_IsSkinned (NULL) && !RCAlias_TotalBytes ());
+}
+
 static void test_static_rejection_and_limits (void)
 {
 	skin4_t valid[3] = {0}, vertices[3];
@@ -239,6 +297,7 @@ int main (void)
 	test_static_identity ();
 	test_static_multiple_weights ();
 	test_static_rejection_and_limits ();
-	puts ("PASS: retained MDL/MD3 poses and static MD5 four/eight-weight skinning, ownership, limits and rollback");
+	test_skinned_poses ();
+	puts ("PASS: retained MDL/MD3 poses, static MD5 four/eight-weight skinning, MD5 skinned to a pose, ownership, limits and rollback");
 	return 0;
 }

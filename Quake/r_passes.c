@@ -21,6 +21,8 @@ See the GNU General Public License for more details.
 #include "radiance_runtime.h"
 #include "radiance_receiver_experimental.h"
 
+extern cvar_t r_saturation;
+
 #define MAX_FRAME_STEPS		 64
 #define MAX_PASS_ATTACHMENTS 8
 #define MAX_FRAME_PASSES	 32
@@ -54,6 +56,7 @@ typedef enum
 	DRAW_RECEIVER_BRUSHES,
 	DRAW_MODELS,
 	DRAW_ENTITY_SSAO,
+	DRAW_SKY,
 	DRAW_POST_ENTITIES,
 	DRAW_TRANSPARENCY,
 	DRAW_TRANSPARENCY_COMPOSITE,
@@ -92,6 +95,7 @@ typedef struct
 typedef struct
 {
 	VkFormat			  color_format;
+	VkFormat			  ui_color_format;
 	VkFormat              scene_color_format;
 	VkFormat			  depth_format;
 	VkFormat			  swapchain_format;
@@ -257,6 +261,11 @@ static void R_DescribeFrame (frame_desc_t *desc, main_render_pass_variant_t vari
 
 	R_BeginGraphicsPass (&builder, FRAME_TARGET_SCENE, SUBPASS_MAIN);
 	R_AddGraphicsWork (&builder, DRAW_WORLD, SCBX_WORLD, SCBX_WORLD);
+	/* The sky is a backdrop: draw it right after the opaque world, before any
+	 * entities. Its stencil only has the world's depth to work with, so a model
+	 * (e.g. alpha-blended foliage) that is nearer draws over the sky instead of
+	 * the skybox fill painting over it. */
+	R_AddGraphicsWork (&builder, DRAW_SKY, SCBX_SKY, SCBX_SKY);
 	if (r_ssao.value > 0)
 	{
 		R_EndGraphicsPass (&builder);
@@ -274,7 +283,7 @@ static void R_DescribeFrame (frame_desc_t *desc, main_render_pass_variant_t vari
 		R_AddGraphicsWork (&builder, DRAW_ENTITY_SSAO, SCBX_ENTITY_SSAO, SCBX_ENTITY_SSAO);
 		R_NextSubpass (&builder, SUBPASS_MAIN);
 	}
-	R_AddGraphicsWork (&builder, DRAW_POST_ENTITIES, SCBX_SKY, SCBX_VIEW_MODEL);
+	R_AddGraphicsWork (&builder, DRAW_POST_ENTITIES, SCBX_VIEW_MODEL, SCBX_VIEW_MODEL);
 	if (!use_oit)
 		R_AddGraphicsWork (&builder, DRAW_TRANSPARENCY, SCBX_ALPHA_ENTITIES_ACROSS_WATER, SCBX_MAIN_PASS_LAST);
 
@@ -324,6 +333,7 @@ bool R_SetupRenderPasses (void)
 	}
 	memset (&pending_layout, 0, sizeof (pending_layout));
 	pending_layout.color_format = vulkan_globals.color_format;
+	pending_layout.ui_color_format = vulkan_globals.ui_color_format;
 	pending_layout.scene_color_format = vulkan_globals.scene_color_format;
 	pending_layout.depth_format = vulkan_globals.depth_format;
 	pending_layout.swapchain_format = vulkan_globals.swap_chain_format;
@@ -611,6 +621,15 @@ typedef struct screen_effect_constants_s
 	float	 poly_blend_a;
 	float	 menu_alpha;
 	float    hdr_contrast;
+	float	 bloom;
+	float	 exposure;
+	float	 headroom;
+	float	 ghost;
+	float	 ghost_least;
+	float	 ghost_blur;
+	float	 ghost_panini;
+	float	 ghost_tan;
+	float	 saturation;
 } screen_effect_constants_t;
 
 typedef struct ray_debug_constants_s
@@ -636,6 +655,12 @@ typedef struct ray_debug_constants_s
 #define SCREEN_EFFECT_FLAG_PALETTIZE  0x8
 #define SCREEN_EFFECT_FLAG_MENU		  0x10
 #define SCREEN_EFFECT_FLAG_HDR         0x20
+#define SCREEN_EFFECT_FLAG_AGX		   0x40
+#define SCREEN_EFFECT_FLAG_AGX_PUNCHY  0x80
+#define SCREEN_EFFECT_FLAG_BLOOM	   0x100
+#define SCREEN_EFFECT_FLAG_DOF		   0x200
+#define SCREEN_EFFECT_FLAG_HDR_OUT	   0x400
+#define SCREEN_EFFECT_FLAG_GHOST	   0x800
 
 /*
 ===============
@@ -684,6 +709,11 @@ static void R_ScreenEffects (cb_context_t *cbx, qboolean enabled, end_rendering_
 
 		GL_SetCanvas (cbx, CANVAS_NONE); // Invalidate canvas so push constants get set later
 
+		/* The picture can be read now: the glow about what is bright in it is made first. */
+		if (parms->dof) R_Post_RecordDof (cbx, (int)parms->render_width, (int)parms->render_height);
+		/* What the lens throws back is made of the same image as the glow. */
+		if (parms->bloom > 0 || parms->ghost > 0) R_Post_RecordBloom (cbx, (int)parms->render_width, (int)parms->render_height);
+
 		vulkan_pipeline_t *pipeline = NULL;
 #if defined(_DEBUG)
 		if (parms->ray_debug)
@@ -711,6 +741,16 @@ static void R_ScreenEffects (cb_context_t *cbx, qboolean enabled, end_rendering_
 				screen_effect_flags |= SCREEN_EFFECT_FLAG_MENU;
 			if (parms->hdr_tonemap)
 				screen_effect_flags |= SCREEN_EFFECT_FLAG_HDR;
+			if (parms->tonemap)
+				screen_effect_flags |= parms->tonemap == 2 ? SCREEN_EFFECT_FLAG_AGX | SCREEN_EFFECT_FLAG_AGX_PUNCHY : SCREEN_EFFECT_FLAG_AGX;
+			if (parms->bloom > 0)
+				screen_effect_flags |= SCREEN_EFFECT_FLAG_BLOOM;
+			if (parms->dof)
+				screen_effect_flags |= SCREEN_EFFECT_FLAG_DOF;
+			if (parms->headroom > 1.0f)
+				screen_effect_flags |= SCREEN_EFFECT_FLAG_HDR_OUT;
+			if (parms->ghost > 0)
+				screen_effect_flags |= SCREEN_EFFECT_FLAG_GHOST;
 
 			const screen_effect_constants_t push_constants = {
 				parms->render_width - 1,
@@ -726,6 +766,15 @@ static void R_ScreenEffects (cb_context_t *cbx, qboolean enabled, end_rendering_
 				parms->polyblend ? (float)parms->v_blend[3] / 255.0f : 0.0f,
 				parms->menu_alpha,
 				parms->hdr_contrast,
+				parms->bloom,
+				parms->exposure,
+				parms->headroom,
+				parms->ghost,
+				parms->ghost_least,
+				parms->ghost_blur,
+				parms->ghost_panini,
+				parms->ghost_tan,
+				r_saturation.value,
 			};
 			R_PushConstants (cbx, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (push_constants), &push_constants);
 		}
@@ -860,7 +909,7 @@ uint32_t R_RecordFrame (
 	const main_render_pass_variant_t variant = parms->use_mboit ? MAIN_RENDER_PASS_MBOIT : parms->use_oit ? MAIN_RENDER_PASS_OIT : MAIN_RENDER_PASS_STANDARD;
 	const frame_desc_t				*frame = &current_layout.variants[variant];
 	VkCommandBuffer					 command_buffer = vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES].cb;
-	const bool	 screen_effects = parms->hdr_tonemap || parms->render_warp || parms->vid_palettize || (parms->polyblend && parms->v_blend[3]) || parms->menu || parms->ray_debug;
+	const bool	 screen_effects = parms->hdr_tonemap || parms->tonemap || parms->bloom > 0 || parms->ghost > 0 || parms->dof || parms->render_warp || parms->vid_palettize || (parms->polyblend && parms->v_blend[3]) || parms->menu || parms->ray_debug;
 	const bool	 msaa = current_layout.samples != VK_SAMPLE_COUNT_1_BIT;
 	const physical_pass_t *scene_pass=&physical_passes[variant][0];
 	uint32_t scene_image=screen_effects ? 1u : 0u;
@@ -991,6 +1040,8 @@ uint32_t R_RecordFrame (
 			break;
 		case FRAME_SCREEN_EFFECTS:
 			R_ScreenEffects (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES], screen_effects, parms);
+			/* The picture is done. If it was drawn larger for the tent, it is brought down to its size now. */
+			R_Post_RecordTent (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
 			break;
 		case FRAME_READBACK:
 			if (record_readback)
@@ -1227,7 +1278,7 @@ static VkResult R_CreateUIPasses (main_render_pass_variant_t variant)
 	attachment_descriptions[0].initialLayout = upscale ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	attachment_descriptions[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	attachment_descriptions[0].samples = VK_SAMPLE_COUNT_1_BIT;
-	attachment_descriptions[0].format = vulkan_globals.color_format;
+	attachment_descriptions[0].format = upscale ? vulkan_globals.ui_color_format : vulkan_globals.color_format;
 	attachment_descriptions[0].loadOp = upscale ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
 	attachment_descriptions[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 

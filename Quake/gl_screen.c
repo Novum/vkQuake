@@ -27,6 +27,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "cfgfile.h"
 #include "editor_ui.h"
+#include "model_editor.h"
+#include "sv_dialogue.h"
 
 #include <setjmp.h>
 
@@ -445,6 +447,18 @@ static float CalcFovy (float fov_x, float width, float height)
 	return a;
 }
 
+/* Degrees the view's motion adds to the field of view this frame. */
+static float scr_fov_kick;
+
+/* The field of view that is drawn: the setting with the zoom, and the kick
+ * on top, within what a view can be. */
+static void SCR_ApplyFov (void)
+{
+	const float fov = CLAMP (10.0f, r_refdef.basefov + scr_fov_kick, 170.0f);
+	r_refdef.fov_x = AdaptFovx (fov, vid.width, vid.height);
+	r_refdef.fov_y = CalcFovy (r_refdef.fov_x, r_refdef.vrect.width, r_refdef.vrect.height);
+}
+
 /*
 =================
 SCR_CalcRefdef
@@ -501,10 +515,28 @@ static void SCR_CalcRefdef (void)
 	zoom = cl.zoom;
 	zoom *= zoom * (3.f - 2.f * zoom); // smoothstep
 	r_refdef.basefov = scr_fov.value + (scr_zoomfov.value - scr_fov.value) * zoom;
-	r_refdef.fov_x = AdaptFovx (r_refdef.basefov, vid.width, vid.height);
-	r_refdef.fov_y = CalcFovy (r_refdef.fov_x, r_refdef.vrect.width, r_refdef.vrect.height);
+	SCR_ApplyFov ();
 
 	scr_vrect = r_refdef.vrect;
+}
+
+/*
+=================
+SCR_SetFovKick
+
+What the view's own motion adds to the field of view this frame, in degrees:
+a weapon's recoil closes it in for a moment, or opens it out. The setting and the zoom are not
+changed, only what is drawn. Called once the view is worked out, before
+anything is drawn with it.
+=================
+*/
+void SCR_SetFovKick (float degrees)
+{
+	if (!isfinite (degrees)) degrees = 0;
+	if (degrees == scr_fov_kick) return;
+	scr_fov_kick = degrees;
+	// before the first frame there is no view to apply it to yet
+	if (r_refdef.basefov >= 1 && r_refdef.vrect.width > 0 && r_refdef.vrect.height > 0) SCR_ApplyFov ();
 }
 
 /*
@@ -663,6 +695,7 @@ void SCR_Init (void)
 {
 	// johnfitz -- new cvars
 	Cvar_RegisterVariable (&scr_menuscale);
+	CL_Dialogue_Init ();
 	Cvar_RegisterVariable (&scr_sbarscale);
 	Cvar_SetCallback (&scr_sbaralpha, SCR_Callback_refdef);
 	Cvar_RegisterVariable (&scr_sbaralpha);
@@ -1602,7 +1635,15 @@ static void SCR_DrawGUI (void *unused)
 
 	SDL_LockMutex (draw_qcvm_mutex);
 
-	if (EditorUI_IsActive ())
+	if (ModelEditor_IsActive ())
+	{
+		ModelEditor_Draw (cbx);
+		if (key_dest == key_console)
+			SCR_DrawConsole (cbx);
+		if (key_dest == key_menu)
+			M_Draw (cbx);
+	}
+	else if (EditorUI_IsActive ())
 	{
 		EditorUI_Draw (cbx);
 		if (key_dest == key_console)
@@ -1634,13 +1675,20 @@ static void SCR_DrawGUI (void *unused)
 	}
 	else
 	{
-		SCR_DrawCrosshair (cbx); // johnfitz
+		// While someone is talking to the player, the crosshair, the centre text and the status bar are out of the way.
+		const qboolean talking = CL_Dialogue_Showing ();
+		if (!talking)
+			SCR_DrawCrosshair (cbx); // johnfitz
 		SCR_DrawNet (cbx);
 		SCR_DrawTurtle (cbx);
 		SCR_DrawPause (cbx);
 		SCR_DrawSaving (cbx);
-		SCR_CheckDrawCenterString (cbx);
-		Sbar_Draw (cbx);
+		if (!talking)
+		{
+			SCR_CheckDrawCenterString (cbx);
+			Sbar_Draw (cbx);
+		}
+		CL_Dialogue_Draw (cbx); // what is being said to the player, over the game and under the console
 		SCR_DrawDevStats (cbx); // johnfitz
 		SCR_DrawSpeed (cbx);
 		SCR_DrawFPS (cbx); // johnfitz
@@ -1729,6 +1777,9 @@ void SCR_UpdateScreen (qboolean use_tasks)
 		in_update_screen = false;
 		return;
 	}
+
+	// Nothing of this frame is drawn yet, and all of the frame before is: textures may change image here
+	TexMgr_StreamFrame ();
 
 	if (use_tasks)
 	{

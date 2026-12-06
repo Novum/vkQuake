@@ -41,7 +41,13 @@
     <CustomBuild Include="..\..\Shaders\fte_particles.frag">
       <Filter>Shaders\Particles</Filter>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume.frag">
+      <Filter>Shaders\Particles</Filter>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\fte_particles_msaa.frag">
+      <Filter>Shaders\Particles</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume_msaa.frag">
       <Filter>Shaders\Particles</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\basic.vert">
@@ -51,6 +57,9 @@
       <Filter>Shaders\World</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\basic_notex.frag">
+      <Filter>Shaders\World</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\basic_msdf.frag">
       <Filter>Shaders\World</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\cs_tex_warp.comp">
@@ -113,6 +122,12 @@
     <CustomBuild Include="..\..\Shaders\postprocess.vert">
       <Filter>Shaders</Filter>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\volume.vert">
+      <Filter>Shaders</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\flare.vert">
+      <Filter>Shaders</Filter>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\showtris.frag">
       <Filter>Shaders</Filter>
     </CustomBuild>
@@ -129,6 +144,18 @@
       <Filter>Shaders\Sky</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\sky_layer.frag">
+      <Filter>Shaders\Sky</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\sky_cloud.frag">
+      <Filter>Shaders\Sky</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\flare.frag">
+      <Filter>Shaders\Sky</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\dof_depth_msaa.frag">
+      <Filter>Shaders\Sky</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\dof_depth.frag">
       <Filter>Shaders\Sky</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\sky_layer.vert">
@@ -162,6 +189,12 @@
       <Filter>Shaders\WBOIT</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\indirect_clear.comp">
+      <Filter>Shaders\Indirect</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\post_bloom.comp">
+      <Filter>Shaders\Indirect</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\post_dof.comp">
       <Filter>Shaders\Indirect</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\world_mesh.mesh">
@@ -295,6 +328,27 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\Shaders\fte_particles.inc">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\volume.inc">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\volume_cloud.inc">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\volume_grain.inc">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\flare.inc">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\agx.glsl">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\lens_ghost.glsl">
+      <Filter>Shaders\Particles</Filter>
+    </None>
+    <None Include="..\..\Shaders\hdr_output.glsl">
       <Filter>Shaders\Particles</Filter>
     </None>
   </ItemGroup>

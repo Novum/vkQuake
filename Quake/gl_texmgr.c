@@ -24,7 +24,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_texmgr.c -- fitzquake's texture manager. manages texture images
 
 #include "quakedef.h"
+#include "openpbr.h"
 #include "gl_heap.h"
+#include "texture_stream.h"
+#include "texture_codec.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -70,9 +73,35 @@ unsigned int d_8to24table_conchars[256];
 // Heap
 #define TEXTURE_HEAP_MEMORY_SIZE_MB 64
 #define TEXTURE_HEAP_PAGE_SIZE		16384
+// A 2048x2048 chain is 22 MB: two fit a 64 MB segment and leave a third of it empty, five fit 128 MB
+#define STREAM_HEAP_MEMORY_SIZE_MB	128
 
 static glheap_t	 *texmgr_heap;
 static SDL_Mutex *texmgr_mutex;
+
+// Streaming: the textures of image files, see TEXTURE STREAMING below
+// Not saved with the settings: it is for comparing against loading without, and a 0 left in a config would bring that back unnoticed
+static cvar_t r_texture_streaming = {"r_texture_stream", "1", CVAR_NONE};
+static cvar_t r_texture_budget_mb = {"r_texture_budget_mb", "0", CVAR_NONE};
+static cvar_t r_texture_stream_bias = {"r_texture_stream_bias", "0", CVAR_ARCHIVE}; // mips more (or, negative, fewer) than the size a texture is drawn at asks for
+static cvar_t r_texture_stream_log = {"r_texture_stream_log", "0", CVAR_NONE}; // seconds between lines on the console, 0 for none
+// Block compression of the streamed textures that have mips, and the files their mips are kept in once made. Neither
+// is saved with the settings, for the same reason: an image loaded with another value is another image.
+static cvar_t r_texture_compress = {"r_texture_compress", "1", CVAR_NONE};
+static cvar_t r_texture_cache = {"r_texture_cache", "1", CVAR_NONE};
+static cvar_t r_texture_cache_mb = {"r_texture_cache_mb", "8192", CVAR_ARCHIVE}; // the files of least recent use go when there is more, 0 for no limit
+
+static glheap_t		 *stream_heap;
+static uint32_t		  stream_memory_type;
+static SDL_Condition *stream_cond; // with texmgr_mutex: an image another thread was loading is ready
+
+static unsigned		TexMgr_DetectAlpha (const byte *pixel_data, int num_pixels);
+static void			TexMgr_Detach (gltexture_t *glt);
+static qboolean		TexMgr_StreamReclaim (void);
+static void			TexMgr_StreamShutdown (void);
+static void			TexMgr_StreamInfo_f (void);
+static void			TexMgr_CacheClear_f (void);
+static atomic_uint32_t texmgr_content_serial;
 
 static byte bluenoise_data[4096] = {
 	0x27, 0x62, 0x08, 0x4C, 0xDE, 0xBA, 0x05, 0xEF, 0x2A, 0xA1, 0xF7, 0x4A, 0x5F, 0x29, 0xE8, 0x34, 0xA9, 0xCB, 0x40, 0x60, 0xD5, 0x87, 0x70, 0xD0, 0x61, 0x8A,
@@ -248,26 +277,26 @@ static byte bluenoise_data[4096] = {
 TexMgr_SetFilterModes
 ===============
 */
-static void TexMgr_SetFilterModes (gltexture_t *glt)
+static void TexMgr_WriteDescriptor (VkDescriptorSet descriptor_set, VkImageView image_view, unsigned flags)
 {
 	ZEROED_STRUCT (VkDescriptorImageInfo, image_info);
-	image_info.imageView = glt->image_view;
+	image_info.imageView = image_view;
 	image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	qboolean enable_anisotropy = vid_anisotropic.value && (!(glt->flags & TEXPREF_NOPICMIP) || (glt->flags & TEXPREF_WARPIMAGE));
+	qboolean enable_anisotropy = vid_anisotropic.value && (!(flags & TEXPREF_NOPICMIP) || (flags & TEXPREF_WARPIMAGE));
 
 	VkSampler point_sampler = enable_anisotropy ? vulkan_globals.point_aniso_sampler_lod_bias : vulkan_globals.point_sampler_lod_bias;
 	VkSampler linear_sampler = enable_anisotropy ? vulkan_globals.linear_aniso_sampler_lod_bias : vulkan_globals.linear_sampler_lod_bias;
 
-	if (glt->flags & TEXPREF_NEAREST)
+	if (flags & TEXPREF_NEAREST)
 		image_info.sampler = point_sampler;
-	else if (glt->flags & TEXPREF_LINEAR)
+	else if (flags & TEXPREF_LINEAR)
 		image_info.sampler = linear_sampler;
 	else
 		image_info.sampler = (vid_filter.value == 1) ? point_sampler : linear_sampler;
 
 	ZEROED_STRUCT (VkWriteDescriptorSet, texture_write);
 	texture_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	texture_write.dstSet = glt->descriptor_set;
+	texture_write.dstSet = descriptor_set;
 	texture_write.dstBinding = 0;
 	texture_write.dstArrayElement = 0;
 	texture_write.descriptorCount = 1;
@@ -275,6 +304,16 @@ static void TexMgr_SetFilterModes (gltexture_t *glt)
 	texture_write.pImageInfo = &image_info;
 
 	vkUpdateDescriptorSets (vulkan_globals.device, 1, &texture_write, 0, NULL);
+}
+
+static qboolean TexMgr_SharedIsResident (const gltexture_t *glt);
+
+static void TexMgr_SetFilterModes (gltexture_t *glt)
+{
+	// A shared texture with nothing of its own on the GPU shows notexture's set: that one is not this texture's to write
+	if (glt->shared && !TexMgr_SharedIsResident (glt))
+		return;
+	TexMgr_WriteDescriptor (glt->descriptor_set, glt->image_view, glt->flags);
 }
 
 /*
@@ -291,6 +330,22 @@ void TexMgr_UpdateTextureDescriptorSets (void)
 	for (glt = active_gltextures; glt; glt = glt->next)
 		TexMgr_SetFilterModes (glt);
 
+	SDL_UnlockMutex (texmgr_mutex);
+	OpenPBR_RefreshDescriptors ();
+}
+
+/*
+===============
+TexMgr_AssignOpenPBR
+===============
+*/
+void TexMgr_AssignOpenPBR (void)
+{
+	SDL_LockMutex (texmgr_mutex);
+	/* Loading a material's maps pushes new textures onto the head of the list. */
+	for (gltexture_t *glt = active_gltextures; glt; glt = glt->next)
+		if (!glt->openpbr)
+			OpenPBR_AssignTexture (glt);
 	SDL_UnlockMutex (texmgr_mutex);
 }
 
@@ -326,7 +381,7 @@ static void TexMgr_Imagelist_f (void)
 	if (Cmd_Argc () >= 2)
 		filter = Cmd_Argv (1);
 
-	char displayed_name[MAX_QPATH];
+	char displayed_name[TEXMGR_NAME_MAX];
 
 	SDL_LockMutex (texmgr_mutex);
 
@@ -439,6 +494,8 @@ gltexture_t *TexMgr_NewTexture (void)
 	free_gltextures = glt->next;
 	glt->next = active_gltextures;
 	active_gltextures = glt;
+	glt->shared = NULL;
+	glt->shared_next = NULL;
 
 	numgltextures++;
 	SDL_UnlockMutex (texmgr_mutex);
@@ -549,6 +606,7 @@ TexMgr_DeleteTextureObjects
 */
 void TexMgr_DeleteTextureObjects (void)
 {
+	TexMgr_StreamShutdown ();
 	SDL_LockMutex (texmgr_mutex);
 	gltexture_t *glt;
 
@@ -599,6 +657,12 @@ void TexMgr_InitHeap ()
 
 	const VkDeviceSize heap_memory_size = TEXTURE_HEAP_MEMORY_SIZE_MB * (VkDeviceSize)1024 * (VkDeviceSize)1024;
 	texmgr_heap = GL_HeapCreate (heap_memory_size, TEXTURE_HEAP_PAGE_SIZE, memory_type_index, VULKAN_MEMORY_TYPE_DEVICE, false, "Texture Heap");
+	// The textures of image files have a heap of their own: it is the one that is kept within the budget, and their
+	// coming and going would leave holes between the textures that stay.
+	stream_heap = GL_HeapCreate (
+		STREAM_HEAP_MEMORY_SIZE_MB * (VkDeviceSize)1024 * (VkDeviceSize)1024, TEXTURE_HEAP_PAGE_SIZE, memory_type_index, VULKAN_MEMORY_TYPE_DEVICE, false,
+		"Streamed Texture Heap");
+	stream_memory_type = memory_type_index;
 
 	vkDestroyImage (vulkan_globals.device, dummy_image, NULL);
 }
@@ -800,6 +864,17 @@ void TexMgr_Init (void)
 
 	Cvar_RegisterVariable (&gl_max_size);
 	Cvar_RegisterVariable (&gl_picmip);
+	Cvar_RegisterVariable (&r_texture_streaming);
+	Cvar_RegisterVariable (&r_texture_budget_mb);
+	Cvar_RegisterVariable (&r_texture_stream_log);
+	Cvar_RegisterVariable (&r_texture_stream_bias);
+	Cvar_RegisterVariable (&r_texture_compress);
+	Cvar_RegisterVariable (&r_texture_cache);
+	Cvar_RegisterVariable (&r_texture_cache_mb);
+	Cmd_AddCommand ("texstream", &TexMgr_StreamInfo_f);
+	Cmd_AddCommand ("texcache_clear", &TexMgr_CacheClear_f);
+	TexCodec_Init ();
+	stream_cond = SDL_CreateCondition ();
 
 	cmd = Cmd_AddCommand ("imagelist", &TexMgr_Imagelist_f);
 
@@ -828,6 +903,7 @@ void TexMgr_Init (void)
 
 	// have to assign these here becuase Mod_Init is called before TexMgr_Init
 	r_notexture_mip->gltexture = r_notexture_mip2->gltexture = notexture;
+	OpenPBR_InitTextures ();
 }
 
 /*
@@ -1028,6 +1104,31 @@ static void TexMgr_PreMultiply32 (byte *in, size_t width, size_t height)
 
 /*
 ================
+TexMgr_DetectAlpha -- the flags of pixels that are not all opaque
+================
+*/
+static unsigned TexMgr_DetectAlpha (const byte *pixel_data, int num_pixels)
+{
+	/* A mask is a cutout: models draw it alpha-tested with their opaque
+	 * surfaces instead of blending it. Filtering and mip generation can leave
+	 * a few intermediate alpha values around the edges of an otherwise binary
+	 * mask (chain-link fences, foliage), so a small fraction is still a mask.
+	 * Textures with substantial semi-transparency stay blended. */
+	unsigned masked = 0, semi = 0;
+	for (int i = 0; i < num_pixels; i++)
+	{
+		const byte alpha = pixel_data[i * 4 + 3];
+		if (alpha == 255) continue;
+		++masked;
+		if (alpha != 0) ++semi;
+	}
+	if (!masked) return 0;
+	const unsigned flags = TEXPREF_ALPHA | TEXPREF_ALPHAPIXELS;
+	return (semi * 4u <= masked) ? (flags | TEXPREF_ALPHACUTOUT) : flags;
+}
+
+/*
+================
 TexMgr_LoadImage32 -- handles 32bit source data
 ================
 */
@@ -1063,20 +1164,7 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 	}
 	// has alpha detection :
 	if (data && glt->source_format == SRC_RGBA && !(glt->flags & TEXPREF_ALPHAPIXELS))
-	{
-		int	  num_pixels = glt->width * glt->height;
-		byte *pixel_data = (byte *)data;
-
-		for (int i = 0; i < num_pixels; i++)
-		{
-			if (pixel_data[i * 4 + 3] != 255)
-			{
-				glt->flags |= TEXPREF_ALPHA;
-				glt->flags |= TEXPREF_ALPHAPIXELS;
-				break;
-			}
-		}
-	}
+		glt->flags |= TexMgr_DetectAlpha ((const byte *)data, glt->width * glt->height);
 	// downsizing according to gl_picmip / gl_max_size: (debug only)
 	// don't attempt to downsize below 1x1
 	if (((int)glt->width != mipwidth || (int)glt->height != mipheight) && (mipwidth >= 1) && (mipheight >= 1))
@@ -1143,7 +1231,14 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 	VkMemoryRequirements memory_requirements;
 	vkGetImageMemoryRequirements (vulkan_globals.device, glt->image, &memory_requirements);
 
-	glt->allocation = GL_HeapAllocate (texmgr_heap, memory_requirements.size, memory_requirements.alignment, &num_vulkan_tex_allocations);
+	glt->allocation = GL_HeapTryAllocate (texmgr_heap, memory_requirements.size, memory_requirements.alignment, &num_vulkan_tex_allocations);
+	// No memory for it: the streamed textures give up their large mips, and it is tried once more
+	if (!glt->allocation && TexMgr_StreamReclaim ())
+		glt->allocation = GL_HeapTryAllocate (texmgr_heap, memory_requirements.size, memory_requirements.alignment, &num_vulkan_tex_allocations);
+	if (!glt->allocation)
+		Sys_Error (
+			"Out of GPU memory: no %" PRIu64 " bytes for texture %s (%u x %u), which cannot be loaded smaller", (uint64_t)memory_requirements.size, glt->name,
+			glt->width, glt->height);
 	err = vkBindImageMemory (vulkan_globals.device, glt->image, GL_HeapGetAllocationMemory (glt->allocation), GL_HeapGetAllocationOffset (glt->allocation));
 	if (err != VK_SUCCESS)
 		Sys_Error ("vkBindImageMemory failed with code %i", (int)err);
@@ -1505,7 +1600,10 @@ gltexture_t *TexMgr_LoadImage (
 			return glt;
 	}
 	else
+	{
 		glt = TexMgr_NewTexture ();
+		glt->openpbr = 0;
+	}
 
 	// copy data
 	glt->owner = owner;
@@ -1522,6 +1620,7 @@ gltexture_t *TexMgr_LoadImage (
 	glt->source_width = width;
 	glt->source_height = height;
 	glt->source_crc = crc;
+	glt->content_id = Atomic_IncrementUInt32 (&texmgr_content_serial);
 
 	// upload it
 	switch (glt->source_format)
@@ -1542,6 +1641,8 @@ gltexture_t *TexMgr_LoadImage (
 		break;
 	}
 
+	if (!glt->openpbr)
+		OpenPBR_AssignTexture (glt);
 	return glt;
 }
 
@@ -1563,6 +1664,11 @@ void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants)
 	byte  translation[256];
 	byte *src, *dst, *data = NULL, *allocated = NULL, *translated = NULL;
 	int	  size, i;
+
+	// The pixels of an image file do not depend on anything that is reloaded for
+	if (glt->shared)
+		return;
+	glt->content_id = Atomic_IncrementUInt32 (&texmgr_content_serial);
 	//
 	// get source data
 	//
@@ -1723,6 +1829,7 @@ typedef struct
 	VkDescriptorSet		descriptor_set;
 	VkDescriptorSet		storage_descriptor_set;
 	glheapallocation_t *allocation;
+	glheap_t		   *heap;
 } texture_garbage_t;
 
 static int				 current_garbage_index;
@@ -1757,7 +1864,7 @@ void TexMgr_CollectGarbage (void)
 		if (garbage->storage_descriptor_set)
 			R_FreeDescriptorSet (garbage->descriptor_set, &vulkan_globals.single_texture_cs_write_set_layout);
 
-		GL_HeapFree (texmgr_heap, garbage->allocation, &num_vulkan_tex_allocations);
+		GL_HeapFree (garbage->heap, garbage->allocation, &num_vulkan_tex_allocations);
 	}
 	num_garbage_textures[current_garbage_index] = 0;
 
@@ -1776,6 +1883,12 @@ static void GL_DeleteTexture (gltexture_t *texture)
 	int				   garbage_index;
 	texture_garbage_t *garbage;
 
+	if (texture->shared)
+	{
+		TexMgr_Detach (texture);
+		goto mutex_unlock;
+	}
+
 	if (texture->image_view == VK_NULL_HANDLE)
 		goto mutex_unlock;
 
@@ -1790,6 +1903,7 @@ static void GL_DeleteTexture (gltexture_t *texture)
 		garbage->descriptor_set = texture->descriptor_set;
 		garbage->storage_descriptor_set = texture->storage_descriptor_set;
 		garbage->allocation = texture->allocation;
+		garbage->heap = texmgr_heap;
 	}
 	else
 	{
@@ -1824,4 +1938,1747 @@ glheapstats_t TexMgr_GetHeapStats (void)
 	glheapstats_t stats = *GL_HeapGetStats (texmgr_heap);
 	SDL_UnlockMutex (texmgr_mutex);
 	return stats;
+}
+
+/*
+================================================================================
+
+	TEXTURE STREAMING
+
+	The textures of image files (TexMgr_LoadImageFile). Each distinct file,
+	by its contents, is one teximage_t with one image on the GPU, whatever
+	number of gltexture_t are loaded of it under different names. One with
+	mips keeps all of them only while there is memory for it: what the
+	device says is free decides a limit for stream_heap, TexStream_Plan
+	(texture_stream.c) decides which mips each image keeps within it, and
+	TexMgr_StreamFrame makes it so, a few images a frame. An image's mips
+	are given up by copying the smaller ones to a smaller image on the GPU,
+	and brought back by a worker.
+
+	One with mips is stored in blocks where the device has them
+	(texture_codec.c): BC5 for a normal map, which is known by its name, BC7
+	for any other. Its whole chain is encoded once, when its file is first
+	loaded, and kept in a file in the user's cache folder that is named
+	after the hash of the image file's bytes: the next load, and every worker
+	that brings mips back, reads the mips it needs from there and decodes
+	no image.
+
+	Everything here is under texmgr_mutex but TexMgr_WantShared, which only
+	touches an atomic, and what a worker does with its own job.
+
+================================================================================
+*/
+
+// What makes two textures of the same file different images: their pixels or their sampler
+#define TEXIMAGE_KEY_FLAGS		(TEXPREF_MIPMAP | TEXPREF_LINEAR | TEXPREF_NEAREST | TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_PREMULTIPLY)
+// Of those, what changes its texels and not only how they are sampled: what the file of its mips is named after
+#define TEXCACHE_KEY_FLAGS		(TEXIMAGE_KEY_FLAGS & ~(TEXPREF_LINEAR | TEXPREF_NEAREST))
+#define STREAM_JOBS_MOST		4 // files being read again at once
+#define STREAM_DEMOTES_A_FRAME	8
+#define STREAM_WANT_HOLD_FRAMES 60 // a size asked for holds this long after something smaller is asked for
+#define STREAM_SEGMENT_BYTES	((VkDeviceSize)STREAM_HEAP_MEMORY_SIZE_MB * 1024 * 1024)
+
+typedef struct
+{
+	VkImage				image;
+	VkImageView			image_view;
+	VkDescriptorSet		descriptor_set;
+	glheapallocation_t *allocation; // NULL: none of the others either
+} texobjects_t;
+
+typedef struct stream_job_s stream_job_t;
+
+typedef struct teximage_s
+{
+	struct teximage_s *next;
+	uint64_t		   hash[2]; // of the file's bytes
+	size_t			   file_size;
+	unsigned		   key_flags;
+	texcodec_t		   codec_wanted;		  // from its flags and name; with the above, what makes it this image
+	texcodec_t		   codec;				  // RGBA8 when it is smaller than a block of the one wanted
+	char			   file[TEXMGR_NAME_MAX]; // as Image_ReadImageFile takes it
+	unsigned int	   min_path_id;
+	unsigned int	   content_id;
+	gltexture_t		  *users;
+	int				   num_users;
+	int				   pins;	// threads between finding it and becoming a user
+	qboolean		   loading; // the thread that made it has not finished; others wait on stream_cond
+	qboolean		   failed;	// the file could not be decoded: kept so that it is not tried for every texture of it
+	unsigned		   alpha_flags;
+	unsigned		   source_width, source_height; // of the file
+	unsigned		   width, height;				// in full, after gl_picmip
+	int				   num_mips;					// of the full chain, which ends before a mip is smaller than a block; 1 without TEXPREF_MIPMAP
+	int				   floor_drop;					// the most mips it gives up; 0 for one that is not streamed
+	int				   resident_drop;				// mips `objects` leaves out; num_mips when there are no objects
+	texobjects_t	   objects;						// none when no memory could be had: its textures then show notexture
+	atomic_uint32_t	   want_now;					// the largest size asked for since the last TexMgr_StreamFrame, 0 for none
+	uint32_t		   want;						// the size it is taken to be drawn at
+	int				   want_frame;					// when `want` was last asked for
+	int				   seen_frame;
+	int				   retry_frame; // no new attempt to bring mips in before this
+	stream_job_t	  *job;
+} teximage_t;
+
+struct stream_job_s
+{
+	teximage_t	   *image; // NULL once the image is gone: what the job made is thrown away
+	char			file[TEXMGR_NAME_MAX];
+	unsigned int	min_path_id;
+	unsigned		flags;
+	uint64_t		hash[2];
+	size_t			file_size;
+	texcodec_t		codec_wanted, codec;
+	int				width, height, num_mips;
+	int				drop;
+	texobjects_t	objects; // made before the file is read, so that no file is read for an image there is no memory for
+	byte		   *chain;
+	int				chain_first; // the largest mip `chain` has: `drop`, or 0 when all of them had to be made anew
+	atomic_uint32_t done; // 1: chain is ready, 2: the file is gone or is another image now
+};
+
+static teximage_t	*stream_images;
+static stream_job_t *stream_jobs[STREAM_JOBS_MOST];
+static int			 stream_frame;
+static VkDeviceSize	 stream_limit;			// device memory stream_heap may hold
+static uint64_t		 stream_resident_bytes; // of the mips of all images, without what waits to be destroyed
+static double		 stream_budget_time, stream_squeeze_until;
+static qboolean		 stream_maps_dirty; // images changed outside TexMgr_StreamFrame: materials have to look at their maps again
+static int			 stream_waiting;	// images drawn with fewer mips than they are wanted at, as of the last frame
+static qboolean		 stream_budget_from_device;
+static VkDeviceSize	 stream_device_budget, stream_device_usage;
+
+static texstream_item_t *stream_items;
+static teximage_t	   **stream_item_images;
+static int				 stream_items_size;
+
+static qboolean TexMgr_SharedIsResident (const gltexture_t *glt)
+{
+	return glt->shared->objects.allocation != NULL;
+}
+
+static uint64_t TexMgr_StreamBytes (const teximage_t *img, int drop)
+{
+	return TexCodec_ChainBytes (img->codec, img->width, img->height, img->num_mips, drop);
+}
+
+static VkFormat TexMgr_StreamFormat (texcodec_t codec)
+{
+	return codec == TEXCODEC_BC7 ? VK_FORMAT_BC7_UNORM_BLOCK : codec == TEXCODEC_BC5 ? VK_FORMAT_BC5_UNORM_BLOCK : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+/*
+================
+TexMgr_StreamCodecFor -- how the texture of an image file is to be stored: in blocks when it has mips and the device
+has the formats, a normal map (which is known by its name ending in _norm or _normal) as its two channels
+================
+*/
+static texcodec_t TexMgr_StreamCodecFor (const char *file, unsigned flags)
+{
+	if (!(flags & TEXPREF_MIPMAP) || !vulkan_globals.texture_compression_bc || !r_texture_compress.value)
+		return TEXCODEC_RGBA8;
+	size_t		length = strlen (file);
+	const char *dot = strrchr (file, '.');
+	if (dot && !strchr (dot, '/') && !strchr (dot, '\\') && strlen (dot) <= 5)
+		length = (size_t)(dot - file);
+	if ((length >= 5 && !q_strncasecmp (file + length - 5, "_norm", 5)) || (length >= 7 && !q_strncasecmp (file + length - 7, "_normal", 7)))
+		return TEXCODEC_BC5;
+	return TEXCODEC_BC7;
+}
+
+/*
+================
+TexMgr_HashBytes -- 128 bits of a file's contents: two files with the same are taken to be the same image
+================
+*/
+static void TexMgr_HashBytes (const byte *data, size_t size, uint64_t hash[2])
+{
+	uint64_t a = 0x9E3779B97F4A7C15ull ^ (uint64_t)size, b = 0xC2B2AE3D27D4EB4Full + (uint64_t)size;
+	size_t	 i = 0;
+	for (;;)
+	{
+		uint64_t k = 0;
+		if (i + 8 <= size)
+			memcpy (&k, data + i, 8);
+		else if (i < size)
+			memcpy (&k, data + i, size - i);
+		else
+			break;
+		a = (a ^ k) * 0xFF51AFD7ED558CCDull;
+		a = (a << 31) | (a >> 33);
+		b = (b + k) * 0xC4CEB9FE1A85EC53ull;
+		b ^= b >> 29;
+		i += 8;
+	}
+	a ^= a >> 33;
+	a *= 0xC4CEB9FE1A85EC53ull;
+	a ^= a >> 33;
+	b ^= b >> 32;
+	b *= 0xFF51AFD7ED558CCDull;
+	b ^= b >> 29;
+	hash[0] = a;
+	hash[1] = b;
+}
+
+/*
+================
+TexMgr_StreamRefreshBudget -- what the device says is free, as the limit of stream_heap
+================
+*/
+static void TexMgr_StreamRefreshBudget (qboolean force)
+{
+	const double now = Sys_DoubleTime ();
+	if (!force && stream_limit && now - stream_budget_time < 0.5)
+		return;
+	stream_budget_time = now;
+
+	VkDeviceSize	   size;
+	const VkDeviceSize held = GL_HeapGetDeviceBytes (stream_heap);
+	const uint64_t	   forced = r_texture_budget_mb.value > 0 ? (uint64_t)r_texture_budget_mb.value << 20 : 0;
+	stream_budget_from_device = GL_QueryMemoryBudget (stream_memory_type, &size, &stream_device_budget, &stream_device_usage);
+	VkDeviceSize limit = TexStream_Budget (stream_budget_from_device, size, stream_device_budget, stream_device_usage, held, forced, STREAM_SEGMENT_BYTES);
+	// The device refused what it had said there was room for: nothing more is asked of it for a while
+	if (now < stream_squeeze_until && limit > q_max (held, STREAM_SEGMENT_BYTES))
+		limit = q_max (held, STREAM_SEGMENT_BYTES);
+	stream_limit = limit;
+	GL_HeapSetLimit (stream_heap, limit);
+}
+
+/*
+================
+TexMgr_StreamCreate -- an image for the mips from `drop` down, with nothing in it yet. False when there is no memory.
+================
+*/
+static qboolean TexMgr_StreamCreate (const teximage_t *img, int drop, qboolean within_limit, texobjects_t *out)
+{
+	memset (out, 0, sizeof (*out));
+	uint32_t width = img->width, height = img->height;
+	for (int i = 0; i < drop; ++i)
+	{
+		width /= 2;
+		height /= 2;
+	}
+	const int levels = img->num_mips - drop;
+	if (levels < 1 || !width || !height)
+		return false;
+
+	ZEROED_STRUCT (VkImageCreateInfo, image_create_info);
+	image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	image_create_info.imageType = VK_IMAGE_TYPE_2D;
+	image_create_info.format = TexMgr_StreamFormat (img->codec);
+	image_create_info.extent.width = width;
+	image_create_info.extent.height = height;
+	image_create_info.extent.depth = 1;
+	image_create_info.mipLevels = levels;
+	image_create_info.arrayLayers = 1;
+	image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+	image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+	// A source too: its small mips are copied to a smaller image when the large ones are given up
+	image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	if (vkCreateImage (vulkan_globals.device, &image_create_info, NULL, &out->image) != VK_SUCCESS)
+		return false;
+
+	VkMemoryRequirements memory_requirements;
+	vkGetImageMemoryRequirements (vulkan_globals.device, out->image, &memory_requirements);
+	if (!within_limit)
+		GL_HeapSetLimit (stream_heap, 0);
+	out->allocation = GL_HeapTryAllocate (stream_heap, memory_requirements.size, memory_requirements.alignment, &num_vulkan_tex_allocations);
+	if (!within_limit)
+		GL_HeapSetLimit (stream_heap, stream_limit);
+	if (!out->allocation)
+	{
+		if (!within_limit || GL_HeapGetDeviceBytes (stream_heap) + q_max (STREAM_SEGMENT_BYTES, memory_requirements.size) <= stream_limit)
+		{
+			Con_DPrintf ("Texture streaming: the device refused memory within its budget; asking for no more for a while\n");
+			stream_squeeze_until = Sys_DoubleTime () + 5.0;
+			TexMgr_StreamRefreshBudget (true);
+		}
+		goto fail;
+	}
+	if (vkBindImageMemory (vulkan_globals.device, out->image, GL_HeapGetAllocationMemory (out->allocation), GL_HeapGetAllocationOffset (out->allocation)) !=
+		VK_SUCCESS)
+		goto fail;
+
+	ZEROED_STRUCT (VkImageViewCreateInfo, image_view_create_info);
+	image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	image_view_create_info.image = out->image;
+	image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	image_view_create_info.format = TexMgr_StreamFormat (img->codec);
+	image_view_create_info.components.r = VK_COMPONENT_SWIZZLE_R;
+	image_view_create_info.components.g = VK_COMPONENT_SWIZZLE_G;
+	image_view_create_info.components.b = VK_COMPONENT_SWIZZLE_B;
+	image_view_create_info.components.a = VK_COMPONENT_SWIZZLE_A;
+	image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	image_view_create_info.subresourceRange.levelCount = levels;
+	image_view_create_info.subresourceRange.layerCount = 1;
+	if (vkCreateImageView (vulkan_globals.device, &image_view_create_info, NULL, &out->image_view) != VK_SUCCESS)
+		goto fail;
+
+	GL_SetObjectName ((uint64_t)out->image, VK_OBJECT_TYPE_IMAGE, va ("%s image", img->file));
+	GL_SetObjectName ((uint64_t)out->image_view, VK_OBJECT_TYPE_IMAGE_VIEW, va ("%s image view", img->file));
+	out->descriptor_set = R_AllocateDescriptorSet (&vulkan_globals.single_texture_set_layout);
+	GL_SetObjectName ((uint64_t)out->descriptor_set, VK_OBJECT_TYPE_DESCRIPTOR_SET, va ("%s desc set", img->file));
+	TexMgr_WriteDescriptor (out->descriptor_set, out->image_view, img->key_flags);
+	return true;
+
+fail:
+	if (out->allocation)
+		GL_HeapFree (stream_heap, out->allocation, &num_vulkan_tex_allocations);
+	vkDestroyImage (vulkan_globals.device, out->image, NULL);
+	memset (out, 0, sizeof (*out));
+	return false;
+}
+
+/*
+================
+TexMgr_StreamDestroy -- at once when nothing may be drawing with them, else when the frames that may are done
+================
+*/
+static void TexMgr_StreamDestroy (texobjects_t *objects, qboolean defer)
+{
+	if (!objects->allocation)
+		return;
+	if (defer)
+	{
+		texture_garbage_t *garbage = &texture_garbage[num_garbage_textures[current_garbage_index]++][current_garbage_index];
+		memset (garbage, 0, sizeof (*garbage));
+		garbage->image = objects->image;
+		garbage->image_view = objects->image_view;
+		garbage->descriptor_set = objects->descriptor_set;
+		garbage->allocation = objects->allocation;
+		garbage->heap = stream_heap;
+	}
+	else
+	{
+		GL_WaitForDeviceIdle ();
+		vkDestroyImageView (vulkan_globals.device, objects->image_view, NULL);
+		vkDestroyImage (vulkan_globals.device, objects->image, NULL);
+		R_FreeDescriptorSet (objects->descriptor_set, &vulkan_globals.single_texture_set_layout);
+		GL_HeapFree (stream_heap, objects->allocation, &num_vulkan_tex_allocations);
+	}
+	memset (objects, 0, sizeof (*objects));
+}
+
+/*
+================
+TexMgr_StreamUpload -- `chain` is the mips from `drop` down, one after the other
+================
+*/
+static void TexMgr_StreamUpload (const teximage_t *img, const texobjects_t *objects, int drop, const byte *chain)
+{
+	const int levels = img->num_mips - drop;
+	const int size = (int)TexMgr_StreamBytes (img, drop);
+	ZEROED_STRUCT_ARRAY (VkBufferImageCopy, regions, MAX_MIPS);
+
+	VkBuffer		staging_buffer;
+	VkCommandBuffer command_buffer;
+	int				staging_offset;
+	// Where a mip starts in the buffer has to be a whole number of blocks
+	const int		block = TexCodec_Block (img->codec), block_bytes = TexCodec_BlockBytes (img->codec);
+	unsigned char  *staging_memory = R_StagingAllocate (size, block_bytes, &command_buffer, &staging_buffer, &staging_offset);
+
+	uint32_t width = img->width, height = img->height;
+	for (int i = 0; i < drop; ++i)
+	{
+		width /= 2;
+		height /= 2;
+	}
+	int offset = 0;
+	for (int level = 0; level < levels; ++level)
+	{
+		regions[level].bufferOffset = staging_offset + offset;
+		regions[level].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		regions[level].imageSubresource.layerCount = 1;
+		regions[level].imageSubresource.mipLevel = level;
+		regions[level].imageExtent.width = width;
+		regions[level].imageExtent.height = height;
+		regions[level].imageExtent.depth = 1;
+		offset += (int)TexStream_LevelBytes (width, height, block, block_bytes);
+		width /= 2;
+		height /= 2;
+	}
+
+	ZEROED_STRUCT (VkImageMemoryBarrier, barrier);
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = objects->image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = levels;
+	barrier.subresourceRange.layerCount = 1;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.srcAccessMask = 0;
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	vkCmdPipelineBarrier (command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+	vkCmdCopyBufferToImage (command_buffer, staging_buffer, objects->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions);
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	vkCmdPipelineBarrier (command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+
+	R_StagingBeginCopy ();
+	memcpy (staging_memory, chain, size);
+	R_StagingEndCopy ();
+}
+
+/*
+================
+TexMgr_StreamCopyDown -- fills `to`, which leaves out more mips, from the mips `from` has
+================
+*/
+static void TexMgr_StreamCopyDown (const teximage_t *img, const texobjects_t *from, int from_drop, const texobjects_t *to, int to_drop)
+{
+	const int levels = img->num_mips - to_drop;
+	ZEROED_STRUCT_ARRAY (VkImageCopy, regions, MAX_MIPS);
+	uint32_t width = img->width, height = img->height;
+	for (int i = 0; i < to_drop; ++i)
+	{
+		width /= 2;
+		height /= 2;
+	}
+	for (int level = 0; level < levels; ++level)
+	{
+		regions[level].srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		regions[level].srcSubresource.layerCount = 1;
+		regions[level].srcSubresource.mipLevel = level + to_drop - from_drop;
+		regions[level].dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		regions[level].dstSubresource.layerCount = 1;
+		regions[level].dstSubresource.mipLevel = level;
+		regions[level].extent.width = width;
+		regions[level].extent.height = height;
+		regions[level].extent.depth = 1;
+		width /= 2;
+		height /= 2;
+	}
+
+	// Only the command buffer is wanted of the staging allocation
+	VkCommandBuffer command_buffer;
+	R_StagingAllocate (4, 4, &command_buffer, NULL, NULL);
+
+	ZEROED_STRUCT_ARRAY (VkImageMemoryBarrier, barriers, 2);
+	for (int i = 0; i < 2; ++i)
+	{
+		barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barriers[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barriers[i].subresourceRange.layerCount = 1;
+	}
+	barriers[0].image = from->image;
+	barriers[0].subresourceRange.levelCount = img->num_mips - from_drop;
+	barriers[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barriers[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barriers[1].image = to->image;
+	barriers[1].subresourceRange.levelCount = levels;
+	barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barriers[1].srcAccessMask = 0;
+	barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	vkCmdPipelineBarrier (
+		command_buffer, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, barriers);
+	vkCmdCopyImage (
+		command_buffer, from->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions);
+	// The frame before this one may not have been submitted yet and still draws with `from`: it goes back to what that frame expects
+	barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier (command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 2, barriers);
+
+	R_StagingBeginCopy ();
+	R_StagingEndCopy ();
+}
+
+/*
+================
+TexMgr_StreamPublish -- every texture of the image gets the image's objects
+================
+*/
+static void TexMgr_StreamPublish (teximage_t *img)
+{
+	const qboolean resident = img->objects.allocation != NULL;
+	for (gltexture_t *glt = img->users; glt; glt = glt->shared_next)
+	{
+		glt->image = resident ? img->objects.image : notexture->image;
+		glt->image_view = resident ? img->objects.image_view : notexture->image_view;
+		glt->descriptor_set = resident ? img->objects.descriptor_set : notexture->descriptor_set;
+	}
+}
+
+/*
+================
+TexMgr_StreamDemote -- gives up the mips above `drop`. With `old`, what it had is left to the caller to destroy.
+================
+*/
+static qboolean TexMgr_StreamDemote (teximage_t *img, int drop, texobjects_t *old)
+{
+	texobjects_t smaller;
+	// Not held to the limit: this is what brings the heap back under it
+	if (!TexMgr_StreamCreate (img, drop, false, &smaller))
+		return false;
+	TexMgr_StreamCopyDown (img, &img->objects, img->resident_drop, &smaller, drop);
+	texobjects_t previous = img->objects;
+	stream_resident_bytes -= TexMgr_StreamBytes (img, img->resident_drop);
+	stream_resident_bytes += TexMgr_StreamBytes (img, drop);
+	img->objects = smaller;
+	img->resident_drop = drop;
+	TexMgr_StreamPublish (img);
+	if (old)
+		*old = previous;
+	else
+		TexMgr_StreamDestroy (&previous, true);
+	return true;
+}
+
+/*
+================
+TexMgr_StreamDecode -- a file's pixels as TexMgr_LoadImage32 would upload them: RGBA, at the size gl_picmip leaves
+================
+*/
+static void TexMgr_StreamSize (unsigned flags, int w, int h, int *width, int *height)
+{
+	int picmip = (flags & TEXPREF_NOPICMIP) ? 0 : q_max ((int)gl_picmip.value, 0);
+	int mipwidth = q_max (w >> picmip, 1);
+	int mipheight = q_max (h >> picmip, 1);
+	int maxsize = (int)vulkan_globals.device_properties.limits.maxImageDimension2D;
+	if (!(flags & TEXPREF_NOPICMIP) && gl_max_size.value)
+		maxsize = q_min (q_max ((int)gl_max_size.value, 1), maxsize);
+	if ((mipwidth > maxsize) || (mipheight > maxsize))
+	{
+		if (mipwidth >= mipheight)
+		{
+			mipheight = q_max ((mipheight * maxsize) / mipwidth, 1);
+			mipwidth = maxsize;
+		}
+		else
+		{
+			mipwidth = q_max ((mipwidth * maxsize) / mipheight, 1);
+			mipheight = maxsize;
+		}
+	}
+	*width = mipwidth;
+	*height = mipheight;
+}
+
+static atomic_uint32_t stream_decodes, stream_cache_reads, stream_cache_writes;
+static double		   stream_seconds_decoding, stream_seconds_making, stream_seconds_reading; // by the threads that load, under texmgr_mutex
+
+static byte *TexMgr_StreamDecode (const byte *file, size_t file_size, unsigned flags, int *source_width, int *source_height, int *width, int *height, unsigned *alpha)
+{
+	int	  w = 0, h = 0;
+	byte *data = Image_DecodeImageFile (file, file_size, &w, &h);
+	if (!data || w < 1 || h < 1)
+	{
+		Mem_Free (data);
+		return NULL;
+	}
+	Atomic_IncrementUInt32 (&stream_decodes);
+	*source_width = w;
+	*source_height = h;
+	if (flags & TEXPREF_PREMULTIPLY)
+		TexMgr_PreMultiply32 (data, w, h);
+
+	int mipwidth, mipheight;
+	TexMgr_StreamSize (flags, w, h, &mipwidth, &mipheight);
+	*alpha = TexMgr_DetectAlpha (data, w * h);
+	if (w != mipwidth || h != mipheight)
+	{
+		TexMgr_Downsample ((unsigned *)data, w, h, mipwidth, mipheight);
+		if ((flags | *alpha) & TEXPREF_ALPHA)
+			TexMgr_AlphaEdgeFix (data, mipwidth, mipheight);
+	}
+	*width = mipwidth;
+	*height = mipheight;
+	return data;
+}
+
+#define STREAM_ENCODE_ROWS	  16 // rows of blocks a thread takes at a time
+#define STREAM_ENCODE_HELPERS 5	 // workers asked to help with one mip
+
+typedef struct
+{
+	texcodec_t		codec;
+	const byte	   *rgba;
+	int				width, height, rows, parts;
+	byte		   *out;
+	atomic_uint32_t next, done; // the part to take next, and the parts that are finished
+	atomic_uint32_t users;		// the threads that may still look at this
+} stream_encode_t;
+
+static void TexMgr_StreamEncodeParts (stream_encode_t *encode)
+{
+	for (;;)
+	{
+		const int part = (int)Atomic_IncrementUInt32 (&encode->next);
+		if (part >= encode->parts)
+			break;
+		const int first = part * STREAM_ENCODE_ROWS;
+		TexCodec_EncodeRows (encode->codec, encode->rgba, encode->width, encode->height, first, q_min (STREAM_ENCODE_ROWS, encode->rows - first), encode->out);
+		Atomic_IncrementUInt32 (&encode->done);
+	}
+	if (Atomic_DecrementUInt32 (&encode->users) == 1)
+		Mem_Free (encode);
+}
+
+static void TexMgr_StreamEncodeTask (stream_encode_t **payload)
+{
+	TexMgr_StreamEncodeParts (*payload);
+}
+
+/*
+================
+TexMgr_StreamEncode -- one mip from its RGBA texels. The rows of a large one are shared with workers that have nothing
+else to do; the thread that asks takes rows itself and waits for no worker to start, as it may be a worker, and all of
+the others may be waiting the same way.
+================
+*/
+static void TexMgr_StreamEncode (texcodec_t codec, const byte *rgba, int width, int height, byte *out)
+{
+	const int rows = TexCodec_Rows (codec, height);
+	const int parts = (rows + STREAM_ENCODE_ROWS - 1) / STREAM_ENCODE_ROWS;
+	const int helpers = q_min (q_min (parts, Tasks_NumWorkers ()) - 1, STREAM_ENCODE_HELPERS);
+	if (codec == TEXCODEC_RGBA8 || helpers < 1)
+	{
+		TexCodec_EncodeRows (codec, rgba, width, height, 0, rows, out);
+		return;
+	}
+	stream_encode_t *encode = (stream_encode_t *)Mem_Alloc (sizeof (stream_encode_t));
+	encode->codec = codec;
+	encode->rgba = rgba;
+	encode->width = width;
+	encode->height = height;
+	encode->rows = rows;
+	encode->parts = parts;
+	encode->out = out;
+	// The helpers, this thread taking parts, and this thread waiting for the parts others took
+	Atomic_StoreUInt32 (&encode->users, (uint32_t)helpers + 2);
+	// What a helper finds left when it starts it takes; one that starts when nothing is left only lets go of `encode`
+	for (int i = 0; i < helpers; ++i)
+		Task_AllocateAssignFuncAndSubmit ((task_func_t)TexMgr_StreamEncodeTask, &encode, sizeof (encode));
+	TexMgr_StreamEncodeParts (encode);
+	while ((int)Atomic_LoadUInt32 (&encode->done) < parts)
+		SDL_Delay (0);
+	if (Atomic_DecrementUInt32 (&encode->users) == 1)
+		Mem_Free (encode);
+}
+
+/*
+================
+TexMgr_StreamBuildChain -- the mips from `first` to the last of `num_mips`, one after the other as `codec` stores them,
+each made from the one above as TexMgr_LoadImage32 makes them. Takes `data`, the RGBA of the largest.
+================
+*/
+static byte *TexMgr_StreamBuildChain (byte *data, int width, int height, int first, int num_mips, texcodec_t codec)
+{
+	if (num_mips == 1 && codec == TEXCODEC_RGBA8)
+		return data;
+	const size_t size = (size_t)TexCodec_ChainBytes (codec, width, height, num_mips, first);
+	const int	 block = TexCodec_Block (codec), block_bytes = TexCodec_BlockBytes (codec);
+	byte		*chain = (byte *)Mem_AllocNonZero (size);
+	byte		*level = data;
+	size_t		 offset = 0;
+	for (int i = 0; i < num_mips; ++i)
+	{
+		if (i >= first)
+		{
+			TexMgr_StreamEncode (codec, level, width, height, chain + offset);
+			offset += (size_t)TexStream_LevelBytes (width, height, block, block_bytes);
+		}
+		if (i + 1 == num_mips)
+			break;
+		byte *next = (byte *)Mem_AllocNonZero ((size_t)(width / 2) * (height / 2) * 4);
+		stbir_resize_uint8_linear (level, width, height, 0, next, width / 2, height / 2, 0, STBIR_4CHANNEL);
+		Mem_Free (level);
+		level = next;
+		width /= 2;
+		height /= 2;
+	}
+	assert (offset == size);
+	Mem_Free (level);
+	return chain;
+}
+
+/*
+================================================================================
+
+	The files of mips. One file an image, in a folder of the user's that is
+	no game's: an image file with the same bytes is the same image in any.
+	A file is written under another name and renamed when it is whole, so
+	that two processes may write the same one. Reading one makes it the
+	most recently used, which is the time it was last written to.
+
+================================================================================
+*/
+
+#define STREAM_CACHE_TOUCH_SECONDS (12 * 60 * 60) // a file read again sooner is not marked as used again
+
+static char			   stream_cache_dir[MAX_OSPATH]; // "" when there is none
+static atomic_uint32_t stream_cache_started, stream_cache_serial;
+static uint64_t		   stream_cache_token;
+
+typedef struct
+{
+	char	 name[96];
+	uint64_t size;
+	int64_t	 used;
+} stream_cache_file_t;
+
+typedef struct
+{
+	stream_cache_file_t *files;
+	int					 count, size;
+	int64_t				 now;
+	qboolean			 everything; // texcache_clear
+} stream_cache_list_t;
+
+#ifdef USE_SDL3
+static SDL_EnumerationResult SDLCALL TexMgr_CacheListFile (void *userdata, const char *dirname, const char *fname)
+{
+	stream_cache_list_t *list = (stream_cache_list_t *)userdata;
+	const size_t		 length = strlen (fname);
+	const qboolean		 entry = length > 5 && !strcmp (fname + length - 5, ".qtex");
+	const qboolean		 partial = length > 4 && !strcmp (fname + length - 4, ".tmp");
+	char				 path[MAX_OSPATH];
+	SDL_PathInfo		 info;
+	if ((!entry && !partial) || length >= sizeof (list->files[0].name))
+		return SDL_ENUM_CONTINUE;
+	q_snprintf (path, sizeof (path), "%s%s", dirname, fname);
+	if (!SDL_GetPathInfo (path, &info) || info.type != SDL_PATHTYPE_FILE)
+		return SDL_ENUM_CONTINUE;
+	if (partial)
+	{
+		// What a process that did not live to rename it left behind
+		if (list->everything || list->now - info.modify_time > SDL_SECONDS_TO_NS (3600))
+			SDL_RemovePath (path);
+		return SDL_ENUM_CONTINUE;
+	}
+	if (list->count == list->size)
+	{
+		list->size = list->size * 2 + 256;
+		list->files = (stream_cache_file_t *)Mem_Realloc (list->files, list->size * sizeof (stream_cache_file_t));
+	}
+	stream_cache_file_t *file = &list->files[list->count++];
+	q_strlcpy (file->name, fname, sizeof (file->name));
+	file->size = info.size;
+	file->used = info.modify_time;
+	return SDL_ENUM_CONTINUE;
+}
+
+static int TexMgr_CacheOldestFirst (const void *a, const void *b)
+{
+	const stream_cache_file_t *file_a = (const stream_cache_file_t *)a, *file_b = (const stream_cache_file_t *)b;
+	if (file_a->used != file_b->used)
+		return file_a->used < file_b->used ? -1 : 1;
+	return strcmp (file_a->name, file_b->name);
+}
+#endif
+
+/*
+================
+TexMgr_CacheTrim -- removes the files of least recent use until what is left is within `limit` bytes. What the folder
+held before goes to `files` and `bytes`; the number removed is returned.
+================
+*/
+static int TexMgr_CacheTrim (uint64_t limit, qboolean everything, int *files, uint64_t *bytes)
+{
+	int removed = 0;
+	*files = 0;
+	*bytes = 0;
+#ifdef USE_SDL3
+	if (!stream_cache_dir[0])
+		return 0;
+	stream_cache_list_t list = {NULL, 0, 0, 0, everything};
+	SDL_Time			now = 0;
+	SDL_GetCurrentTime (&now);
+	list.now = now;
+	SDL_EnumerateDirectory (stream_cache_dir, TexMgr_CacheListFile, &list);
+	uint64_t total = 0;
+	for (int i = 0; i < list.count; ++i)
+		total += list.files[i].size;
+	*files = list.count;
+	*bytes = total;
+	if (total > limit)
+		qsort (list.files, list.count, sizeof (stream_cache_file_t), TexMgr_CacheOldestFirst);
+	for (int i = 0; i < list.count && total > limit; ++i)
+	{
+		char path[MAX_OSPATH];
+		q_snprintf (path, sizeof (path), "%s/%s", stream_cache_dir, list.files[i].name);
+		if (SDL_RemovePath (path))
+		{
+			total -= list.files[i].size;
+			++removed;
+		}
+	}
+	Mem_Free (list.files);
+#endif
+	return removed;
+}
+
+/*
+================
+TexMgr_CacheStart -- once, by the first thread to load an image file: where the files are, and the ones of least
+recent use removed when there are more than r_texture_cache_mb of them. Not before, when the settings are not read yet.
+================
+*/
+static void TexMgr_CacheStart (void)
+{
+	uint32_t none = 0;
+	if (!Atomic_CompareExchangeUInt32 (&stream_cache_started, &none, 1))
+	{
+		// Another thread is at it: no file is looked for before it is known where
+		while (Atomic_LoadUInt32 (&stream_cache_started) != 2)
+			SDL_Delay (1);
+		return;
+	}
+	stream_cache_token = SDL_GetPerformanceCounter ();
+#ifdef USE_SDL3
+#ifndef _WIN32
+	const char *cache_home = getenv ("XDG_CACHE_HOME"), *home = getenv ("HOME");
+	if (cache_home && cache_home[0] == '/')
+		q_snprintf (stream_cache_dir, sizeof (stream_cache_dir), "%s/quiver/texcache", cache_home);
+	else if (home && home[0] == '/')
+		q_snprintf (stream_cache_dir, sizeof (stream_cache_dir), "%s/.cache/quiver/texcache", home);
+#endif
+	if (!stream_cache_dir[0])
+	{
+		// No such folder on this system: with the user's other files
+		char *pref = SDL_GetPrefPath ("", "quiver");
+		if (pref)
+		{
+			q_snprintf (stream_cache_dir, sizeof (stream_cache_dir), "%stexcache", pref);
+			SDL_free (pref);
+		}
+	}
+	// Not Sys_mkdir, which does not return when it cannot: a game runs without these files
+	if (stream_cache_dir[0] && !SDL_CreateDirectory (stream_cache_dir))
+	{
+		Con_Warning ("Texture cache: no folder %s; the mips of textures are made anew every time\n", stream_cache_dir);
+		stream_cache_dir[0] = 0;
+	}
+#endif
+	if (stream_cache_dir[0] && r_texture_cache_mb.value > 0)
+	{
+		int			   files;
+		uint64_t	   bytes;
+		const uint64_t limit = (uint64_t)r_texture_cache_mb.value << 20;
+		const int	   removed = TexMgr_CacheTrim (limit, false, &files, &bytes);
+		if (removed)
+			Con_Printf (
+				"Texture cache: %d of %d files of least recent use removed from %s, which held %.0f MB of the %.0f MB of r_texture_cache_mb\n", removed, files,
+				stream_cache_dir, bytes / 1048576.0, limit / 1048576.0);
+	}
+	Atomic_StoreUInt32 (&stream_cache_started, 2);
+}
+
+static qboolean TexMgr_CacheUsable (void)
+{
+	return stream_cache_dir[0] && r_texture_cache.value;
+}
+
+/*
+================
+TexMgr_CacheOpen -- the file of an image's mips, with what it says of them in `header`. NULL when there is none that
+is whole. With `touch`, it becomes the most recently used.
+================
+*/
+static FILE *TexMgr_CacheOpen (const texcache_key_t *key, texcache_header_t *header, qboolean touch)
+{
+	if (!TexMgr_CacheUsable ())
+		return NULL;
+	char name[96], path[MAX_OSPATH];
+	TexCache_Name (key, name, sizeof (name));
+	q_snprintf (path, sizeof (path), "%s/%s", stream_cache_dir, name);
+	FILE *file = Sys_fopen (path, "rb");
+	if (!file)
+		return NULL;
+	if (!TexCache_ReadHeader (file, key, header))
+	{
+		fclose (file);
+		return NULL;
+	}
+#ifdef USE_SDL3
+	SDL_PathInfo info;
+	SDL_Time	 now = 0;
+	if (touch && SDL_GetCurrentTime (&now) && SDL_GetPathInfo (path, &info) && now - info.modify_time > SDL_SECONDS_TO_NS (STREAM_CACHE_TOUCH_SECONDS))
+	{
+		// Writing what is there already is what every system counts as a change
+		FILE *same = Sys_fopen (path, "r+b");
+		if (same)
+		{
+			fwrite (header->magic, sizeof (header->magic), 1, same);
+			fclose (same);
+		}
+	}
+#endif
+	return file;
+}
+
+/*
+================
+TexMgr_CacheReadTail -- the mips from `drop` down out of an open file, which is closed. NULL when they could not be read.
+================
+*/
+static byte *TexMgr_CacheReadTail (FILE *file, const texcache_header_t *header, int drop)
+{
+	const uint64_t bytes = TexCodec_ChainBytes ((texcodec_t)header->codec, header->width, header->height, (int)header->num_mips, drop);
+	byte		  *chain = (byte *)Mem_AllocNonZero ((size_t)bytes);
+	if (!TexCache_ReadTail (file, header, bytes, chain))
+	{
+		Mem_Free (chain);
+		chain = NULL;
+	}
+	else
+		Atomic_IncrementUInt32 (&stream_cache_reads);
+	fclose (file);
+	return chain;
+}
+
+/*
+================
+TexMgr_CacheWrite -- `chain` is every mip
+================
+*/
+static void TexMgr_CacheWrite (const texcache_header_t *header, const byte *chain)
+{
+	if (!TexMgr_CacheUsable ())
+		return;
+	char name[96], path[MAX_OSPATH], partial[MAX_OSPATH];
+	TexCache_Name (&header->key, name, sizeof (name));
+	q_snprintf (path, sizeof (path), "%s/%s", stream_cache_dir, name);
+	q_snprintf (
+		partial, sizeof (partial), "%s.%llx-%u.tmp", path, (unsigned long long)stream_cache_token, (unsigned)Atomic_IncrementUInt32 (&stream_cache_serial));
+	FILE *file = Sys_fopen (partial, "wb");
+	if (!file)
+		return;
+	const qboolean written = TexCache_Write (file, header, chain);
+	if (fclose (file) == 0 && written)
+	{
+		// Another process may have put the same file there since, and not every system renames over one: either will do
+		if (Sys_rename (partial, path) == 0 || (Sys_remove (path) == 0 && Sys_rename (partial, path) == 0))
+		{
+			Atomic_IncrementUInt32 (&stream_cache_writes);
+			return;
+		}
+	}
+	Sys_remove (partial);
+}
+
+/*
+================
+TexMgr_StreamLoad -- the first load of an image, by the thread that found no image of the file's contents
+================
+*/
+static void TexMgr_StreamLoad (teximage_t *img, const byte *file, size_t file_size)
+{
+	const qboolean		 mipmapped = (img->key_flags & TEXPREF_MIPMAP) != 0;
+	const texcache_key_t key = {{img->hash[0], img->hash[1]}, file_size, img->key_flags & TEXCACHE_KEY_FLAGS, img->codec_wanted};
+	texcache_header_t	 header;
+	int					 source_width = 0, source_height = 0, width = 0, height = 0;
+	unsigned			 alpha = 0;
+	byte				*data = NULL;
+
+	const double started = Sys_DoubleTime ();
+	double		 decoding = 0, reading = 0, making = 0;
+
+	// One without mips is not brought back by any worker, and is stored as its file was decoded: it has no file of mips
+	FILE *cached = mipmapped ? TexMgr_CacheOpen (&key, &header, true) : NULL;
+	if (cached)
+	{
+		// Mips made when gl_picmip or gl_max_size were not what they are now are of another size
+		TexMgr_StreamSize (img->key_flags, (int)header.source_width, (int)header.source_height, &width, &height);
+		if ((uint32_t)width != header.width || (uint32_t)height != header.height)
+		{
+			fclose (cached);
+			cached = NULL;
+		}
+	}
+	if (cached)
+	{
+		img->source_width = header.source_width;
+		img->source_height = header.source_height;
+		img->alpha_flags = header.alpha_flags;
+		img->codec = (texcodec_t)header.codec;
+		img->num_mips = (int)header.num_mips;
+	}
+	else
+	{
+		data = TexMgr_StreamDecode (file, file_size, img->key_flags, &source_width, &source_height, &width, &height, &alpha);
+		decoding = Sys_DoubleTime () - started;
+		if (!data)
+		{
+			SDL_LockMutex (texmgr_mutex);
+			img->failed = true;
+			img->loading = false;
+			SDL_BroadcastCondition (stream_cond);
+			SDL_UnlockMutex (texmgr_mutex);
+			return;
+		}
+		img->source_width = source_width;
+		img->source_height = source_height;
+		img->alpha_flags = alpha;
+		// No mip is smaller than a block, so one that is smaller than a block to begin with is not stored in blocks
+		img->codec = q_min (width, height) < TexCodec_Block (img->codec_wanted) ? TEXCODEC_RGBA8 : img->codec_wanted;
+		img->num_mips = mipmapped ? TexStream_NumMips (width, height, TexCodec_Block (img->codec)) : 1;
+	}
+	img->width = width;
+	img->height = height;
+	img->floor_drop = mipmapped ? TexStream_FloorDrop (width, height, TexCodec_Block (img->codec)) : 0;
+	if (img->num_mips > MAX_MIPS)
+		Sys_Error ("Texture has over %d mips", MAX_MIPS);
+
+	// While half of what there is room for is not taken, in full at once, as textures always were. Past that only
+	// the small mips: what is drawn then decides which images get the rest.
+	SDL_LockMutex (texmgr_mutex);
+	TexMgr_StreamRefreshBudget (false);
+	int drop = 0;
+	if (img->floor_drop && stream_resident_bytes + TexMgr_StreamBytes (img, 0) > stream_limit / 16 * 7)
+		drop = img->floor_drop;
+	uint64_t reserved = TexMgr_StreamBytes (img, drop);
+	stream_resident_bytes += reserved;
+	SDL_UnlockMutex (texmgr_mutex);
+
+	// The mips from `first` down: out of their file, or made, and then all of them, which go to their file
+	byte *chain = NULL;
+	int	  first = drop;
+	if (cached)
+	{
+		chain = TexMgr_CacheReadTail (cached, &header, drop);
+		reading = Sys_DoubleTime () - started;
+	}
+	if (!chain && !data)
+	{
+		// The file of mips could not be read after all
+		data = TexMgr_StreamDecode (file, file_size, img->key_flags, &source_width, &source_height, &width, &height, &alpha);
+		if (data && ((unsigned)width != img->width || (unsigned)height != img->height))
+		{
+			Mem_Free (data);
+			data = NULL;
+		}
+	}
+	if (!chain && data)
+	{
+		const qboolean keep = mipmapped && TexMgr_CacheUsable ();
+		first = keep ? 0 : drop;
+		chain = TexMgr_StreamBuildChain (data, width, height, first, img->num_mips, img->codec);
+		if (keep)
+		{
+			TexCache_FillHeader (&header, &key, img->codec, img->source_width, img->source_height, img->width, img->height, img->num_mips, img->alpha_flags);
+			TexMgr_CacheWrite (&header, chain);
+		}
+		making = Sys_DoubleTime () - started - decoding - reading;
+	}
+
+	SDL_LockMutex (texmgr_mutex);
+	stream_seconds_decoding += decoding;
+	stream_seconds_reading += reading;
+	stream_seconds_making += making;
+	int made = drop;
+	if (!chain)
+		made = img->num_mips;
+	else if (!TexMgr_StreamCreate (img, made, true, &img->objects))
+	{
+		// No memory for what was meant: its small mips, and if not even those, notexture until there is
+		made = img->floor_drop;
+		if (made == drop || !TexMgr_StreamCreate (img, made, true, &img->objects))
+			made = img->num_mips;
+	}
+	stream_resident_bytes -= reserved;
+	stream_resident_bytes += TexMgr_StreamBytes (img, made);
+	img->resident_drop = made;
+	if (made < img->num_mips)
+		// The mips from `made` down are the end of the chain there is
+		TexMgr_StreamUpload (img, &img->objects, made, chain + (TexMgr_StreamBytes (img, first) - TexMgr_StreamBytes (img, made)));
+	else if (chain)
+		Con_DPrintf ("Texture streaming: no memory for %s; it shows as notexture until there is\n", img->file);
+	else
+		img->failed = true;
+	img->seen_frame = stream_frame - 100000;
+	img->content_id = Atomic_IncrementUInt32 (&texmgr_content_serial);
+	img->loading = false;
+	SDL_BroadcastCondition (stream_cond);
+	SDL_UnlockMutex (texmgr_mutex);
+	Mem_Free (chain);
+}
+
+/*
+================
+TexMgr_StreamFreeImage -- an image no texture is of any more
+================
+*/
+static void TexMgr_StreamFreeImage (teximage_t *img)
+{
+	for (teximage_t **link = &stream_images; *link; link = &(*link)->next)
+		if (*link == img)
+		{
+			*link = img->next;
+			break;
+		}
+	if (img->job)
+		img->job->image = NULL;
+	stream_resident_bytes -= TexMgr_StreamBytes (img, img->resident_drop);
+	TexMgr_StreamDestroy (&img->objects, in_update_screen);
+	Mem_Free (img);
+}
+
+/*
+================
+TexMgr_Detach -- a texture stops being one of its image's
+================
+*/
+static void TexMgr_Detach (gltexture_t *glt)
+{
+	teximage_t *img = glt->shared;
+	for (gltexture_t **link = &img->users; *link; link = &(*link)->shared_next)
+		if (*link == glt)
+		{
+			*link = glt->shared_next;
+			break;
+		}
+	glt->shared = NULL;
+	glt->shared_next = NULL;
+	glt->image = VK_NULL_HANDLE;
+	glt->image_view = VK_NULL_HANDLE;
+	glt->descriptor_set = VK_NULL_HANDLE;
+	glt->allocation = NULL;
+	if (--img->num_users > 0 || img->pins > 0)
+		return;
+	TexMgr_StreamFreeImage (img);
+}
+
+/*
+================
+TexMgr_LoadImageFile
+================
+*/
+gltexture_t *TexMgr_LoadImageFile (qmodel_t *owner, const char *name, const char *file, unsigned int min_path_id, unsigned flags)
+{
+	if (isDedicated || !stream_heap || !stream_cond || !r_texture_streaming.value)
+		return NULL;
+	size_t file_size = 0;
+	byte  *bytes = Image_ReadImageFile (file, min_path_id, &file_size);
+	if (!bytes)
+		return NULL;
+	uint64_t hash[2];
+	TexMgr_HashBytes (bytes, file_size, hash);
+	const unsigned	 key_flags = flags & TEXIMAGE_KEY_FLAGS;
+	const texcodec_t codec_wanted = TexMgr_StreamCodecFor (file, flags);
+	TexMgr_CacheStart ();
+
+	SDL_LockMutex (texmgr_mutex);
+	teximage_t *img;
+	for (img = stream_images; img; img = img->next)
+		if (img->hash[0] == hash[0] && img->hash[1] == hash[1] && img->file_size == file_size && img->key_flags == key_flags &&
+			img->codec_wanted == codec_wanted)
+			break;
+	const qboolean first = !img;
+	if (first)
+	{
+		img = (teximage_t *)Mem_Alloc (sizeof (teximage_t));
+		img->hash[0] = hash[0];
+		img->hash[1] = hash[1];
+		img->file_size = file_size;
+		img->key_flags = key_flags;
+		img->codec_wanted = img->codec = codec_wanted;
+		q_strlcpy (img->file, file, sizeof (img->file));
+		img->min_path_id = min_path_id;
+		img->loading = true;
+		img->next = stream_images;
+		stream_images = img;
+	}
+	++img->pins;
+	// Another thread is loading the same contents under another name. (Never with this mutex locked twice: the one
+	// caller that loads under it, TexMgr_AssignOpenPBR, is not run while models load.)
+	while (!first && img->loading)
+		SDL_WaitCondition (stream_cond, texmgr_mutex);
+	SDL_UnlockMutex (texmgr_mutex);
+
+	if (first)
+		TexMgr_StreamLoad (img, bytes, file_size);
+	Mem_Free (bytes);
+
+	SDL_LockMutex (texmgr_mutex);
+	--img->pins;
+	if (img->failed)
+	{
+		SDL_UnlockMutex (texmgr_mutex);
+		return NULL;
+	}
+	gltexture_t *glt = NULL;
+	if ((flags & TEXPREF_OVERWRITE) && (glt = TexMgr_FindTexture (owner, name)))
+	{
+		if (glt->shared == img)
+		{
+			SDL_UnlockMutex (texmgr_mutex);
+			return glt;
+		}
+		++img->pins; // it may be the texture's own image, were it its last
+		GL_DeleteTexture (glt);
+		--img->pins;
+	}
+	else
+	{
+		glt = TexMgr_NewTexture ();
+		glt->openpbr = 0;
+	}
+	glt->owner = owner;
+	q_strlcpy (glt->name, name, sizeof (glt->name));
+	glt->path_id = (glt->owner ? glt->owner->path_id : 0);
+	glt->width = img->width;
+	glt->height = img->height;
+	glt->flags = flags | img->alpha_flags;
+	glt->shirt = -1;
+	glt->pants = -1;
+	q_strlcpy (glt->source_file, file, sizeof (glt->source_file));
+	glt->source_offset = 0;
+	glt->source_format = SRC_RGBA;
+	glt->source_width = img->source_width;
+	glt->source_height = img->source_height;
+	glt->source_crc = 0;
+	glt->content_id = img->content_id;
+	glt->target_image_view = VK_NULL_HANDLE;
+	glt->frame_buffer = VK_NULL_HANDLE;
+	glt->storage_descriptor_set = VK_NULL_HANDLE;
+	glt->allocation = NULL;
+	glt->shared = img;
+	glt->shared_next = img->users;
+	img->users = glt;
+	++img->num_users;
+	TexMgr_StreamPublish (img);
+	SDL_UnlockMutex (texmgr_mutex);
+
+	if (!glt->openpbr)
+		OpenPBR_AssignTexture (glt);
+	return glt;
+}
+
+/*
+================
+TexMgr_WantShared
+================
+*/
+static void TexMgr_WantImage (teximage_t *img, float texels)
+{
+	const uint32_t want = texels >= TEXMGR_WANT_FULL ? 65535 : texels >= 1.0f ? (uint32_t)(texels + 0.999f) : 1;
+	uint32_t	   seen = Atomic_LoadUInt32 (&img->want_now);
+	while (seen < want && !Atomic_CompareExchangeUInt32 (&img->want_now, &seen, want))
+	{
+	}
+}
+
+void TexMgr_WantShared (gltexture_t *glt, float texels)
+{
+	if (glt->shared)
+		TexMgr_WantImage (glt->shared, texels);
+	if (glt->openpbr)
+	{
+		gltexture_t *maps[2];
+		OpenPBR_TextureMaps (glt, maps);
+		for (int i = 0; i < 2; ++i)
+			if (maps[i] && maps[i]->shared)
+				TexMgr_WantImage (maps[i]->shared, texels);
+	}
+}
+
+/*
+================
+TexMgr_PixelsPerUnit
+================
+*/
+float TexMgr_PixelsPerUnit (const float *mvp, const float *center, float radius, float viewport_height)
+{
+	// Rows 1 and 3 of the matrix: what a step in the model's space adds to clip y and to clip w
+	const float y_step = sqrtf (mvp[1] * mvp[1] + mvp[5] * mvp[5] + mvp[9] * mvp[9]);
+	const float w_step = sqrtf (mvp[3] * mvp[3] + mvp[7] * mvp[7] + mvp[11] * mvp[11]);
+	// w where the sphere is nearest; without perspective w does not change and is mvp[15]
+	const float w = mvp[3] * center[0] + mvp[7] * center[1] + mvp[11] * center[2] + mvp[15] - radius * w_step;
+	if (!(w > 1e-6f))
+		return 1e9f; // the eye is inside the sphere, or it is all behind it: as near as can be
+	return y_step * viewport_height * 0.5f / w;
+}
+
+/*
+================
+TexMgr_StreamJobTask -- on a worker: the mips that are to be brought in, out of the file of the image's mips. Only
+when there is none are they made again from the image file.
+================
+*/
+static void TexMgr_StreamJobTask (stream_job_t **payload)
+{
+	stream_job_t		*job = *payload;
+	const qboolean		 mipmapped = (job->flags & TEXPREF_MIPMAP) != 0;
+	const texcache_key_t key = {{job->hash[0], job->hash[1]}, job->file_size, job->flags & TEXCACHE_KEY_FLAGS, job->codec_wanted};
+	texcache_header_t	 header;
+	FILE				*cached = mipmapped ? TexMgr_CacheOpen (&key, &header, false) : NULL;
+	if (cached && (header.width != (uint32_t)job->width || header.height != (uint32_t)job->height || header.codec != (uint32_t)job->codec ||
+				   header.num_mips != (uint32_t)job->num_mips))
+	{
+		fclose (cached);
+		cached = NULL;
+	}
+	job->chain_first = job->drop;
+	if (cached)
+		job->chain = TexMgr_CacheReadTail (cached, &header, job->drop);
+	if (job->chain)
+	{
+		Atomic_StoreUInt32 (&job->done, 1);
+		return;
+	}
+
+	// No file of its mips, or none any more: the image file again, if it is still the one that was loaded
+	size_t	 file_size = 0;
+	byte	*bytes = Image_ReadImageFile (job->file, job->min_path_id, &file_size);
+	byte	*data = NULL;
+	uint64_t hash[2] = {0, 0};
+	int		 source_width = 0, source_height = 0, width = 0, height = 0;
+	unsigned alpha = 0;
+	if (bytes && file_size == job->file_size)
+		TexMgr_HashBytes (bytes, file_size, hash);
+	if (bytes && file_size == job->file_size && hash[0] == job->hash[0] && hash[1] == job->hash[1])
+	{
+		data = TexMgr_StreamDecode (bytes, file_size, job->flags, &source_width, &source_height, &width, &height, &alpha);
+		if (data && (width != job->width || height != job->height))
+		{
+			Mem_Free (data);
+			data = NULL;
+		}
+	}
+	Mem_Free (bytes);
+	if (data)
+	{
+		const qboolean keep = mipmapped && TexMgr_CacheUsable ();
+		job->chain_first = keep ? 0 : job->drop;
+		job->chain = TexMgr_StreamBuildChain (data, job->width, job->height, job->chain_first, job->num_mips, job->codec);
+		if (keep)
+		{
+			TexCache_FillHeader (&header, &key, job->codec, source_width, source_height, job->width, job->height, job->num_mips, alpha);
+			TexMgr_CacheWrite (&header, job->chain);
+		}
+	}
+	Atomic_StoreUInt32 (&job->done, data ? 1 : 2);
+}
+
+/*
+================
+TexMgr_StreamStartJob -- false when there is no memory for any more of the image's mips
+================
+*/
+static qboolean TexMgr_StreamStartJob (teximage_t *img, int drop, int slot)
+{
+	texobjects_t objects;
+	// What is wanted, or as much of it as there is memory for
+	const int last = q_min (img->resident_drop - 1, q_max (img->floor_drop, drop));
+	int		  made = drop;
+	while (made <= last && !TexMgr_StreamCreate (img, made, true, &objects))
+		++made;
+	if (made > last)
+	{
+		img->retry_frame = stream_frame + 60;
+		return false;
+	}
+	stream_job_t *job = (stream_job_t *)Mem_Alloc (sizeof (stream_job_t));
+	job->image = img;
+	q_strlcpy (job->file, img->file, sizeof (job->file));
+	job->min_path_id = img->min_path_id;
+	job->flags = img->key_flags;
+	job->hash[0] = img->hash[0];
+	job->hash[1] = img->hash[1];
+	job->file_size = img->file_size;
+	job->codec_wanted = img->codec_wanted;
+	job->codec = img->codec;
+	job->width = img->width;
+	job->height = img->height;
+	job->num_mips = img->num_mips;
+	job->drop = made;
+	job->objects = objects;
+	img->job = job;
+	stream_jobs[slot] = job;
+	Task_AllocateAssignFuncAndSubmit ((task_func_t)TexMgr_StreamJobTask, &job, sizeof (job));
+	return true;
+}
+
+/*
+================
+TexMgr_StreamFinishJob -- the mips a worker made go into the image made for them, which becomes the image's. True when it did.
+================
+*/
+static qboolean TexMgr_StreamFinishJob (int slot)
+{
+	stream_job_t *job = stream_jobs[slot];
+	teximage_t	 *img = job->image;
+	const qboolean ready = Atomic_LoadUInt32 (&job->done) == 1;
+	stream_jobs[slot] = NULL;
+	if (img)
+		img->job = NULL;
+	if (img && ready)
+	{
+		// The mips from `drop` down are the end of the chain there is
+		TexMgr_StreamUpload (img, &job->objects, job->drop, job->chain + (TexMgr_StreamBytes (img, job->chain_first) - TexMgr_StreamBytes (img, job->drop)));
+		texobjects_t previous = img->objects;
+		stream_resident_bytes -= TexMgr_StreamBytes (img, img->resident_drop);
+		stream_resident_bytes += TexMgr_StreamBytes (img, job->drop);
+		img->objects = job->objects;
+		img->resident_drop = job->drop;
+		TexMgr_StreamPublish (img);
+		TexMgr_StreamDestroy (&previous, true);
+	}
+	else
+	{
+		// The image is gone, or its file is: not tried again soon
+		if (img)
+			img->retry_frame = stream_frame + 600;
+		TexMgr_StreamDestroy (&job->objects, true);
+	}
+	Mem_Free (job->chain);
+	Mem_Free (job);
+	return img && ready;
+}
+
+/*
+================
+TexMgr_StreamFrame
+================
+*/
+void TexMgr_StreamFrame (void)
+{
+	if (!stream_heap || !stream_images)
+		return;
+	SDL_LockMutex (texmgr_mutex);
+	++stream_frame;
+	TexMgr_StreamRefreshBudget (false);
+	qboolean changed = stream_maps_dirty;
+	stream_maps_dirty = false;
+
+	// What workers have ready. A large one is some milliseconds of copying: one of those a frame.
+	qboolean large = false;
+	for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+	{
+		stream_job_t *job = stream_jobs[slot];
+		if (!job || !Atomic_LoadUInt32 (&job->done))
+			continue;
+		const qboolean is_large = job->image && TexMgr_StreamBytes (job->image, job->drop) > 4 * 1024 * 1024;
+		if (is_large && large)
+			continue;
+		large |= is_large;
+		changed |= TexMgr_StreamFinishJob (slot);
+	}
+
+	// What each image is drawn at, and what it should keep
+	const float bias = powf (2.0f, CLAMP (-8.0f, r_texture_stream_bias.value, 8.0f));
+	int			count = 0, total = 0;
+	uint64_t fixed = 0;
+	for (teximage_t *img = stream_images; img; img = img->next)
+		++total;
+	if (total > stream_items_size)
+	{
+		stream_items_size = total + 64;
+		stream_items = (texstream_item_t *)Mem_Realloc (stream_items, stream_items_size * sizeof (texstream_item_t));
+		stream_item_images = (teximage_t **)Mem_Realloc (stream_item_images, stream_items_size * sizeof (teximage_t *));
+	}
+	for (teximage_t *img = stream_images; img; img = img->next)
+	{
+		if (img->loading || img->failed)
+			continue;
+		const uint32_t now = Atomic_LoadUInt32 (&img->want_now);
+		if (now)
+		{
+			Atomic_StoreUInt32 (&img->want_now, 0);
+			img->seen_frame = stream_frame;
+			// A smaller size is believed only once nothing larger was asked for in a while: no going back and forth
+			if (now >= img->want || stream_frame - img->want_frame > STREAM_WANT_HOLD_FRAMES)
+			{
+				img->want = now;
+				img->want_frame = stream_frame;
+			}
+		}
+		if (!img->floor_drop)
+		{
+			fixed += TexMgr_StreamBytes (img, img->resident_drop);
+			continue;
+		}
+		texstream_item_t *item = &stream_items[count];
+		item->width = img->width;
+		item->height = img->height;
+		item->block = TexCodec_Block (img->codec);
+		item->block_bytes = TexCodec_BlockBytes (img->codec);
+		item->floor_drop = img->floor_drop;
+		item->resident_drop = img->resident_drop;
+		item->wanted_drop = TexStream_WantedDrop (img->width, img->height, (float)img->want * bias, item->block);
+		item->age = (uint32_t)q_min (stream_frame - img->seen_frame, 1000000);
+		item->priority = img->want;
+		stream_item_images[count++] = img;
+	}
+	// An eighth is left for what the heap cannot pack
+	const uint64_t budget = stream_limit > fixed ? (stream_limit - fixed) / 8 * 7 : 0;
+	TexStream_Plan (stream_items, count, budget);
+
+	// Give up first: it is what makes room
+	int demoted = 0;
+	stream_waiting = 0;
+	for (int i = 0; i < count; ++i)
+	{
+		teximage_t			   *img = stream_item_images[i];
+		const texstream_item_t *item = &stream_items[i];
+		if (item->age <= TEXSTREAM_GRACE_FRAMES && img->resident_drop > item->wanted_drop)
+			++stream_waiting;
+		if (item->target_drop > img->resident_drop && !img->job && demoted < STREAM_DEMOTES_A_FRAME && TexMgr_StreamDemote (img, item->target_drop, NULL))
+		{
+			++demoted;
+			changed = true;
+		}
+	}
+
+	// Bring in: the images furthest below what they should have first, then the ones drawn largest
+	for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+	{
+		if (stream_jobs[slot])
+			continue;
+		teximage_t *best = NULL;
+		int			best_drop = 0;
+		int64_t		best_score = 0;
+		for (int i = 0; i < count; ++i)
+		{
+			teximage_t *img = stream_item_images[i];
+			if (img->job || stream_frame < img->retry_frame || stream_items[i].target_drop >= img->resident_drop)
+				continue;
+			const int64_t score = (int64_t)(img->resident_drop - stream_items[i].target_drop) * 65536 + img->want;
+			if (!best || score > best_score)
+			{
+				best = img;
+				best_drop = stream_items[i].target_drop;
+				best_score = score;
+			}
+		}
+		// One that is not streamed but got no memory when it was loaded
+		for (teximage_t *img = stream_images; img && !best; img = img->next)
+			if (!img->floor_drop && !img->loading && !img->failed && !img->objects.allocation && !img->job && stream_frame >= img->retry_frame)
+				best = img;
+		if (!best)
+			break;
+		TexMgr_StreamStartJob (best, best_drop, slot);
+	}
+
+	// Over the limit: what was given up is free two frames later, and the segments left empty go back to the device
+	if (GL_HeapGetDeviceBytes (stream_heap) > stream_limit)
+		GL_HeapTrim (stream_heap, &num_vulkan_tex_allocations);
+
+	static double logged;
+	if (r_texture_stream_log.value > 0 && Sys_DoubleTime () - logged >= r_texture_stream_log.value)
+	{
+		logged = Sys_DoubleTime ();
+		int full = 0, floor = 0, seen = 0, jobs = 0, wanted[6] = {0}, has[6] = {0};
+		for (int i = 0; i < count; ++i)
+		{
+			full += stream_item_images[i]->resident_drop == 0;
+			floor += stream_item_images[i]->resident_drop >= stream_item_images[i]->floor_drop;
+			seen += stream_items[i].age <= TEXSTREAM_GRACE_FRAMES;
+			if (stream_items[i].age <= TEXSTREAM_GRACE_FRAMES)
+				++wanted[q_min (stream_items[i].wanted_drop, 5)];
+			++has[q_min (stream_item_images[i]->resident_drop, 5)];
+		}
+		for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+			jobs += stream_jobs[slot] != NULL;
+		Con_Printf (
+			"texstream frame %d: held %u of %u MB, mips %u MB, %d images: %d drawn, %d full, %d smallest, %d short of wanted, %d reading\n", stream_frame,
+			(unsigned)(GL_HeapGetDeviceBytes (stream_heap) >> 20), (unsigned)(stream_limit >> 20), (unsigned)(stream_resident_bytes >> 20), count, seen, full,
+			floor, stream_waiting, jobs);
+		Con_Printf (
+			"  image files decoded %u, mips read from their files %u times, files of mips written %u; loading took %.1f s decoding, %.1f s making mips, "
+			"%.1f s reading them\n",
+			(unsigned)Atomic_LoadUInt32 (&stream_decodes), (unsigned)Atomic_LoadUInt32 (&stream_cache_reads),
+			(unsigned)Atomic_LoadUInt32 (&stream_cache_writes), stream_seconds_decoding, stream_seconds_making, stream_seconds_reading);
+		Con_Printf (
+			"  mips left out, images wanting / having: none %d/%d, one %d/%d, two %d/%d, three %d/%d, four %d/%d, more %d/%d\n", wanted[0], has[0], wanted[1],
+			has[1], wanted[2], has[2], wanted[3], has[3], wanted[4], has[4], wanted[5], has[5]);
+	}
+	SDL_UnlockMutex (texmgr_mutex);
+
+	if (changed)
+		OpenPBR_MapsChanged ();
+}
+
+/*
+================
+TexMgr_StreamReclaim -- every streamed image down to its small mips, at once, for a texture that cannot do with less.
+texmgr_mutex is held. False when nothing could be freed.
+================
+*/
+static qboolean TexMgr_StreamReclaim (void)
+{
+	// Mid-frame the frame being drawn uses what would be destroyed
+	if (!stream_heap || in_update_screen)
+		return false;
+	int count = 0, freed = 0;
+	for (teximage_t *img = stream_images; img; img = img->next)
+		++count;
+	if (!count)
+		return false;
+	texobjects_t *old = (texobjects_t *)Mem_Alloc (count * sizeof (texobjects_t));
+	for (teximage_t *img = stream_images; img; img = img->next)
+		if (!img->loading && !img->job && img->objects.allocation && img->resident_drop < img->floor_drop && TexMgr_StreamDemote (img, img->floor_drop, &old[freed]))
+			++freed;
+	for (int i = 0; i < freed; ++i)
+		TexMgr_StreamDestroy (&old[i], false);
+	Mem_Free (old);
+	stream_maps_dirty = true;
+	stream_squeeze_until = Sys_DoubleTime () + 5.0;
+	const uint32_t segments = GL_HeapTrim (stream_heap, &num_vulkan_tex_allocations);
+	TexMgr_StreamRefreshBudget (true);
+	Con_DPrintf ("Texture streaming: %d images gave up their large mips for a texture that had no memory, %u segments freed\n", freed, segments);
+	return segments > 0;
+}
+
+/*
+================
+TexMgr_StreamShutdown -- before the device goes: no worker is left with a job
+================
+*/
+static void TexMgr_StreamShutdown (void)
+{
+	if (!texmgr_mutex)
+		return;
+	for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+	{
+		stream_job_t *job = stream_jobs[slot];
+		if (!job)
+			continue;
+		while (!Atomic_LoadUInt32 (&job->done))
+			SDL_Delay (1);
+		SDL_LockMutex (texmgr_mutex);
+		if (job->image)
+			job->image->job = NULL;
+		TexMgr_StreamDestroy (&job->objects, false);
+		stream_jobs[slot] = NULL;
+		SDL_UnlockMutex (texmgr_mutex);
+		Mem_Free (job->chain);
+		Mem_Free (job);
+	}
+}
+
+/*
+================
+TexMgr_StreamStatus
+================
+*/
+qboolean TexMgr_StreamStatus (char *text, size_t size)
+{
+	if (!stream_heap || !stream_images)
+		return false;
+	int loading = 0;
+	for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+		loading += stream_jobs[slot] != NULL;
+	q_snprintf (
+		text, size, "Textures %u of %u MB%s", (unsigned)(GL_HeapGetDeviceBytes (stream_heap) >> 20), (unsigned)(stream_limit >> 20),
+		stream_waiting ? va (", %d waiting for memory or loading", stream_waiting) : loading ? ", loading" : "");
+	return true;
+}
+
+/*
+================
+TexMgr_StreamInfo_f -- "texstream"
+================
+*/
+static void TexMgr_StreamInfo_f (void)
+{
+	SDL_LockMutex (texmgr_mutex);
+	if (!stream_heap)
+	{
+		SDL_UnlockMutex (texmgr_mutex);
+		return;
+	}
+	TexMgr_StreamRefreshBudget (true);
+	int		 images = 0, users = 0, full = 0, partial = 0, floor = 0, absent = 0, fixed = 0, jobs = 0;
+	int		 stored[TEXCODEC_COUNT] = {0};
+	uint64_t all_bytes = 0, stored_bytes[TEXCODEC_COUNT] = {0}, rgba_bytes = 0;
+	for (teximage_t *img = stream_images; img; img = img->next)
+	{
+		if (img->failed || img->loading)
+			continue;
+		++images;
+		users += img->num_users;
+		all_bytes += TexMgr_StreamBytes (img, 0);
+		++stored[img->codec];
+		stored_bytes[img->codec] += TexMgr_StreamBytes (img, 0);
+		rgba_bytes += (img->key_flags & TEXPREF_MIPMAP) ? TexStream_ChainBytes (img->width, img->height, 0, 1, 4) : (uint64_t)img->width * img->height * 4;
+		if (!img->objects.allocation)
+			++absent;
+		else if (!img->floor_drop)
+			++fixed;
+		else if (img->resident_drop == 0)
+			++full;
+		else if (img->resident_drop >= img->floor_drop)
+			++floor;
+		else
+			++partial;
+	}
+	for (int slot = 0; slot < STREAM_JOBS_MOST; ++slot)
+		jobs += stream_jobs[slot] != NULL;
+	const glheapstats_t *stats = GL_HeapGetStats (stream_heap);
+	Con_Printf ("Streamed textures: %d images for %d textures, %.1f MB with every mip\n", images, users, all_bytes / 1048576.0);
+	Con_Printf ("  stored as:");
+	for (int codec = 0; codec < TEXCODEC_COUNT; ++codec)
+		Con_Printf ("%s %s %d (%.1f MB)", codec ? "," : "", TexCodec_Name ((texcodec_t)codec), stored[codec], stored_bytes[codec] / 1048576.0);
+	Con_Printf ("; all of them as RGBA8 with mips down to one texel would be %.1f MB\n", rgba_bytes / 1048576.0);
+	if (!vulkan_globals.texture_compression_bc)
+		Con_Printf ("  the device has no BC formats: nothing is stored in blocks\n");
+	if (r_texture_budget_mb.value > 0)
+		Con_Printf ("  budget %.0f MB, set by r_texture_budget_mb\n", stream_limit / 1048576.0);
+	else if (stream_budget_from_device)
+		Con_Printf (
+			"  budget %.0f MB: the device allows this process %.0f MB and it uses %.0f MB\n", stream_limit / 1048576.0, stream_device_budget / 1048576.0,
+			stream_device_usage / 1048576.0);
+	else
+		Con_Printf ("  budget %.0f MB: half of the device's memory, which does not say what is free\n", stream_limit / 1048576.0);
+	Con_Printf (
+		"  held %.0f MB in %u segments, %.1f MB of it mips in use, %.1f MB allocated\n", GL_HeapGetDeviceBytes (stream_heap) / 1048576.0, stats->num_segments,
+		stream_resident_bytes / 1048576.0, stats->num_bytes_allocated / 1048576.0);
+	Con_Printf (
+		"  with every mip %d, with some %d, at their smallest %d, too small to stream %d, without memory %d\n", full, partial, floor, fixed, absent);
+	Con_Printf ("  drawn with fewer mips than wanted %d, files being read %d\n", stream_waiting, jobs);
+	SDL_UnlockMutex (texmgr_mutex);
+
+	Con_Printf (
+		"  image files decoded %u, mips read from their files %u times, files of mips written %u\n", (unsigned)Atomic_LoadUInt32 (&stream_decodes),
+		(unsigned)Atomic_LoadUInt32 (&stream_cache_reads), (unsigned)Atomic_LoadUInt32 (&stream_cache_writes));
+	if (Atomic_LoadUInt32 (&stream_cache_started) != 2)
+		Con_Printf ("  files of mips: no image file was loaded yet\n");
+	else if (!stream_cache_dir[0])
+		Con_Printf ("  files of mips: there is no folder for them\n");
+	else
+	{
+		int		 files;
+		uint64_t bytes;
+		TexMgr_CacheTrim (UINT64_MAX, false, &files, &bytes);
+		Con_Printf (
+			"  files of mips: %d with %.1f MB in %s%s, kept to %.0f MB (r_texture_cache_mb)\n", files, bytes / 1048576.0, stream_cache_dir,
+			r_texture_cache.value ? "" : ", not used while r_texture_cache is 0", r_texture_cache_mb.value);
+	}
+}
+
+/*
+================
+TexMgr_CacheClear_f -- "texcache_clear": every file of mips goes. The images that are loaded keep what they have, and
+make their file again when they next bring mips in.
+================
+*/
+static void TexMgr_CacheClear_f (void)
+{
+	TexMgr_CacheStart ();
+	if (!stream_cache_dir[0])
+	{
+		Con_Printf ("There is no folder for the files of mips\n");
+		return;
+	}
+	int		  files;
+	uint64_t  bytes;
+	const int removed = TexMgr_CacheTrim (0, true, &files, &bytes);
+	Con_Printf ("%d of %d files with %.1f MB removed from %s\n", removed, files, bytes / 1048576.0, stream_cache_dir);
 }

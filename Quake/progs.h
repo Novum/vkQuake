@@ -115,6 +115,10 @@ typedef void (*builtin_t) (void);
 void PR_Init (void);
 
 void	 PR_ExecuteProgram (func_t fnum);
+/* One function called again and again without leaving the interpreter. next
+ * prepares each call and returns false when there are no more. */
+typedef qboolean (*pr_batch_next_t) (void *context);
+void	 PR_ExecuteBatch (func_t fnum, pr_batch_next_t next, void *context);
 void	 PR_ClearProgs (qcvm_t *vm);
 qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcrc, const builtin_t *builtins, size_t numbuiltins);
 
@@ -479,6 +483,7 @@ struct qcvm_s
 	int				 reserved_edicts;
 	int				 max_edicts;
 	edict_t			*edicts; // can NOT be array indexed, because edict_t is variable sized, but can be used to reference the world ent
+	size_t			 edicts_reserved; // bytes of Mem_Reserve behind edicts: room for max_edicts, in use up to num_edicts
 	ecs_world_t *ecs_world;
 	ecs_component_t ecs_edict_component;
 	freelist_t		 free_list;

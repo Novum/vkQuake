@@ -51,6 +51,8 @@ bool EditorMap_Init (editor_map_t *map);
 bool EditorMap_AddEntity (editor_map_t *map, const char *classname, size_t *out_index);
 const char *EditorMap_GetProperty (const editor_map_entity_t *entity, const char *key);
 bool EditorMap_SetProperty (editor_map_entity_t *entity, const char *key, const char *value);
+/* Take a property away; false if the entity had none by that key. */
+bool EditorMap_RemoveProperty (editor_map_entity_t *entity, const char *key);
 bool EditorMap_RemoveEntity (editor_map_t *map, size_t index);
 /* Point entities have no brushes; the worldspawn is never a point entity.
  * Missing origins use Quake's default (0,0,0). Duplication preserves all
@@ -65,6 +67,12 @@ bool EditorMap_GetLightColor (const editor_map_t *map, size_t index, double rgb[
 bool EditorMap_SetLightColor (editor_map_t *map, size_t index, const double rgb[3]);
 bool EditorMap_SetPointOrigin (editor_map_t *map, size_t index, const double origin[3]);
 bool EditorMap_DuplicatePoint (editor_map_t *map, size_t index, const double offset[3], size_t *out_index);
+/* Move several point entities by the same amount. Every index must be a
+ * point entity and every result within range, or nothing is changed. */
+bool EditorMap_TranslatePoints (editor_map_t *map, const size_t *indices, size_t count, const double delta[3]);
+/* Remove several entities at once; the indices are those before the call
+ * and may repeat. Nothing is removed if any is the worldspawn or invalid. */
+bool EditorMap_RemoveEntities (editor_map_t *map, const size_t *indices, size_t count);
 #define EDITOR_MAP_MODEL_PATH_MAX 256
 typedef struct
 {

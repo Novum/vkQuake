@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_vidsdl.c -- SDL vid component
 
 #include "quakedef.h"
+#include "hdr_output.h"
 #include "radiance_receiver_live.h"
 #include "radiance_receiver_experimental.h"
 _Static_assert (DOUBLE_BUFFERED == RC_RECEIVER_LIVE_SLOTS, "receiver slot count must match frame fences");
@@ -113,6 +114,15 @@ static cvar_t vid_width = {"vid_width", "1280", CVAR_ARCHIVE};		  // QuakeSpasm,
 static cvar_t r_width = {"r_width", "-1", CVAR_ARCHIVE};
 static cvar_t r_height = {"r_height", "-1", CVAR_ARCHIVE};
 static cvar_t r_upscalefilter = {"r_upscalefilter", "0", CVAR_ARCHIVE};
+/* In place of multisampling: the picture is drawn this many times its size each way and brought down to it through
+ * a 2x2 tent (Shaders/tent_resolve.glsl). Its size is the screen's, or r_width by r_height: from that it is put on
+ * the screen as it would be without the tent. 1 or less is not at all. See docs/tent.md. */
+cvar_t		  r_tent = {"r_tent", "0", CVAR_ARCHIVE};
+static bool	  tent_failed; /* there was no room for the larger picture: not tried again until r_tent is put off */
+static int	  internal_width, internal_height; /* the size the picture is wanted at, which the tent brings it down to */
+/* The larger picture's lighting is found at the size it would have had without the tent, and laid on the larger
+ * picture. 1 has it found at the larger picture's size as well, which is most of what the tent costs. */
+static cvar_t r_tent_lighting = {"r_tent_lighting", "0", CVAR_ARCHIVE};
 static cvar_t r_radiance_hdr = {"r_radiance_hdr", "1", CVAR_ARCHIVE};
 static bool radiance_hdr_failed;
 static cvar_t vid_height = {"vid_height", "720", CVAR_ARCHIVE}; // QuakeSpasm, was 480
@@ -122,6 +132,12 @@ static cvar_t vid_maxframelatency = {"vid_maxframelatency", "2", CVAR_ARCHIVE};	
 static cvar_t vid_desktopfullscreen = {"vid_desktopfullscreen", "1", CVAR_ARCHIVE}; // QuakeSpasm
 static cvar_t vid_borderless = {"vid_borderless", "0", CVAR_ARCHIVE};				// QuakeSpasm
 cvar_t		  vid_palettize = {"vid_palettize", "0", CVAR_ARCHIVE};
+/* The screen is sent HDR10, where it and the system can take it: light brighter than white is shown as that. Taken up at vid_restart. */
+static cvar_t vid_hdr = {"vid_hdr", "0", CVAR_ARCHIVE};
+/* How many nits white is: what is drawn over the picture, and all of the picture that an ordinary screen shows as it is. */
+static cvar_t vid_hdr_white = {"vid_hdr_white", "203", CVAR_ARCHIVE};
+/* The most nits the screen is sent: what the screen itself gives at most is best. */
+static cvar_t vid_hdr_peak = {"vid_hdr_peak", "1000", CVAR_ARCHIVE};
 cvar_t		  vid_filter = {"vid_filter", "1", CVAR_ARCHIVE};
 cvar_t		  vid_anisotropic = {"vid_anisotropic", "1", CVAR_ARCHIVE};
 cvar_t		  vid_fsaa = {"vid_fsaa", "4", CVAR_ARCHIVE};
@@ -218,6 +234,8 @@ static PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR fpGetPhysicalDeviceSurface
 static PFN_vkGetPhysicalDeviceSurfaceFormatsKHR		  fpGetPhysicalDeviceSurfaceFormatsKHR;
 static PFN_vkGetPhysicalDeviceSurfacePresentModesKHR  fpGetPhysicalDeviceSurfacePresentModesKHR;
 static PFN_vkCreateSwapchainKHR						  fpCreateSwapchainKHR;
+static PFN_vkSetHdrMetadataEXT						  fpSetHdrMetadataEXT; /* NULL where the device has no way to be told what an HDR picture was made for */
+static qboolean									  hdr_metadata_extension;
 static PFN_vkDestroySwapchainKHR					  fpDestroySwapchainKHR;
 static PFN_vkGetSwapchainImagesKHR					  fpGetSwapchainImagesKHR;
 static PFN_vkAcquireNextImageKHR					  fpAcquireNextImageKHR;
@@ -230,6 +248,7 @@ static qboolean					swapchain_present_wait;
 static PFN_vkEnumerateInstanceVersion	  fpEnumerateInstanceVersion;
 static PFN_vkGetPhysicalDeviceFeatures2	  fpGetPhysicalDeviceFeatures2;
 static PFN_vkGetPhysicalDeviceProperties2 fpGetPhysicalDeviceProperties2;
+static PFN_vkGetPhysicalDeviceMemoryProperties2 fpGetPhysicalDeviceMemoryProperties2; /* NULL where the instance has none */
 #if defined(VK_EXT_full_screen_exclusive)
 static PFN_vkAcquireFullScreenExclusiveModeEXT fpAcquireFullScreenExclusiveModeEXT;
 static PFN_vkReleaseFullScreenExclusiveModeEXT fpReleaseFullScreenExclusiveModeEXT;
@@ -875,14 +894,14 @@ static void GL_InitInstance (void)
 	if (!sdl_extensions)
 		Sys_Error ("SDL_Vulkan_GetInstanceExtensions failed: %s", SDL_GetError ());
 
-	const char **const instance_extensions = Mem_Alloc (sizeof (const char *) * (sdl_extension_count + 4));
+	const char **const instance_extensions = Mem_Alloc (sizeof (const char *) * (sdl_extension_count + 5));
 	for (i = 0; i < sdl_extension_count; i++)
 		instance_extensions[i] = sdl_extensions[i];
 #else
 	if (!SDL_Vulkan_GetInstanceExtensions (draw_context, &sdl_extension_count, NULL))
 		Sys_Error ("SDL_Vulkan_GetInstanceExtensions failed: %s", SDL_GetError ());
 
-	const char **const instance_extensions = Mem_Alloc (sizeof (const char *) * (sdl_extension_count + 4));
+	const char **const instance_extensions = Mem_Alloc (sizeof (const char *) * (sdl_extension_count + 5));
 	if (!SDL_Vulkan_GetInstanceExtensions (draw_context, &sdl_extension_count, instance_extensions))
 		Sys_Error ("SDL_Vulkan_GetInstanceExtensions failed: %s", SDL_GetError ());
 #endif
@@ -894,6 +913,7 @@ static void GL_InitInstance (void)
 
 	vulkan_globals.get_surface_capabilities_2 = false;
 	vulkan_globals.get_physical_device_properties_2 = false;
+	vulkan_globals.swapchain_colorspace = false;
 	if (err == VK_SUCCESS || instance_extension_count > 0)
 	{
 		VkExtensionProperties *extension_props = (VkExtensionProperties *)Mem_Alloc (sizeof (VkExtensionProperties) * instance_extension_count);
@@ -905,6 +925,8 @@ static void GL_InitInstance (void)
 				vulkan_globals.get_surface_capabilities_2 = true;
 			if (strcmp (VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, extension_props[i].extensionName) == 0)
 				vulkan_globals.get_physical_device_properties_2 = true;
+			if (strcmp (VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME, extension_props[i].extensionName) == 0)
+				vulkan_globals.swapchain_colorspace = true;
 #ifdef _DEBUG
 			if (strcmp (VK_EXT_DEBUG_UTILS_EXTENSION_NAME, extension_props[i].extensionName) == 0)
 				vulkan_globals.debug_utils = true;
@@ -945,6 +967,9 @@ static void GL_InitInstance (void)
 		instance_extensions[sdl_extension_count + additionalExtensionCount++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
 	if (vulkan_globals.get_physical_device_properties_2)
 		instance_extensions[sdl_extension_count + additionalExtensionCount++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
+	/* Without it a surface names no colours but an ordinary screen's. */
+	if (vulkan_globals.swapchain_colorspace)
+		instance_extensions[sdl_extension_count + additionalExtensionCount++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
 
 #ifdef _DEBUG
 	if (vulkan_globals.debug_utils)
@@ -1026,6 +1051,12 @@ static void GL_InitInstance (void)
 	{
 		GET_INSTANCE_PROC_ADDR (GetPhysicalDeviceProperties2);
 		GET_INSTANCE_PROC_ADDR (GetPhysicalDeviceFeatures2);
+		/* Only the memory budget asks for it, so its absence is not an error. */
+		fpGetPhysicalDeviceMemoryProperties2 =
+			(PFN_vkGetPhysicalDeviceMemoryProperties2)fpGetInstanceProcAddr (vulkan_instance, "vkGetPhysicalDeviceMemoryProperties2");
+		if (!fpGetPhysicalDeviceMemoryProperties2)
+			fpGetPhysicalDeviceMemoryProperties2 =
+				(PFN_vkGetPhysicalDeviceMemoryProperties2)fpGetInstanceProcAddr (vulkan_instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
 	}
 
 	if (vulkan_globals.get_surface_capabilities_2)
@@ -1203,6 +1234,7 @@ static void GL_InitDevice (void)
 
 	qboolean found_swapchain_extension = false;
 	vulkan_globals.dedicated_allocation = false;
+	vulkan_globals.memory_budget = false;
 	vulkan_globals.full_screen_exclusive = false;
 	vulkan_globals.swap_chain_full_screen_acquired = false;
 	vulkan_globals.screen_effects_sops = false;
@@ -1217,6 +1249,7 @@ static void GL_InitDevice (void)
 	qboolean driver_properties_available = false;
 	qboolean present_id = false;
 	qboolean present_wait = false;
+	qboolean descriptor_indexing_available = false;
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	qboolean mesh_shader_extension = false;
 	qboolean spirv_1_4_extension = false;
@@ -1232,10 +1265,14 @@ static void GL_InitDevice (void)
 
 		for (i = 0; i < device_extension_count; ++i)
 		{
+			if (strcmp (VK_EXT_HDR_METADATA_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				hdr_metadata_extension = true;
 			if (strcmp (VK_KHR_SWAPCHAIN_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				found_swapchain_extension = true;
 			if (strcmp (VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				vulkan_globals.dedicated_allocation = true;
+			if (fpGetPhysicalDeviceMemoryProperties2 && strcmp (VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				vulkan_globals.memory_budget = true;
 			if (vulkan_globals.get_physical_device_properties_2 && strcmp (VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				driver_properties_available = true;
 			if (strcmp (VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
@@ -1250,6 +1287,8 @@ static void GL_InitDevice (void)
 				push_descriptor = true;
 			if (strcmp (VK_KHR_RAY_QUERY_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				vulkan_globals.ray_query = true;
+			if (strcmp (VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				descriptor_indexing_available = true;
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 			if (strcmp (VK_EXT_MESH_SHADER_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				mesh_shader_extension = true;
@@ -1347,6 +1386,7 @@ static void GL_InitDevice (void)
 	ZEROED_STRUCT (VkPhysicalDeviceBufferDeviceAddressFeaturesKHR, buffer_device_address_features);
 	ZEROED_STRUCT (VkPhysicalDeviceAccelerationStructureFeaturesKHR, acceleration_structure_features);
 	ZEROED_STRUCT (VkPhysicalDeviceRayQueryFeaturesKHR, ray_query_features);
+	ZEROED_STRUCT (VkPhysicalDeviceDescriptorIndexingFeatures, descriptor_indexing_features);
 	ZEROED_STRUCT (VkPhysicalDeviceShaderFloat16Int8Features, shader_float16_features);
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	ZEROED_STRUCT (VkPhysicalDeviceMeshShaderFeaturesEXT, mesh_shader_features);
@@ -1419,6 +1459,11 @@ static void GL_InitDevice (void)
 			ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
 			CHAIN_PNEXT (device_features_next, ray_query_features);
 		}
+		if (descriptor_indexing_available)
+		{
+			descriptor_indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+			CHAIN_PNEXT (device_features_next, descriptor_indexing_features);
+		}
 #if defined(VK_KHR_present_wait2)
 		if (present_id && present_wait)
 		{
@@ -1434,6 +1479,13 @@ static void GL_InitDevice (void)
 	}
 	else
 		vkGetPhysicalDeviceFeatures (vulkan_physical_device, &vulkan_globals.device_features);
+
+	vulkan_globals.descriptor_indexing = descriptor_indexing_available &&
+		descriptor_indexing_features.shaderSampledImageArrayNonUniformIndexing &&
+		descriptor_indexing_features.descriptorBindingSampledImageUpdateAfterBind &&
+		descriptor_indexing_features.descriptorBindingPartiallyBound;
+	if (vulkan_globals.descriptor_indexing)
+		Con_Printf ("Using bindless descriptor indexing\n");
 
 #ifdef __APPLE__ // MoltenVK lies about this
 	vulkan_globals.device_features.sampleRateShading = false;
@@ -1511,12 +1563,16 @@ static void GL_InitDevice (void)
 		device_extensions[numEnabledExtensions++] = VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME;
 	}
+	if (vulkan_globals.memory_budget)
+		device_extensions[numEnabledExtensions++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
 	if (vulkan_globals.screen_effects_sops)
 		device_extensions[numEnabledExtensions++] = VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME;
 #if defined(VK_EXT_full_screen_exclusive)
 	if (vulkan_globals.full_screen_exclusive)
 		device_extensions[numEnabledExtensions++] = VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME;
 #endif
+	if (hdr_metadata_extension)
+		device_extensions[numEnabledExtensions++] = VK_EXT_HDR_METADATA_EXTENSION_NAME;
 #if defined(VK_KHR_present_wait2)
 	if (vulkan_globals.present_wait)
 	{
@@ -1536,6 +1592,8 @@ static void GL_InitDevice (void)
 		device_extensions[numEnabledExtensions++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
 	}
+	if (vulkan_globals.descriptor_indexing && !vulkan_globals.ray_query)
+		device_extensions[numEnabledExtensions++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	const uint32_t extensions_without_mesh = numEnabledExtensions;
 	if (vulkan_globals.mesh_shader)
@@ -1562,6 +1620,8 @@ static void GL_InitDevice (void)
 	device_features.fillModeNonSolid = vulkan_globals.device_features.fillModeNonSolid;
 	device_features.multiDrawIndirect = vulkan_globals.device_features.multiDrawIndirect;
 	device_features.geometryShader = vulkan_globals.device_features.geometryShader;
+	device_features.textureCompressionBC = vulkan_globals.device_features.textureCompressionBC;
+	vulkan_globals.texture_compression_bc = (device_features.textureCompressionBC == VK_TRUE) ? true : false;
 
 	vulkan_globals.non_solid_fill = (device_features.fillModeNonSolid == VK_TRUE) ? true : false;
 	vulkan_globals.multi_draw_indirect = (device_features.multiDrawIndirect == VK_TRUE) ? true : false;
@@ -1583,6 +1643,8 @@ static void GL_InitDevice (void)
 		CHAIN_PNEXT (device_create_info_next, acceleration_structure_features);
 		CHAIN_PNEXT (device_create_info_next, ray_query_features);
 	}
+	if (vulkan_globals.descriptor_indexing)
+		CHAIN_PNEXT (device_create_info_next, descriptor_indexing_features);
 #if defined(VK_KHR_present_wait)
 	if (vulkan_globals.present_wait)
 	{
@@ -1674,6 +1736,8 @@ static void GL_InitDevice (void)
 	if (vulkan_globals.present_wait)
 		GET_DEVICE_PROC_ADDR (WaitForPresent2KHR);
 #endif
+	/* Not asked for with the macro: a device without it is no error, and the screen is then told nothing. */
+	fpSetHdrMetadataEXT = hdr_metadata_extension ? (PFN_vkSetHdrMetadataEXT)fpGetDeviceProcAddr (vulkan_globals.device, "vkSetHdrMetadataEXT") : NULL;
 	if (vulkan_globals.ray_query)
 	{
 		GET_GLOBAL_DEVICE_PROC_ADDR (vk_get_buffer_device_address, vkGetBufferDeviceAddressKHR);
@@ -1715,6 +1779,7 @@ static void GL_InitDevice (void)
 
 	// Find depth format
 	vulkan_globals.scene_color_format = vulkan_globals.color_format;
+	vulkan_globals.ui_color_format = vulkan_globals.color_format;
 	vulkan_globals.scene_hdr_active = false;
 	vkGetPhysicalDeviceFormatProperties (vulkan_physical_device, VK_FORMAT_R16G16B16A16_SFLOAT, &format_properties);
 	vulkan_globals.scene_hdr_supported = (format_properties.optimalTilingFeatures & REQUIRED_COLOR_BUFFER_FEATURES) == REQUIRED_COLOR_BUFFER_FEATURES;
@@ -1980,7 +2045,7 @@ static VkResult GL_TryCreateUIColorBuffer (void)
 	image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	image_create_info.pNext = NULL;
 	image_create_info.imageType = VK_IMAGE_TYPE_2D;
-	image_create_info.format = vulkan_globals.color_format;
+	image_create_info.format = vulkan_globals.ui_color_format;
 	image_create_info.extent.width = vid.width;
 	image_create_info.extent.height = vid.height;
 	image_create_info.extent.depth = 1;
@@ -2027,7 +2092,7 @@ static VkResult GL_TryCreateUIColorBuffer (void)
 
 	ZEROED_STRUCT (VkImageViewCreateInfo, image_view_create_info);
 	image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-	image_view_create_info.format = vulkan_globals.color_format;
+	image_view_create_info.format = vulkan_globals.ui_color_format;
 	image_view_create_info.image = ui_color_buffer;
 	image_view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	image_view_create_info.subresourceRange.baseMipLevel = 0;
@@ -2158,7 +2223,8 @@ static VkResult GL_TryCreateColorBuffer (void)
 	vulkan_globals.supersampling = false;
 
 	{
-		const int fsaa = (int)vid_fsaa.value;
+		/* A picture brought down through the tent has its many samples already: it is not multisampled as well. */
+		const int fsaa = VID_TentScale () > 1 ? 0 : (int)vid_fsaa.value;
 
 		VkImageFormatProperties image_format_properties = {0};
 		vkGetPhysicalDeviceImageFormatProperties (
@@ -2412,7 +2478,8 @@ static VkResult GL_TryUpdateDescriptorSets (void)
 	if (ui_color_buffer)
 	{
 
-		const VkDescriptorImageInfo scene_info = {vulkan_globals.gui_linear_sampler, color_buffers_view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		const VkImageView			through_tent = R_Post_TentView ();
+		const VkDescriptorImageInfo scene_info = {vulkan_globals.gui_linear_sampler, through_tent ? through_tent : color_buffers_view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 		const VkWriteDescriptorSet	write = {
 			 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
 			 .dstSet = new_upscale,
@@ -2505,7 +2572,17 @@ static VkResult GL_TryUpdateDescriptorSets (void)
 	blue_noise_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	blue_noise_image_info.sampler = vulkan_globals.linear_sampler;
 
-	ZEROED_STRUCT_ARRAY (VkWriteDescriptorSet, screen_effects_writes, 5);
+	/* The glow about what is bright, if there is one; anything at all in its place if not, since it is then not read. */
+	ZEROED_STRUCT (VkDescriptorImageInfo, bloom_image_info);
+	bloom_image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	if (!R_Post_BloomTexture (&bloom_image_info.imageView, &bloom_image_info.sampler)) bloom_image_info = blue_noise_image_info;
+
+	/* And the picture out of focus, likewise. */
+	ZEROED_STRUCT (VkDescriptorImageInfo, dof_image_info);
+	dof_image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	if (!R_Post_DofTexture (&dof_image_info.imageView, &dof_image_info.sampler)) dof_image_info = blue_noise_image_info;
+
+	ZEROED_STRUCT_ARRAY (VkWriteDescriptorSet, screen_effects_writes, 7);
 	screen_effects_writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 	screen_effects_writes[0].dstBinding = 0;
 	screen_effects_writes[0].dstArrayElement = 0;
@@ -2545,6 +2622,22 @@ static VkResult GL_TryUpdateDescriptorSets (void)
 	screen_effects_writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 	screen_effects_writes[4].dstSet = new_effects;
 	screen_effects_writes[4].pBufferInfo = &palette_octree_info;
+
+	screen_effects_writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	screen_effects_writes[5].dstBinding = 5;
+	screen_effects_writes[5].dstArrayElement = 0;
+	screen_effects_writes[5].descriptorCount = 1;
+	screen_effects_writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	screen_effects_writes[5].dstSet = new_effects;
+	screen_effects_writes[5].pImageInfo = &bloom_image_info;
+
+	screen_effects_writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	screen_effects_writes[6].dstBinding = 6;
+	screen_effects_writes[6].dstArrayElement = 0;
+	screen_effects_writes[6].descriptorCount = 1;
+	screen_effects_writes[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	screen_effects_writes[6].dstSet = new_effects;
+	screen_effects_writes[6].pImageInfo = &dof_image_info;
 
 	vkUpdateDescriptorSets (vulkan_globals.device, countof (screen_effects_writes), screen_effects_writes, 0, NULL);
 
@@ -2598,6 +2691,12 @@ void GL_UpdateDescriptorSets (void)
 	GL_WaitForDeviceIdle ();
 	VkResult err = GL_TryUpdateDescriptorSets ();
 	if (err != VK_SUCCESS) Sys_Error ("Couldn't update scene descriptor sets: %i", (int)err);
+}
+
+/* How many times as bright as white the screen can show, or 0 for a screen that is sent an ordinary picture. */
+static float VID_HdrHeadroom (void)
+{
+	return HdrOutput_Headroom (vulkan_globals.hdr_output, vid_hdr_white.value, vid_hdr_peak.value);
 }
 
 /*
@@ -2721,6 +2820,27 @@ static qboolean GL_CreateSwapChain (void)
 			swap_chain_format = surface_formats[0].format;
 			swap_chain_color_space = surface_formats[0].colorSpace;
 		}
+	}
+
+	/* A screen that shows light brighter than white is sent HDR10: ten bits a colour, in the colours of Rec. 2020 through
+	 * the curve of ST 2084. The picture has such light only when it is kept as floating point, which is asked of the
+	 * device as well. */
+	vulkan_globals.hdr_output = false;
+	if (vid_hdr.value > 0)
+	{
+		if (vulkan_globals.swapchain_colorspace && vulkan_globals.scene_hdr_supported)
+			for (i = 0; i < format_count && !vulkan_globals.hdr_output; ++i)
+				if (surface_formats[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+					(surface_formats[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || surface_formats[i].format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
+				{
+					swap_chain_format = surface_formats[i].format;
+					swap_chain_color_space = surface_formats[i].colorSpace;
+					vulkan_globals.hdr_output = true;
+				}
+		if (vulkan_globals.hdr_output)
+			Sys_Printf ("Using HDR10 output: white at %g nits, %g at most\n", vid_hdr_white.value, vid_hdr_peak.value);
+		else
+			Con_Printf ("vid_hdr: no HDR10 surface is offered; the screen is sent an ordinary picture\n");
 	}
 
 	uint32_t present_mode_count = 0;
@@ -2848,6 +2968,26 @@ static qboolean GL_CreateSwapChain (void)
 
 	fpGetSwapchainImagesKHR (vulkan_globals.device, vulkan_swapchain, &num_swap_chain_images, swapchain_images);
 
+	/* What the HDR picture is made for: the colours of Rec. 2020 with white at D65, and no light brighter than the most
+	 * the screen is to be sent. A system that shows the picture on a screen with less brings it down to that screen from
+	 * these numbers, and does not have to guess. */
+	if (vulkan_globals.hdr_output && fpSetHdrMetadataEXT)
+	{
+		const float most = CLAMP (40.0f, vid_hdr_white.value, 1000.0f) * VID_HdrHeadroom ();
+		const VkHdrMetadataEXT made_for = {
+			.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
+			.displayPrimaryRed = {0.708f, 0.292f},
+			.displayPrimaryGreen = {0.170f, 0.797f},
+			.displayPrimaryBlue = {0.131f, 0.046f},
+			.whitePoint = {0.3127f, 0.3290f},
+			.maxLuminance = most,
+			.minLuminance = 0.0f,
+			.maxContentLightLevel = most,
+			.maxFrameAverageLightLevel = 0.0f, /* not known: it is as the scene is */
+		};
+		fpSetHdrMetadataEXT (vulkan_globals.device, 1, &vulkan_swapchain, &made_for);
+	}
+
 	ZEROED_STRUCT (VkImageViewCreateInfo, image_view_create_info);
 	image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 	image_view_create_info.format = vulkan_globals.swap_chain_format;
@@ -2972,6 +3112,14 @@ static VkResult GL_TryCreateSceneResources (void)
 	err = GL_TryCreateDepthBuffer (); if (err != VK_SUCCESS) goto fail;
 	err = GL_TryCreateUIDepthBuffer (); if (err != VK_SUCCESS) goto fail;
 	err = R_TryCreateSSAO (depth_buffer); if (err != VK_SUCCESS) goto fail;
+	R_Post_Create (color_buffers_view[1], vid.render_width, vid.render_height); /* without it there is no glow, and no harm */
+	/* A picture drawn larger than it is wanted is brought down through the tent, and that is what is put on the screen. */
+	if (internal_width > 0 && internal_height > 0 && (vid.render_width > internal_width || vid.render_height > internal_height) &&
+		!R_Post_CreateTent (color_buffers_view[0], vulkan_globals.color_buffers[0], internal_width, internal_height))
+	{
+		err = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+		goto fail;
+	}
 	err = R_TryCreateRenderPasses (); if (err != VK_SUCCESS) goto fail;
 	passes = true;
 	err = GL_TryCreateFrameBuffers (); if (err != VK_SUCCESS) goto fail;
@@ -2988,6 +3136,7 @@ fail:
 	R_DestroyFrameBuffers ();
 	if (passes) R_DestroyRenderPasses ();
 	R_DestroySSAO ();
+	R_Post_Destroy ();
 	if (vulkan_globals.particle_depth_descriptor_set)
 	{
 		R_FreeDescriptorSet (vulkan_globals.particle_depth_descriptor_set, &vulkan_globals.input_attachment_set_layout);
@@ -3006,7 +3155,8 @@ fail:
 GL_CreateRenderResources
 ===============
 */
-static void VID_GetRenderSize (int *width, int *height)
+/* The size the picture is wanted at before it is put on the screen: the screen's, or what r_width and r_height ask for. */
+static void VID_GetInternalSize (int *width, int *height)
 {
 	*width = vid.width;
 	*height = vid.height;
@@ -3017,6 +3167,39 @@ static void VID_GetRenderSize (int *width, int *height)
 	}
 }
 
+/* How many times that size the picture is drawn each way, to be brought down to it through the tent: 1 for not at
+ * all. No more than three times, and no side longer than 8192 or than the device has. */
+float VID_TentScale (void)
+{
+	int width, height;
+	VID_GetInternalSize (&width, &height);
+	if (tent_failed || !(r_tent.value > 1) || width <= 0 || height <= 0) return 1;
+	const float longest = (float)q_min (8192u, vulkan_globals.device_properties.limits.maxImageDimension2D);
+	const float most = q_min (3.0f, longest / (float)q_max (width, height));
+	const float scale = q_min (r_tent.value, most);
+	/* So little more than once that no pixel is added is not at all. */
+	if ((int)(width * scale + 0.5f) <= width && (int)(height * scale + 0.5f) <= height) return 1;
+	return scale;
+}
+
+/* How many times the size its lighting is found at the picture is drawn, each way, for the tent. */
+float VID_TentLightingScale (void)
+{
+	return r_tent_lighting.value > 0 ? 1 : VID_TentScale ();
+}
+
+/* The size the picture is drawn at: the size it is wanted at, or for the tent that many times it. */
+static void VID_GetRenderSize (int *width, int *height)
+{
+	VID_GetInternalSize (width, height);
+	const float tent = VID_TentScale ();
+	if (tent > 1)
+	{
+		*width = (int)(*width * tent + 0.5f);
+		*height = (int)(*height * tent + 0.5f);
+	}
+}
+
 /* A failed optional HDR attempt must not be retried every frame. Toggling the
  * preference off clears the latch, allowing the user to try again. */
 static VkResult GL_TryCreatePreferredSceneResources (bool hdr_requested)
@@ -3024,6 +3207,8 @@ static VkResult GL_TryCreatePreferredSceneResources (bool hdr_requested)
 	if (!hdr_requested) radiance_hdr_failed = false;
 	vulkan_globals.scene_hdr_active = hdr_requested && vulkan_globals.scene_hdr_supported && !radiance_hdr_failed;
 	vulkan_globals.scene_color_format = vulkan_globals.scene_hdr_active ? VK_FORMAT_R16G16B16A16_SFLOAT : vulkan_globals.color_format;
+	/* For a screen sent HDR10, what is drawn over the picture is drawn on floating point too: the picture under it has light brighter than white. */
+	vulkan_globals.ui_color_format = vulkan_globals.scene_hdr_active && vulkan_globals.hdr_output ? VK_FORMAT_R16G16B16A16_SFLOAT : vulkan_globals.color_format;
 	VkResult err = GL_TryCreateSceneResources ();
 	if (err != VK_SUCCESS && vulkan_globals.scene_hdr_active)
 	{
@@ -3031,6 +3216,7 @@ static VkResult GL_TryCreatePreferredSceneResources (bool hdr_requested)
 		radiance_hdr_failed = true;
 		vulkan_globals.scene_hdr_active = false;
 		vulkan_globals.scene_color_format = vulkan_globals.color_format;
+		vulkan_globals.ui_color_format = vulkan_globals.color_format;
 		err = GL_TryCreateSceneResources ();
 	}
 	return err;
@@ -3048,7 +3234,18 @@ static void GL_CreateRenderResources (void)
 	}
 
 	VID_GetRenderSize (&vid.render_width, &vid.render_height);
-	VkResult err = GL_TryCreatePreferredSceneResources (r_radiance.value > 0 && r_radiance_hdr.value > 0);
+	VID_GetInternalSize (&internal_width, &internal_height);
+	const bool hdr_had_failed = radiance_hdr_failed;
+	VkResult   err = GL_TryCreatePreferredSceneResources (r_radiance.value > 0 && r_radiance_hdr.value > 0);
+	if (err != VK_SUCCESS && VID_TentScale () > 1)
+	{
+		/* The larger picture is what there was no room for: the picture is drawn at the screen's size, as it was before. */
+		Con_Printf ("No room for a picture %g times its size (%d); r_tent is left out\n", VID_TentScale (), (int)err);
+		tent_failed = true;
+		radiance_hdr_failed = hdr_had_failed;
+		VID_GetRenderSize (&vid.render_width, &vid.render_height);
+		err = GL_TryCreatePreferredSceneResources (r_radiance.value > 0 && r_radiance_hdr.value > 0);
+	}
 	if (err != VK_SUCCESS) Sys_Error ("Couldn't create renderer resources: %i", (int)err);
 	Sys_Printf ("Scene target format: %s\n", vulkan_globals.scene_hdr_active ? "RGBA16F" : "classic UNORM");
 }
@@ -3123,6 +3320,7 @@ static void GL_DestroyRenderResources (void)
 		vulkan_globals.particle_depth_descriptor_set = VK_NULL_HANDLE;
 	}
 	R_DestroySSAO ();
+	R_Post_Destroy ();
 	GL_DestroyAttachment (&depth_buffer, &depth_buffer_memory, &depth_buffer_view);
 
 	for (uint32_t i = 0; i < num_swap_chain_images; ++i)
@@ -3171,6 +3369,33 @@ VkQueryPool GL_GPUReceiverStageQueries (uint32_t *first_query)
 		return VK_NULL_HANDLE;
 	*first_query = current_cb_index * GPU_QUERY_STRIDE + 6;
 	return timestamp_query_pool;
+}
+
+/*
+=================
+GL_QueryMemoryBudget
+
+What the device says this process may use of the heap a memory type is in, and
+what it uses of it now. False on a device that does not say; `size` is set
+either way.
+=================
+*/
+qboolean GL_QueryMemoryBudget (uint32_t memory_type_index, VkDeviceSize *size, VkDeviceSize *budget, VkDeviceSize *usage)
+{
+	const uint32_t heap = vulkan_globals.memory_properties.memoryTypes[memory_type_index].heapIndex;
+	*size = vulkan_globals.memory_properties.memoryHeaps[heap].size;
+	*budget = *usage = 0;
+	if (!vulkan_globals.memory_budget || !fpGetPhysicalDeviceMemoryProperties2)
+		return false;
+	ZEROED_STRUCT (VkPhysicalDeviceMemoryBudgetPropertiesEXT, budget_properties);
+	budget_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+	ZEROED_STRUCT (VkPhysicalDeviceMemoryProperties2, properties);
+	properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+	properties.pNext = &budget_properties;
+	fpGetPhysicalDeviceMemoryProperties2 (vulkan_physical_device, &properties);
+	*budget = budget_properties.heapBudget[heap];
+	*usage = budget_properties.heapUsage[heap];
+	return *budget > 0;
 }
 
 /*
@@ -3497,12 +3722,16 @@ qboolean GL_BeginRendering (qboolean use_tasks, task_handle_t *begin_rendering_t
 	frame_oit_mode = requested_oit_mode;
 	const bool hdr_requested = r_radiance.value > 0 && r_radiance_hdr.value > 0;
 	if (!hdr_requested) radiance_hdr_failed = false;
+	if (!(r_tent.value > 1)) tent_failed = false;
 	const bool hdr_mode_changed = vulkan_globals.scene_hdr_active != (hdr_requested && vulkan_globals.scene_hdr_supported && !radiance_hdr_failed);
 	const qboolean render_pass_setup_changed = R_SetupRenderPasses ();
 
 	int render_width, render_height;
 	VID_GetRenderSize (&render_width, &render_height);
-	const qboolean render_size_changed = render_width != vid.render_width || render_height != vid.render_height;
+	int wanted_width, wanted_height;
+	VID_GetInternalSize (&wanted_width, &wanted_height);
+	const qboolean render_size_changed =
+		render_width != vid.render_width || render_height != vid.render_height || wanted_width != internal_width || wanted_height != internal_height;
 	if (vid.restart_next_frame || (render_resources_created && (oit_mode_changed || hdr_mode_changed || render_pass_setup_changed || render_size_changed)))
 	{
 		VID_Restart (false);
@@ -3669,7 +3898,10 @@ void WriteScreenshot (VkBuffer buffer, vulkan_memory_t memory)
 	vkInvalidateMappedMemoryRanges (vulkan_globals.device, 1, &range);
 
 	qboolean bgra = (vulkan_globals.swap_chain_format == VK_FORMAT_B8G8R8A8_UNORM) || (vulkan_globals.swap_chain_format == VK_FORMAT_B8G8R8A8_SRGB);
-	if (bgra)
+	/* What an HDR10 screen was sent is made a picture for an ordinary one: a file of a picture is that. */
+	if (vulkan_globals.hdr_output)
+		HdrOutput_ToOrdinary (buffer_ptr, glwidth * glheight, vulkan_globals.swap_chain_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32, CLAMP (40.0f, vid_hdr_white.value, 1000.0f));
+	else if (bgra)
 	{
 		byte	 *data = (byte *)buffer_ptr;
 		const int size = glwidth * glheight * 4;
@@ -3799,12 +4031,15 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 
 		// Render post process
 		GL_Viewport (cbx, 0, 0, vid.width, vid.height, 0.0f, 1.0f);
-		float postprocess_values[2] = {vid_gamma.value, q_min (2.0f, q_max (1.0f, vid_contrast.value))};
+		/* For a screen sent HDR10: how many nits white is, and the most it is sent. */
+		const float headroom = VID_HdrHeadroom ();
+		const float white = headroom > 0 ? CLAMP (40.0f, vid_hdr_white.value, 1000.0f) : 0.0f;
+		float postprocess_values[4] = {vid_gamma.value, q_min (2.0f, q_max (1.0f, vid_contrast.value)), white, white * headroom};
 
 		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline);
 		vkCmdBindDescriptorSets (
 			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline.layout.handle, 0, 1, &postprocess_descriptor_set, 0, NULL);
-		R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof (float), postprocess_values);
+		R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof (postprocess_values), postprocess_values);
 		vkCmdDraw (cbx->cb, 3, 1, 0, 0);
 	}
 
@@ -3959,6 +4194,18 @@ task_handle_t GL_EndRendering (qboolean use_tasks, qboolean swapchain)
 		.hdr_tonemap = vulkan_globals.scene_hdr_active && R_RadianceActive () && r_radiance_highlight.value > 0 &&
 			!r_fullbright_cheatsafe && !r_lightmap_cheatsafe,
 		.hdr_contrast = isfinite (vid_contrast.value) ? CLAMP (1.0f, vid_contrast.value, 2.0f) : 1.0f,
+		/* The glow and AgX are of light: the views that show the map plainly, with no light, have neither. */
+		.tonemap = !r_fullbright_cheatsafe && !r_lightmap_cheatsafe ? (uint32_t)R_Post_Tonemap () : 0,
+		.bloom = !r_fullbright_cheatsafe && !r_lightmap_cheatsafe ? R_Post_BloomAmount () : 0.0f,
+		.ghost = !r_fullbright_cheatsafe && !r_lightmap_cheatsafe ? R_Post_GhostAmount () : 0.0f,
+		.ghost_least = R_Post_GhostLeast (),
+		.ghost_blur = R_Post_GhostBlur (),
+		.ghost_panini = R_Post_GhostPanini (),
+		.ghost_tan = tanf (CLAMP (1.0f, r_refdef.fov_x, 170.0f) * (float)M_PI / 360.0f),
+		.exposure = R_Post_Exposure (),
+		/* Light brighter than white is kept only in a picture that is floating point. */
+		.headroom = vulkan_globals.scene_hdr_active ? VID_HdrHeadroom () : 0.0f,
+		.dof = !r_fullbright_cheatsafe && !r_lightmap_cheatsafe && R_Post_DofActive (),
 #if defined(_DEBUG)
 		.ray_debug = r_raydebug.value && (bmodel_tlas != VK_NULL_HANDLE),
 #endif
@@ -4455,6 +4702,8 @@ void VID_Init (void)
 	Cvar_RegisterVariable (&r_width);
 	Cvar_RegisterVariable (&r_height);
 	Cvar_RegisterVariable (&r_upscalefilter);
+	Cvar_RegisterVariable (&r_tent);
+	Cvar_RegisterVariable (&r_tent_lighting);
 	Cvar_RegisterVariable (&r_radiance_hdr);
 	Cvar_RegisterVariable (&vid_width);		  // johnfitz
 	Cvar_RegisterVariable (&vid_height);	  // johnfitz
@@ -4468,6 +4717,9 @@ void VID_Init (void)
 	Cvar_RegisterVariable (&vid_desktopfullscreen); // QuakeSpasm
 	Cvar_RegisterVariable (&vid_borderless);		// QuakeSpasm
 	Cvar_RegisterVariable (&vid_palettize);
+	Cvar_RegisterVariable (&vid_hdr);
+	Cvar_RegisterVariable (&vid_hdr_white);
+	Cvar_RegisterVariable (&vid_hdr_peak);
 #if defined(_DEBUG)
 	Cvar_RegisterVariable (&r_raydebug);
 #endif
@@ -5470,7 +5722,7 @@ void SCR_ScreenShot_f (void)
 	/* The previous end-render task consumes this request and its filename.
 	 * Finish it before replacing either from the main thread. */
 	GL_SynchronizeEndRenderingTask ();
-	if ((vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_SRGB) &&
+	if (!vulkan_globals.hdr_output && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_SRGB) &&
 		(vulkan_globals.swap_chain_format != VK_FORMAT_R8G8B8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_R8G8B8A8_SRGB))
 	{
 		Con_Printf ("SCR_ScreenShot_f: Unsupported surface format\n");
@@ -5502,7 +5754,7 @@ void SCR_ScreenShot_f (void)
 		return;
 	}
 
-	if ((vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_SRGB) &&
+	if (!vulkan_globals.hdr_output && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_B8G8R8A8_SRGB) &&
 		(vulkan_globals.swap_chain_format != VK_FORMAT_R8G8B8A8_UNORM) && (vulkan_globals.swap_chain_format != VK_FORMAT_R8G8B8A8_SRGB))
 	{
 		Con_Printf ("SCR_ScreenShot_f: Unsupported surface format\n");

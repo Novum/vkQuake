@@ -217,7 +217,7 @@ int main (int argc, char **argv)
 	const uint32_t offsets[] = {0,1}, indices[] = {0};
 	radiance_input_snapshot_t snapshot = {.lights = &light, .light_count = 1, .materials = materials, .material_count = 2,
 		.grid_offsets = offsets, .grid_offset_count = 2, .grid_indices = indices, .grid_index_count = 1,
-		.atlas_rgba = pixels, .atlas_width = 4, .atlas_height = 3, .atlas_layers = 1};
+		.atlas_rgba = pixels, .atlas_width = 4, .atlas_height = 3, .atlas_layers = 1, .atlas_page_layers = {1}};
 	snapshot.parameters.counts[0] = 1; snapshot.parameters.counts[1] = 2; snapshot.parameters.counts[2] = 1; snapshot.parameters.counts[3] = 1;
 	snapshot.parameters.sky_radiance[0] = snapshot.parameters.ground_radiance[0] = 1.0f;
 	snapshot.parameters.sky_radiance[3] = snapshot.parameters.ground_radiance[3] = 1.0f;
@@ -614,7 +614,8 @@ int main (int argc, char **argv)
 	#ifdef RC_TEST_HARDWARE
 	if (!benchmark)
 	{
-		/* One shared object-space BLAS supplies 32,768 translation instances.
+		/* One shared object-space BLAS supplies 32,768 instances, each moved
+		 * to its origin and, where the batch says so, stretched about it.
 		 * Batch geometry participates in direct shadows, not closest-hit GI. */
 		const uint32_t count=32768;
 		if (rt.properties.maxInstanceCount >= count+2u)
@@ -623,18 +624,34 @@ int main (int argc, char **argv)
 			for (uint32_t i=0;i<count;++i) { origins[i][0]=1000.0f+(float)i*4.0f; origins[i][1]=1000; origins[i][2]=5; }
 			origins[0][0]=3; origins[0][1]=3;
 			rc_scene_triangle_t triangle={0}; triangle.position[1][0]=1; triangle.position[2][1]=1;
+			float (*stretches)[3]=calloc(count,sizeof(*stretches)); assert(stretches);
+			for (uint32_t i=0;i<count;++i) stretches[i][0]=stretches[i][1]=stretches[i][2]=1;
 			rc_scene_rt_batch_t batch={&triangle,1,(const float (*)[3])origins,count,1};
 			VkAccelerationStructureKHR mesh=VK_NULL_HANDLE;
-			for (unsigned phase=0;phase<4;++phase)
+			for (unsigned phase=0;phase<6;++phase)
 			{
 				if (phase==1) origins[0][0]=30;
-				if (phase==2) { origins[0][0]=3; triangle.position[1][0]=2; }
+				/* From further off the triangle is over the ray only when
+				 * stretched to four times its size: so it is when the batch
+				 * is built anew, is not once the stretch is taken away, and
+				 * is again when it is put back, both of those by refitting. */
+				if (phase==2) { origins[0][0]=origins[0][1]=2; triangle.position[1][0]=2; stretches[0][0]=stretches[0][1]=4; batch.stretches=(const float (*)[3])stretches; }
+				if (phase==3) stretches[0][0]=stretches[0][1]=1;
+				if (phase==4) stretches[0][0]=stretches[0][1]=4;
 				assert (RCSceneVk_UpdateSplit (&gpu_scene, 0, &scene));
 				assert (vkResetCommandPool (device,pool,0)==VK_SUCCESS);
 				VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
 				assert (vkBeginCommandBuffer(command,&begin)==VK_SUCCESS);
-				if (phase==3) { triangle.metadata[1]=RC_SCENE_CUTOUT; assert(!RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,6,&batch,command)); }
-				assert (RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,phase>=2 ? 6 : 5,phase==3 ? NULL : &batch,command));
+				if (phase==4)
+				{
+					/* A stretch of nothing, or of no number, is no batch. */
+					stretches[7][2]=0; assert(!RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,6,&batch,command));
+					stretches[7][2]=NAN; assert(!RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,6,&batch,command));
+					stretches[7][2]=1;
+				}
+				if (phase==5) { triangle.metadata[1]=RC_SCENE_CUTOUT; assert(!RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,6,&batch,command)); }
+				assert (RCSceneRT_BuildSplitBatch(&rt,0,&scene,4,phase>=2 ? 6 : 5,phase==5 ? NULL : &batch,command));
+				if (phase==3 || phase==4) assert(rt.frame[0].batch_blas && rt.frame[0].tlas_updates==1);
 				if (!phase) { mesh=rt.frame[0].batch_blas; assert(mesh && rt.frame[0].batch_count==count); }
 				if (phase==1) assert(rt.frame[0].batch_blas==mesh && rt.frame[0].tlas_updates==1);
 				if (phase==2) assert(rt.frame[0].batch_world_epoch==6 && rt.frame[0].batch_recorded);
@@ -649,9 +666,9 @@ int main (int argc, char **argv)
 				assert(vkQueueSubmit(queue,1,&(VkSubmitInfo){.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&command},VK_NULL_HANDLE)==VK_SUCCESS);
 				RCSceneRT_Submitted(&rt,0); assert(vkQueueWaitIdle(queue)==VK_SUCCESS);
 				const float (*observed)[4]=readback.mapped;
-				assert(observed[99][0] == (phase==0 || phase==2 ? 1 : 0) && observed[99][1]==0);
+				assert(observed[99][0] == (phase==0 || phase==2 || phase==4 ? 1 : 0) && observed[99][1]==0);
 			}
-			free(origins);
+			free(origins); free(stretches);
 		}
 	}
 	#endif

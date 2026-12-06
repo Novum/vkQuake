@@ -30,7 +30,8 @@ shim = shim.replace(old, old + " || action == 'p' || action == 'i'")
 old = "else if (action == 'h') { mx = cx + 128; my = cy - 96; }"
 assert old in shim
 shim = shim.replace(old, old + "\n            else if (action == 'p') { mx = cx + 112; my = cy; }\n"
-                         "            else if (action == 'i') { mx = width - 110; my = 105; }")
+                         # The Collision checkbox, in the inspector docked at the right.
+                         "            else if (action == 'i') { mx = width - 180; my = 77; }")
 bench.SHIM = shim
 
 
@@ -57,7 +58,7 @@ def main():
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--capture-inspector', action='store_true', help='save a screenshot of the inspector in the temporary test directory')
     args = parser.parse_args()
-    args.width, args.height = 1280, 720
+    args.width, args.height = 1588, 686
     args.binary = args.binary.resolve()
     source = args.basedir.resolve()
     if (source / 'id1').is_dir():

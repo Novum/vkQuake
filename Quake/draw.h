@@ -54,9 +54,26 @@ void	Draw_ConsoleBackground (cb_context_t *cbx);														// johnfitz -- rem
 void	Draw_TileClear (cb_context_t *cbx, float x, float y, float w, float h);
 void	Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, float alpha); // johnfitz -- added alpha
 void	Draw_FillRGBA (cb_context_t *cbx, float x, float y, float w, float h, float r, float g, float b, float alpha);
+struct gltexture_s;
 void	Draw_EditorClearDepth (cb_context_t *cbx);
 /* xyz contains screen coordinates and normalized reverse depth (near = 1). */
 void	Draw_EditorPolygonDepth (cb_context_t *cbx, const float (*xyz)[3], int count, int color, float alpha, qboolean depth_write);
+void	Draw_EditorPolygonColor (cb_context_t *cbx, const float (*xyz)[3], int count, const float rgba[4], qboolean depth_write);
+void	Draw_EditorWorldBegin (cb_context_t *cbx, const float projection[16], const int rect[4]);
+void	Draw_EditorWorldPolygon (cb_context_t *cbx, struct gltexture_s *texture, const float (*xyz)[3], const float (*st)[2], int count, const float rgb[3]);
+void	Draw_EditorWorldEnd (cb_context_t *cbx);
+/* Proportional distance-field text for tool interfaces. size is the em height
+ * in pixels, (x, y) the top-left of a line box Draw_UILineHeight tall, and clip
+ * {x, y, width, height} or NULL. Falls back to conchars without a font.
+ * Draw_UIText is only valid while the UI pass is being recorded. */
+qboolean Draw_UIFontLoaded (void);
+float	Draw_UILineHeight (float size);
+float	Draw_UITextWidth (const char *text, size_t length, float size);
+void	Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *text, const float *clip, float r, float g, float b, float a);
+/* A texture drawn in a rectangle of the interface, as large as fits without
+ * changing its proportions and centred, trimmed to clip ({x, y, width,
+ * height}, or NULL). */
+void	Draw_UITexture (cb_context_t *cbx, struct gltexture_s *texture, float x, float y, float w, float h, const float *clip);
 void	Draw_SetOpacity (float opacity);
 void	Draw_FadeScreen (cb_context_t *cbx);
 void	Draw_String (cb_context_t *cbx, float x, float y, const char *str);

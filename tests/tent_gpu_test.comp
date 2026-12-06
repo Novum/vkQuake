@@ -1,0 +1,88 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+// A picture brought down to the screen through the 2x2 tent, as the game does it (Shaders/tent_resolve.glsl), of two
+// kinds: a wheel of spokes thinner than a pixel, to be looked at, and squares of chance, to be reckoned again in C.
+
+layout (local_size_x = 8, local_size_y = 8) in;
+layout (std430, set = 0, binding = 0) buffer Output
+{
+	vec4 result[];
+};
+
+const int	WIDE = 512, HIGH = 144, PANEL = 128, SQUARE = 16;
+const float SCALES[4] = float[4] (1.0, 1.5, 2.0, 3.0);
+
+int	  what;	 // 0 for the wheel; else which square of chance
+float scale; // how many of the larger picture's pixels to one of the screen's
+
+// The wheel, at a place in a panel's own pixels: twelve spokes that narrow to nothing, every other one under half a
+// pixel wide where it begins, and a disc.
+vec3 wheel (vec2 p)
+{
+	const vec2 from_hub = p - vec2 (64.0, 60.0);
+	for (int i = 0; i < 12; ++i)
+	{
+		const float angle = float (i) * 0.5235988 + 0.11;
+		const vec2	along = vec2 (cos (angle), sin (angle));
+		const float out_by = dot (from_hub, along), aside = dot (from_hub, vec2 (-along.y, along.x));
+		const float half_wide = ((i & 1) == 0 ? 0.55 : 0.22) * (56.0 - out_by) / 50.0;
+		if (out_by >= 6.0 && out_by <= 56.0 && abs (aside) <= half_wide) return (i & 1) == 0 ? vec3 (0.95, 0.98, 1.0) : vec3 (0.25, 0.92, 1.0);
+	}
+	if (distance (p, vec2 (110.0, 112.0)) < 11.0) return vec3 (0.92, 0.1, 0.12);
+	return vec3 (0.02, 0.022, 0.03);
+}
+
+vec3 source (ivec2 at)
+{
+	if (what == 0) return wheel ((vec2 (at) + 0.5) / scale);
+	// Chance, with dark all round it wider than the tent reaches.
+	const int low = int (4.0 * scale + 0.5), high = int (12.0 * scale + 0.5);
+	if (at.x < low || at.y < low || at.x >= high || at.y >= high) return vec3 (0.0);
+	uint h = (uint (at.x) * 73856093u) ^ (uint (at.y) * 19349663u) ^ (uint (what) * 83492791u);
+	h ^= h >> 13;
+	h *= 0x5bd1e995u;
+	h ^= h >> 15;
+	return vec3 (float (h & 255u) / 255.0);
+}
+
+#define TENT_SOURCE(at) source (at)
+#include "tent_resolve.glsl"
+
+void main ()
+{
+	const ivec2 at = ivec2 (gl_GlobalInvocationID.xy);
+	if (at.x >= WIDE || at.y >= HIGH) return;
+	vec3 light = vec3 (0.0);
+	if (at.y < PANEL)
+	{
+		// The wheel four times: as it is drawn at the screen's size; drawn twice the size and each four pixels made
+		// one; twice the size through the tent; and half as large again through the tent.
+		const int  panel = at.x / PANEL;
+		const vec2 middle = vec2 (at.x - panel * PANEL, at.y) + 0.5;
+		what = 0;
+		if (panel == 0)
+		{
+			scale = 1.0;
+			light = source (ivec2 (middle));
+		}
+		else if (panel == 1)
+		{
+			scale = 2.0;
+			const ivec2 first = ivec2 (middle) * 2;
+			light = 0.25 * (source (first) + source (first + ivec2 (1, 0)) + source (first + ivec2 (0, 1)) + source (first + ivec2 (1, 1)));
+		}
+		else
+		{
+			scale = panel == 2 ? 2.0 : 1.5;
+			light = tent_resolve (middle * scale, vec2 (scale), ivec2 (vec2 (float (PANEL) * scale)));
+		}
+	}
+	else if (at.x < 4 * SQUARE)
+	{
+		const int square = at.x / SQUARE;
+		what = square + 1;
+		scale = SCALES[square];
+		light = tent_resolve ((vec2 (at.x - square * SQUARE, at.y - PANEL) + 0.5) * scale, vec2 (scale), ivec2 (vec2 (float (SQUARE) * scale)));
+	}
+	result[at.y * WIDE + at.x] = vec4 (light, 1.0);
+}

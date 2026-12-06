@@ -180,7 +180,12 @@ void RC_TextureAxisLoadFields(int base,int line,bool vertical,ivec2 extent,uint 
     barrier();
 }
 void RC_TextureAxisLoad(int base,int line,bool vertical,ivec2 extent)
-{ RC_TextureAxisLoadFields(base,line,vertical,extent,2u,RC_AxisSupport(rcLevels[0].origin_spacing.w,rcLighting.receiver_filter.x),0.0); }
+{
+    bool split=rcLighting.split_parameters.y>0.0 && rcLighting.split_parameters.x>0.0;
+    float spacing=split?rcLighting.split_parameters.x:rcLevels[0].origin_spacing.w;
+    float strength=split?rcLighting.split_parameters.y:rcLighting.receiver_filter.x;
+    RC_TextureAxisLoadFields(base,line,vertical,extent,2u,RC_AxisSupport(spacing,strength),0.0);
+}
 bool RC_TextureAxisClearField(int a,int b,uint field)
 {
     int first=min(a,b),last=max(a,b)-1;
@@ -273,8 +278,9 @@ bool RC_TextureAxisFilterCore(ivec2 pixel,ivec2 extent,int base,int line,bool ve
     int first=base+segment.x-RC_AXIS_RADIUS,last=base+segment.y-RC_AXIS_RADIUS;
     int stride=1;
     /* H interpolates only original known checker samples, on a stride-two
-     * lattice. V sees H's reconstructed values and uses every texel. */
-    if(!vertical && rcLighting.receiver_filter.y>0.5) {
+     * lattice. V sees H's reconstructed values and uses every texel. Split
+     * cascades fill both parities, so their indirect needs no stride. */
+    if(!vertical && rcLighting.receiver_filter.y>0.5 && (rcLighting.counts.w&256u)==0u) {
         stride=2;
         if(!RC_CheckerHasSample(RC_AxisPixel(first,line,false),field)) ++first;
         if(!RC_CheckerHasSample(RC_AxisPixel(last,line,false),field)) --last;
@@ -350,6 +356,6 @@ void RC_TextureFilterAxisDirectPair(ivec2 pixel,ivec2 extent,int base,int line,b
         if(!minimumLights) { minimumValid=directValid; break; }
     }
 }
-bool RC_TextureFilterAxis(ivec2 pixel,ivec2 extent,int base,int line,bool vertical,out vec3 value)
-{ return RC_TextureFilterAxisField(pixel,extent,base,line,vertical,1u,rcLevels[0].origin_spacing.w,rcLighting.receiver_filter.x,value); }
+bool RC_TextureFilterAxis(ivec2 pixel,ivec2 extent,int base,int line,bool vertical,float spacing,float strength,out vec3 value)
+{ return RC_TextureFilterAxisField(pixel,extent,base,line,vertical,1u,spacing,strength,value); }
 #endif

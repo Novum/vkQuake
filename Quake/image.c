@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // image.c -- image loading
 
 #include "quakedef.h"
+#include "exr_image.h"
 
 static byte *Image_LoadPCX (int file_handle, int *width, int *height, const char *image_name);
 static byte *Image_LoadLMP (int file_handle, int *width, int *height, const char *image_name);
@@ -142,7 +143,7 @@ either returns a pointer to Mem_Alloc allocated RGBA data
 or returns NULL if not loaded, either because not found OR if name
 is ignored because from a gamedir with lower priority than min_path_id.
 Use min_path_id = 0 if gamedir priority is N/A.
-Search order:  png tga jpg pcx lmp
+Search order:  png tga jpg exr pcx lmp
 Note : makes a thread-safe copy of 'name' so we can use va() as inuput.
 ============
 */
@@ -150,6 +151,7 @@ Note : makes a thread-safe copy of 'name' so we can use va() as inuput.
 typedef enum
 {
 	STB_IMAGE_LOADER,
+	EXR_LOADER,
 	PCX_LOADER,
 	LMP_LOADER
 } image_loader_t;
@@ -158,7 +160,8 @@ static struct
 {
 	const char	  *file_extension;
 	image_loader_t loader;
-} supported_image_formats[] = {{"png", STB_IMAGE_LOADER}, {"tga", STB_IMAGE_LOADER}, {"jpg", STB_IMAGE_LOADER}, {"pcx", PCX_LOADER}, {"lmp", LMP_LOADER}};
+} supported_image_formats[] = {{"png", STB_IMAGE_LOADER}, {"tga", STB_IMAGE_LOADER}, {"jpg", STB_IMAGE_LOADER},
+	{"exr", EXR_LOADER}, {"pcx", PCX_LOADER}, {"lmp", LMP_LOADER}};
 
 const int num_supported_image_formats = countof (supported_image_formats);
 
@@ -170,7 +173,8 @@ qboolean Image_IsSupportedExtension (const char *ext)
 	return false;
 }
 
-byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id)
+// The file Image_LoadImage loads for 'name': its index in supported_image_formats and its name with the extension, or -1 for none.
+static int Image_FindBestFile (const char *name, unsigned int min_path_id, char loadfilename[MAX_OSPATH])
 {
 	// 1. Search 'name' image by supported_image_formats, keeping only the best, as:
 	// a) The highest path_id wins,
@@ -178,12 +182,10 @@ byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat
 	int			 best_path_id = -1;
 	unsigned int path_id = 0;
 	int			 best_image_kind_index = -1;
-	char		 loadfilename[MAX_OSPATH];
-	int			 file_handle = -1;
 
 	for (int image_kind_index = 0; image_kind_index < num_supported_image_formats; image_kind_index++)
 	{
-		q_snprintf (loadfilename, sizeof (loadfilename), "%s.%s", name, supported_image_formats[image_kind_index].file_extension);
+		q_snprintf (loadfilename, MAX_OSPATH, "%s.%s", name, supported_image_formats[image_kind_index].file_extension);
 
 		if (COM_FileExists (loadfilename, &path_id))
 		{
@@ -200,12 +202,83 @@ byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat
 	// min_path_id is the final barrier of entry:
 	// if no file was found, this is also used to bail out. (best_path_id  = -1 < min_path_id ( = 0))
 	if (best_path_id < (int)min_path_id)
+		return -1;
+
+	q_snprintf (loadfilename, MAX_OSPATH, "%s.%s", name, supported_image_formats[best_image_kind_index].file_extension);
+	return best_image_kind_index;
+}
+
+/*
+============
+Image_ReadImageFile
+The bytes of the file Image_LoadImage would load for 'name', when that is a
+png, tga, jpg or exr: Mem_Alloc allocated, their number in 'size'. NULL when
+there is no file, or it is of another kind (pcx, lmp): Image_LoadImage loads
+those itself.
+============
+*/
+byte *Image_ReadImageFile (const char *name, unsigned int min_path_id, size_t *size)
+{
+	char	  loadfilename[MAX_OSPATH];
+	const int kind = Image_FindBestFile (name, min_path_id, loadfilename);
+	if (kind < 0 || (supported_image_formats[kind].loader != STB_IMAGE_LOADER &&
+		supported_image_formats[kind].loader != EXR_LOADER))
+		return NULL;
+	int				  file_handle = -1;
+	const qfilesize_t length = COM_OpenFile (loadfilename, &file_handle, NULL);
+	if (file_handle < 0)
+		return NULL;
+	byte *bytes = length > 0 && length < INT_MAX ? (byte *)Mem_AllocNonZero ((size_t)length) : NULL;
+	if (bytes && Sys_FileRead (file_handle, bytes, (int)length) != (int)length)
+	{
+		Mem_Free (bytes);
+		bytes = NULL;
+	}
+	COM_CloseFile (file_handle);
+	if (bytes)
+		*size = (size_t)length;
+	return bytes;
+}
+
+/*
+============
+Image_DecodeImageFile
+What Image_ReadImageFile returned, as Mem_Alloc allocated RGBA.
+============
+*/
+byte *Image_DecodeImageFile (const byte *file, size_t size, int *width, int *height)
+{
+	if (file && size >= 4 && file[0] == 0x76 && file[1] == 0x2f && file[2] == 0x31 && file[3] == 0x01)
+	{
+		char error[256] = "";
+		unsigned char *rgba = EXR_Decode (file, size, width, height, error, sizeof (error));
+		if (!rgba)
+		{
+			Con_Warning ("couldn't load an EXR image (%s)\n", *error ? error : "unknown error");
+			return NULL;
+		}
+		const size_t bytes = (size_t)*width * (size_t)*height * 4;
+		byte *copy = bytes ? Mem_AllocNonZero (bytes) : NULL;
+		if (copy)
+			memcpy (copy, rgba, bytes);
+		free (rgba);
+		return copy;
+	}
+	return stbi_load_from_memory (file, (int)size, width, height, NULL, 4);
+}
+
+byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id)
+{
+	char loadfilename[MAX_OSPATH];
+	int	 file_handle = -1;
+
+	const int best_image_kind_index = Image_FindBestFile (name, min_path_id, loadfilename);
+	if (best_image_kind_index < 0)
 		return NULL;
 
 	// 2. Load image matching supported_image_formats[best_image_kind_index].file_extension
-	q_snprintf (loadfilename, sizeof (loadfilename), "%s.%s", name, supported_image_formats[best_image_kind_index].file_extension);
 
-	COM_OpenFile (loadfilename, &file_handle, NULL);
+	const qfilesize_t file_size = COM_OpenFile (loadfilename, &file_handle, NULL);
 
 	assert (file_handle >= 0);
 
@@ -223,6 +296,35 @@ byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat
 		else
 			Con_Warning ("couldn't load %s (%s)\n", loadfilename, stbi_failure_reason ());
 
+		COM_CloseFile (file_handle);
+		return data;
+	}
+	else if (supported_image_formats[best_image_kind_index].loader == EXR_LOADER)
+	{
+		byte *file = NULL, *data = NULL;
+		if (file_size > 0 && file_size <= INT_MAX)
+			file = Mem_AllocNonZero ((size_t)file_size);
+		if (file && Sys_FileRead (file_handle, file, (int)file_size) == file_size)
+		{
+			char error[256] = "";
+			unsigned char *rgba = EXR_Decode (file, (size_t)file_size, width, height, error, sizeof (error));
+			if (rgba)
+			{
+				const size_t bytes = (size_t)*width * (size_t)*height * 4;
+				data = bytes ? Mem_AllocNonZero (bytes) : NULL;
+				if (data)
+				{
+					memcpy (data, rgba, bytes);
+					*fmt = SRC_RGBA;
+				}
+				free (rgba);
+			}
+			else
+				Con_Warning ("couldn't load %s (%s)\n", loadfilename, *error ? error : "unknown error");
+		}
+		else
+			Con_Warning ("couldn't read %s\n", loadfilename);
+		Mem_Free (file);
 		COM_CloseFile (file_handle);
 		return data;
 	}

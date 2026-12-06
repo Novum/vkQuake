@@ -33,12 +33,14 @@ vec3 RC_Direction(uvec2 bin,uint side) {
 #define RC_ReceiverProbeBase RC_ReferenceProbeBase
 #define RC_SampleDiffuseMode RC_ReferenceDiffuseMode
 #define RC_SampleDiffuse RC_ReferenceDiffuse
+#define RC_SampleRadiance RC_ReferenceSampleRadiance
 #include "radiance_lookup.glsl"
 #undef RC_DirectionBin
 #undef RC_DirectionBinFromOffset
 #undef RC_ReceiverProbeBase
 #undef RC_SampleDiffuseMode
 #undef RC_SampleDiffuse
+#undef RC_SampleRadiance
 #undef QUIVER_RADIANCE_LOOKUP_GLSL
 #undef RC_RECEIVER_TEXTURE_FILTER
 #define RC_RECEIVER_TEXTURE_FILTER 1
@@ -48,12 +50,14 @@ vec3 RC_Direction(uvec2 bin,uint side) {
 #define RC_ReceiverProbeBase RC_FallbackProbeBase
 #define RC_SampleDiffuseMode RC_FallbackDiffuseMode
 #define RC_SampleDiffuse RC_FallbackDiffuse
+#define RC_SampleRadiance RC_FallbackSampleRadiance
 #include "radiance_lookup.glsl"
 #undef RC_DirectionBin
 #undef RC_DirectionBinFromOffset
 #undef RC_ReceiverProbeBase
 #undef RC_SampleDiffuseMode
 #undef RC_SampleDiffuse
+#undef RC_SampleRadiance
 void main() {
     for(int i=0;i<16;++i) result[i]=1u;
     rcLevels[0].meta=uvec4(4,2,0,4); rcLevels[0].origin_spacing=vec4(-1,-2,-3,1.5);

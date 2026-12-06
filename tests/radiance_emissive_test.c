@@ -52,10 +52,10 @@ static void persistent_material_dependencies(void)
 	assert(stats.emitted_lights==1 && lights[0].color_intensity[0]==0 && lights[0].color_intensity[1]==1);
 	Radiance_EmissiveCacheCounters(cache,&current);assert(current.static_rebuilds==original.static_rebuilds+1);
 	uint8_t represented[3]={1};
-	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&scene,base_count,&atlas,30,false,false,represented,camera,lights,8,&stats,&changed));
+	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&scene,base_count,&atlas,30,false,false,represented,NULL,camera,lights,8,&stats,&changed));
 	assert(!stats.emitted_lights && (triangles[0].metadata[1]&RC_SCENE_EMISSIVE_PROXY));
 	represented[0]=0;pixels[3]=0;
-	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&scene,base_count,&atlas,31,false,false,represented,camera,lights,8,&stats,&changed));
+	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&scene,base_count,&atlas,31,false,false,represented,NULL,camera,lights,8,&stats,&changed));
 	assert(!stats.emitted_lights && !(triangles[0].metadata[1]&RC_SCENE_EMISSIVE_PROXY));
 	Radiance_EmissiveCacheDestroy(cache);free(triangles);
 }
@@ -178,11 +178,11 @@ int main(void)
 	 * also counting the hit texture as emitted radiance. Changing the mask
 	 * must invalidate the cached material and geometry groups. */
 	uint8_t represented[1]={1};
-	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&cached_scene,2,&atlas,2,false,false,represented,camera,cached_lights,3,&stats,&changed));
+	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&cached_scene,2,&atlas,2,false,false,represented,NULL,camera,cached_lights,3,&stats,&changed));
 	assert(stats.emitted_lights==0);
 	for(int i=0;i<3;++i) assert(cached_triangles[i].metadata[1]&RC_SCENE_EMISSIVE_PROXY);
 	represented[0]=0;
-	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&cached_scene,2,&atlas,2,false,false,represented,camera,cached_lights,3,&stats,&changed));
+	assert(Radiance_BuildEmissiveLightsCachedFiltered(cache,&cached_scene,2,&atlas,2,false,false,represented,NULL,camera,cached_lights,3,&stats,&changed));
 	assert(stats.emitted_lights==3);
 	Radiance_EmissiveCacheDestroy(cache);
 	/* Under a tight budget, rank a long surface by its nearest point, not by

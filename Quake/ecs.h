@@ -55,5 +55,17 @@ void *ECS_NextComponentRun(const ecs_world_t *world, uint32_t start, uint32_t en
  * ordered by slot. A zero mask matches every live entity. */
 uint32_t ECS_NextUntil(const ecs_world_t *world, uint32_t start, uint32_t end, uint64_t required_mask);
 uint32_t ECS_Next(const ecs_world_t *world, uint32_t start, uint64_t required_mask);
+/* As ECS_NextUntil, for a query that also leaves entities out: the next live
+ * slot that has every component of required_mask and none of excluded_mask. */
+uint32_t ECS_NextMatchUntil(const ecs_world_t *world, uint32_t start, uint32_t end,
+                            uint64_t required_mask, uint64_t excluded_mask);
+/* The component's storage for a live slot that has it, without the cost of a
+ * handle: for callers that hold a slot number they have just been given by a
+ * query or that name an entity by its slot. NULL otherwise. */
+void *ECS_SlotComponent(const ecs_world_t *world, uint32_t index, ecs_component_t component);
+/* The components a live slot has, as a mask; zero for a dead or absent one. */
+uint64_t ECS_SlotMask(const ecs_world_t *world, uint32_t index);
+/* How many live slots have every component of the mask. */
+uint32_t ECS_Count(const ecs_world_t *world, uint64_t required_mask);
 
 #endif

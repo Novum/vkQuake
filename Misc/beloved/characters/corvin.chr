@@ -1,0 +1,13 @@
+# Ser Corvin: a knight of somewhere the player was a king. Stand-in parts.
+name "Ser Corvin"
+skeleton parts/human
+skin 0.84 0.66 0.54
+part head parts/head_long
+part hair parts/hair_short tint 0.16 0.14 0.14
+part top parts/top_armour tint 0.74 0.78 0.86
+part legs parts/legs_greaves tint 0.74 0.78 0.86
+expression smile
+expression sad
+expression afraid
+expression angry
+expression wrong

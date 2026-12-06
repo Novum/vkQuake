@@ -43,7 +43,7 @@ body += function(runtime, 'float R_RadianceShadowFilterRadius')
 body += function(inputs, 'static bool RadianceInputs_ValidateSnapshot')
 suffix = r'''
 int main(void) {
- _Static_assert(sizeof(radiance_lighting_parameters_t)==176,"std140 lighting block size");
+ _Static_assert(sizeof(radiance_lighting_parameters_t)==240,"std140 lighting block size");
  _Static_assert(offsetof(radiance_lighting_parameters_t,receiver_filter)==128,"existing field offset");
  _Static_assert(offsetof(radiance_lighting_parameters_t,shadow_parameters)==144,"new shadow offset");
  float out[4]; R_RadianceShadowParameters(out);
@@ -76,7 +76,7 @@ int main(void) {
  R_RadianceShadowParameters(out);
  uint8_t rgba[4]={0};VkDeviceSize bytes=0;
  radiance_gpu_inputs_t inputs={.limits={.maxImageDimension2D=1,.maxImageArrayLayers=1}};
- radiance_input_snapshot_t snapshot={.atlas_rgba=rgba,.atlas_width=1,.atlas_height=1,.atlas_layers=1};
+ radiance_input_snapshot_t snapshot={.atlas_rgba=rgba,.atlas_width=1,.atlas_height=1,.atlas_layers=1,.atlas_page_layers={1}};
  snapshot.parameters.counts[2]=1;
  memcpy(snapshot.parameters.shadow_parameters,out,sizeof(out));
  assert(RadianceInputs_ValidateSnapshot(&inputs,&snapshot,&bytes) && bytes==4);

@@ -1,0 +1,15 @@
+# The poses and animations of parts/human.md5anim: a character built on this skeleton has them all.
+pose stand 0
+pose shrug 1
+pose arms_crossed 2
+pose hand_on_hip 3
+pose think 4
+pose point 5
+pose wave 6
+pose reach 7
+pose bow 8
+pose kneel 9
+pose slump 10
+pose recoil 11
+pose head_tilt 12
+anim idle 13 20 6 loop

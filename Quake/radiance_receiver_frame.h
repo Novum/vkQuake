@@ -48,6 +48,7 @@ typedef struct {
 	rc_receiver_params_t params;
 	float depth_clear;
 	const struct rc_receiver_light_s *light; /* null: the forward shader upsamples */
+	const struct rc_split_pipelines_s *split; /* r_radiance 2 indirect producer, or null */
 } rc_receiver_frame_plan_t;
 /* One-shot plan: only a matching frame may consume it. A plan not staged for
  * the current frame and any failed preflight force full-resolution rendering. */

@@ -1,5 +1,7 @@
 #extension GL_EXT_control_flow_attributes : enable
 #include "radiance_highlight.glsl"
+#include "agx.glsl"
+#include "lens_ghost.glsl"
 
 #define NUM_PALETTE_OCTREE_NODES 184
 
@@ -16,6 +18,8 @@ layout (set = 0, binding = 4) uniform PaletteOctree
 	OctreeNode nodes[NUM_PALETTE_OCTREE_NODES];
 }
 palette_octree;
+layout (set = 0, binding = 5) uniform sampler2D bloom_tex; // the glow about what is bright, as light
+layout (set = 0, binding = 6) uniform sampler2D dof_tex;	// the picture out of focus, and how much of it each place is to have
 
 layout (push_constant) uniform PushConsts
 {
@@ -30,6 +34,15 @@ layout (push_constant) uniform PushConsts
 	float poly_blend_a;
 	float menu_alpha;
 	float hdr_contrast;
+	float bloom;	// how much of the glow is added
+	float exposure; // what the light of the picture is multiplied by before it is made into what a screen shows
+	float headroom; // how many times as bright as white the screen can show, where it can show more than white
+	float ghost;	   // how much of the picture's bright part is thrown back across it by the lens
+	float ghost_least; // how much brighter than where the glow begins a thing is before it is thrown back, as light
+	float ghost_blur;	// how soft what is thrown back is: a size of the glow's image, 0 the sharpest
+	float ghost_panini; // how far it is bent as a Panini picture is, 0 to 1
+	float ghost_tan;	// the tangent of half the angle the picture takes in across
+	float saturation;	// colour strength about its brightness: 1 as it is, 0 grey
 }
 push_constants;
 
@@ -42,6 +55,50 @@ float blue_noise (ivec2 u)
 #define SCREEN_EFFECT_FLAG_PALETTIZE  0x8
 #define SCREEN_EFFECT_FLAG_MENU		  0x10
 #define SCREEN_EFFECT_FLAG_HDR        0x20
+#define SCREEN_EFFECT_FLAG_AGX        0x40
+#define SCREEN_EFFECT_FLAG_AGX_PUNCHY 0x80
+#define SCREEN_EFFECT_FLAG_BLOOM      0x100
+#define SCREEN_EFFECT_FLAG_DOF        0x200
+#define SCREEN_EFFECT_FLAG_HDR_OUT    0x400
+#define SCREEN_EFFECT_FLAG_GHOST      0x800
+
+// What a screen is to show for a point of the picture. The picture is kept as the numbers a screen is sent,
+// and may go above what a screen has. The glow is added to it as light, and the whole is then brought within
+// the screen's range: by AgX, or by the shoulder the picture has always had. For a screen that can show light
+// brighter than white the range is that much more, and the numbers go above 1: 1 is white still.
+vec3 screen_effects_grade (vec3 color, vec2 uv, bool glow)
+{
+	color = max (color, vec3 (0.0));
+	const uint flags = push_constants.flags;
+	if ((flags & (SCREEN_EFFECT_FLAG_AGX | SCREEN_EFFECT_FLAG_BLOOM | SCREEN_EFFECT_FLAG_GHOST)) != 0)
+	{
+		vec3 light = pow (color, vec3 (2.2));
+		if (glow && (flags & SCREEN_EFFECT_FLAG_BLOOM) != 0) light += textureLod (bloom_tex, uv, 0.0).rgb * push_constants.bloom;
+		// And the lens throws the bright part of the picture back across it, through the middle of the frame.
+		if (glow && (flags & SCREEN_EFFECT_FLAG_GHOST) != 0) light += lens_ghost (bloom_tex, uv, push_constants.ghost_least, push_constants.ghost_blur, push_constants.ghost_panini,
+								  vec2 (push_constants.ghost_tan, push_constants.ghost_tan / max (push_constants.aspect_ratio, 1e-3))) *
+					 push_constants.ghost;
+		if ((flags & SCREEN_EFFECT_FLAG_AGX) != 0)
+		{
+			const float punch = (flags & SCREEN_EFFECT_FLAG_AGX_PUNCHY) != 0 ? 1.0 : 0.0;
+			if ((flags & SCREEN_EFFECT_FLAG_HDR_OUT) != 0) color = agx_display_hdr (light * push_constants.exposure, punch, push_constants.headroom);
+			else color = agx_display (light * push_constants.exposure, punch);
+		}
+		else color = pow (light, vec3 (1.0 / 2.2));
+	}
+	if ((flags & SCREEN_EFFECT_FLAG_AGX) == 0)
+	{
+		// The shoulder is under white, or under the most the screen has.
+		const float top = (flags & SCREEN_EFFECT_FLAG_HDR_OUT) != 0 ? pow (max (push_constants.headroom, 1.0), 1.0 / 2.2) : 1.0;
+		if ((flags & SCREEN_EFFECT_FLAG_HDR) != 0) color = RC_CompressHighlights (color / top, push_constants.hdr_contrast) * top;
+	}
+	if (push_constants.saturation != 1.0)
+	{
+		const float luma = dot (color, vec3 (0.2126, 0.7152, 0.0722));
+		color = max (mix (vec3 (luma), color, push_constants.saturation), vec3 (0.0));
+	}
+	return color;
+}
 
 layout (local_size_x = 8, local_size_y = 8) in;
 void main ()
@@ -68,8 +125,14 @@ void main ()
 	}
 	else
 		color = texelFetch (input_tex, ivec2 (min (push_constants.clamp_size.x, pos_x), min (push_constants.clamp_size.y, pos_y)), 0);
-	if ((push_constants.flags & SCREEN_EFFECT_FLAG_HDR) != 0)
-		color.rgb = RC_CompressHighlights (max (color.rgb, vec3 (0.0)), push_constants.hdr_contrast);
+	[[branch]] if ((push_constants.flags & SCREEN_EFFECT_FLAG_DOF) != 0)
+	{
+		// What is out of focus has the picture out of focus laid over it. The picture's fourth part was how far each point is: it is not that any more.
+		const vec4 soft = textureLod (dof_tex, (vec2 (pos_x, pos_y) + 0.5) * push_constants.screen_size_rcp, 0.0);
+		color = vec4 (mix (color.rgb, soft.rgb, soft.a), 1.0);
+	}
+	if ((push_constants.flags & (SCREEN_EFFECT_FLAG_HDR | SCREEN_EFFECT_FLAG_AGX | SCREEN_EFFECT_FLAG_BLOOM | SCREEN_EFFECT_FLAG_GHOST)) != 0)
+		color.rgb = screen_effects_grade (color.rgb, (vec2 (pos_x, pos_y) + 0.5) * push_constants.screen_size_rcp, true);
 
 	[[branch]] if ((push_constants.flags & SCREEN_EFFECT_FLAG_PALETTIZE) != 0)
 	{
@@ -122,8 +185,8 @@ void main ()
 					{
 						ivec2 sample_pos = clamp (ivec2 (pos_x, pos_y) + ivec2 (x, y), ivec2 (0), ivec2 (push_constants.clamp_size));
 						vec3  rgb = texelFetch (input_tex, sample_pos, 0).rgb;
-						if ((push_constants.flags & SCREEN_EFFECT_FLAG_HDR) != 0)
-							rgb = RC_CompressHighlights (max (rgb, vec3 (0.0)), push_constants.hdr_contrast);
+						if ((push_constants.flags & (SCREEN_EFFECT_FLAG_HDR | SCREEN_EFFECT_FLAG_AGX)) != 0)
+							rgb = screen_effects_grade (rgb, vec2 (0.0), false);
 						rgb = clamp (rgb, vec3 (0.0), vec3 (1.0));
 						luma[x + 1][y + 1] = (rgb.r + rgb.g + rgb.b) / 3.0f;
 					}

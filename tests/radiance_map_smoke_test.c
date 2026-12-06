@@ -80,7 +80,7 @@ static void run_map (const char *name)
 	texture_t *brush = calloc (count, sizeof (*brush)); gltexture_t *base = calloc (count, sizeof (*base));
 	gltexture_t *emission = calloc (count, sizeof (*emission)); assert (brush && base && emission);
 	radiance_gpu_inputs_t gpu = {0}; radiance_coordinator_t coordinator;
-	radiance_coordinator_limits_t limits = {4096, 8192, 512, 1000000, 64 * 1024 * 1024, 4096, 64};
+	radiance_coordinator_limits_t limits = {.max_map_lights=4096,.max_lights=8192,.max_grid_cells=512,.max_grid_indices=1000000,.max_atlas_bytes=64 * 1024 * 1024,.max_atlas_dimension=4096,.max_atlas_layers={64}};
 	assert (RadianceCoordinator_Init (&coordinator, &gpu, &limits));
 	assert (RadianceCoordinator_LoadMap (&coordinator, (const char *)data + ents, ent_size));
 	bsp_start = start; bsp_size = length;
@@ -115,13 +115,19 @@ static void run_map (const char *name)
 		if (!brush[i].gltexture || brush[i].type == TEXTYPE_SKY) continue;
 		uint32_t id = RadianceQuakeMaterials_Brush (&brush[i], &coordinator.materials);
 		const radiance_material_t *m = &coordinator.atlas.materials[id];
-		size_t texel = (((size_t)m->layers_flags[0] * coordinator.atlas.height + m->albedo_rect[1]) *
-			coordinator.atlas.width + m->albedo_rect[0]) * 4;
+		uint32_t layer = 0;
+		for (uint32_t p = 0; p < Radiance_AtlasPage (m->layers_flags[0]); ++p) layer += coordinator.atlas.page_layers[p];
+		layer += Radiance_AtlasLayer (m->layers_flags[0]);
+		uint8_t got[4];
+		assert (RadianceMaterialAtlas_Texel (&coordinator.atlas, layer, m->albedo_rect[0], m->albedo_rect[1], got));
 		uint8_t palette_index = data[base[i].source_offset];
 		const uint8_t *expected = (const uint8_t *)&d_8to24table[palette_index];
 		for (int channel = 0; channel < 3; ++channel)
-			assert (coordinator.atlas.rgba[texel + channel] ==
-				((brush[i].fullbright && palette_index >= 224) ? 0 : expected[channel]));
+		{
+			const int want = (brush[i].fullbright && palette_index >= 224) ? 0 : expected[channel];
+			const int d = (int)got[channel] - want;
+			assert ((d < 0 ? -d : d) <= 16);
+		}
 		if (brush[i].type == TEXTYPE_LAVA && palette_index >= 224)
 		{
 			assert (m->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE);

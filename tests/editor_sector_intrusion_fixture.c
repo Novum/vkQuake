@@ -26,7 +26,7 @@ static int concave_room(editor_sector_map_t *m,double offset) {
  for(size_t z=0;z<2;++z)for(size_t i=0;i<6;++i){double *p=m->vertices[z*6+i].position;p[0]=xy[i][0]+offset;p[1]=xy[i][1];p[2]=256*z;}
  editor_sector_t *sector=&m->sectors[0];sector->num_faces=8;sector->faces=calloc(8,sizeof(*sector->faces));if(!sector->faces)return 0;
  for(size_t f=0;f<8;++f){editor_sector_face_t *face=&sector->faces[f];face->num_vertices=f<2?6:4;face->vertices=calloc(face->num_vertices,sizeof(*face->vertices));if(!face->vertices)return 0;
-  strcpy(face->material,"stone1");face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
+  face->material=EditorSector_Material(m,"stone1");if(!face->material)return 0;face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
  for(size_t i=0;i<6;++i){sector->faces[0].vertices[i]=5-i;sector->faces[1].vertices[i]=6+i;size_t *side=sector->faces[i+2].vertices;
   side[0]=i;side[1]=(i+1)%6;side[2]=6+(i+1)%6;side[3]=6+i;}
  return 1;

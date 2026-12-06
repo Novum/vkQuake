@@ -230,18 +230,23 @@ SHADER_OBJS = \
 	cs_tex_warp_comp.o \
 	indirect_comp.o \
 	indirect_clear_comp.o \
+	post_bloom_comp.o \
+	post_dof_comp.o \
 	meshlet_cull_comp.o \
 	meshlet_hiz_comp.o \
 	meshlet_hiz_raster_comp.o \
 	meshlet_hiz_reduce_comp.o \
 	basic_frag.o \
 	fte_particles_frag.o \
+	volume_frag.o \
 	fte_particles_msaa_frag.o \
+	volume_msaa_frag.o \
 	basic_oit_frag.o \
 	basic_mboit_moment_frag.o \
 	basic_mboit_composite_frag.o \
 	basic_mboit_composite_msaa_frag.o \
 	basic_notex_frag.o \
+	basic_msdf_frag.o \
 	draw_pic_frag.o \
 	draw_pic_alphatest_frag.o \
 	draw_pic_xbr_frag.o \
@@ -249,6 +254,10 @@ SHADER_OBJS = \
 	draw_pic_xbr_vert.o \
 	basic_vert.o \
 	sky_layer_frag.o \
+	sky_cloud_frag.o \
+	flare_frag.o \
+	dof_depth_msaa_frag.o \
+	dof_depth_frag.o \
 	sky_layer_vert.o \
 	sky_box_frag.o \
 	sky_cube_frag.o \
@@ -270,6 +279,8 @@ SHADER_OBJS = \
 	ssao_filter_fp16_comp.o \
 	ssao_composite_msaa_frag.o \
 	postprocess_vert.o \
+	volume_vert.o \
+	flare_vert.o \
 	wboit_resolve_frag.o \
 	wboit_resolve_msaa_frag.o \
 	mboit_resolve_frag.o \
@@ -424,8 +435,16 @@ GLOBJS = \
 	editor_process.o \
 	editor_tools.o \
 	editor_ui.o \
+	editor_actions.o \
+	editor_selection.o \
+	editor_materials.o \
+	editor_schema.o \
+	editor_material_assets.o \
+	texture_names.o \
+	editor_dialogs.o \
 	editor_model_preview.o \
 	ui_control.o \
+	ui_font.o \
 	ecs.o \
 	editor_controls.o \
 	static_models.o \
@@ -457,6 +476,7 @@ OBJS := strlcat.o \
 	sbar.o \
 	view.o \
 	view_motion.o \
+	view_spring.o \
 	wad.o \
 	cmd.o \
 	common.o \
@@ -473,6 +493,40 @@ OBJS := strlcat.o \
 	pr_ext.o \
 	pr_edict.o \
 	pr_exec.o \
+	sv_ecs.o \
+	sv_nav.o \
+	nav_tile.o \
+	nav_graph.o \
+	nav_search.o \
+	nav_build.o \
+	nav_world.o \
+	nav_crowd.o \
+	blood_sim.o \
+	volume_sim.o \
+	volume_clouds.o \
+	flare_layout.o \
+	hdr_output.o \
+	snd_spatial.o \
+	sv_dialogue.o \
+	sv_carry.o \
+	sv_character.o \
+	model_editor.o \
+	mesh_edit.o \
+	character.o \
+	character_tint.o \
+	cl_dialogue.o \
+	dialogue.o \
+	box_world.o \
+	cl_blood.o \
+	r_volume.o \
+	r_flare.o \
+	r_post.o \
+	cl_volume.o \
+	phys_body.o \
+	stance.o \
+	sv_stance.o \
+	phys_ragdoll.o \
+	sv_ragdoll.o \
 	sv_main.o \
 	sv_move.o \
 	sv_phys.o \
@@ -643,6 +697,9 @@ $(eval $(call SHADER_VARIANT,radiance_receiver_light_miss_rt_comp,radiance_recei
 $(eval $(call SHADER_VARIANT,world_receiver_forward_lit_frag,world.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1))
 $(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1))
 $(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_alphatest_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1 -DALIAS_ALPHA_TEST=1))
+$(eval $(call SHADER_VARIANT,world_receiver_forward_lit_rt_frag,world.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1 -DRC_HARDWARE_RAY_QUERY=1))
+$(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_rt_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1 -DRC_HARDWARE_RAY_QUERY=1))
+$(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_rt_alphatest_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1 -DALIAS_ALPHA_TEST=1 -DRC_HARDWARE_RAY_QUERY=1))
 $(eval $(call SHADER_VARIANT,radiance_receiver_soft_sw_comp,radiance_receiver_direct.comp,-DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_SOFT_SHADOWS=1))
 $(eval $(call SHADER_VARIANT,radiance_receiver_soft_rt_comp,radiance_receiver_direct.comp,-DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_SOFT_SHADOWS=1 -DRC_HARDWARE_RAY_QUERY=1))
 $(eval $(call SHADER_VARIANT,world_radiance_vert,world.vert,-DRADIANCE_LIGHTING=1))

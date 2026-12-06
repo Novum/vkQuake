@@ -252,10 +252,34 @@
     <ClCompile Include="..\..\Quake\ui_control.c">
       <Filter>Main</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\ui_font.c">
+      <Filter>Main</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\static_models.c"><Filter>Main</Filter></ClCompile>
     <ClCompile Include="..\..\Quake\static_models_collision.c"><Filter>Main</Filter></ClCompile>
     <ClCompile Include="..\..\Quake\static_models_engine.c"><Filter>Main</Filter></ClCompile>
     <ClCompile Include="..\..\Quake\editor_controls.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_actions.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_selection.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_materials.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_schema.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\texture_names.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_material_assets.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\editor_dialogs.c">
       <Filter>Main</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Quake\r_part.c">
@@ -363,6 +387,9 @@
     <ClCompile Include="..\..\Quake\view_motion.c">
       <Filter>Main</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\view_spring.c">
+      <Filter>Main</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\wad.c">
       <Filter>Main</Filter>
     </ClCompile>
@@ -385,6 +412,108 @@
       <Filter>Client</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Quake\sv_main.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_ecs.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_world.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_crowd.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\blood_sim.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\volume_sim.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\volume_clouds.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\flare_layout.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\hdr_output.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\snd_spatial.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_dialogue.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_carry.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_character.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\model_editor.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\mesh_edit.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\character.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\character_tint.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_dialogue.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\dialogue.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_blood.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_volume.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_flare.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_post.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_volume.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\box_world.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\stance.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_stance.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\phys_body.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\phys_ragdoll.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_ragdoll.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_build.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_search.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_graph.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\nav_tile.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_nav.c">
       <Filter>Server</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Quake\sv_move.c">
@@ -441,7 +570,13 @@
     <ClCompile Include="..\..\Shaders\Compiled\Debug\fte_particles_msaa.frag.c">
       <Filter>Shaders\Debug\Particles</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\volume_msaa.frag.c">
+      <Filter>Shaders\Debug\Particles</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\fte_particles.frag.c">
+      <Filter>Shaders\Debug\Particles</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\volume.frag.c">
       <Filter>Shaders\Debug\Particles</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\basic_oit.frag.c">
@@ -454,6 +589,9 @@
       <Filter>Shaders\Debug\World</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\basic_notex.frag.c">
+      <Filter>Shaders\Debug\World</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\basic_msdf.frag.c">
       <Filter>Shaders\Debug\World</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\draw_pic.frag.c">
@@ -478,6 +616,12 @@
       <Filter>Shaders\Debug</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\indirect_clear.comp.c">
+      <Filter>Shaders\Debug</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\post_bloom.comp.c">
+      <Filter>Shaders\Debug</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\post_dof.comp.c">
       <Filter>Shaders\Debug</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\meshlet_cull.comp.c">
@@ -552,6 +696,12 @@
     <ClCompile Include="..\..\Shaders\Compiled\Debug\postprocess.vert.c">
       <Filter>Shaders\Debug</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\volume.vert.c">
+      <Filter>Shaders\Debug</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\flare.vert.c">
+      <Filter>Shaders\Debug</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\wboit_resolve.frag.c">
       <Filter>Shaders\Debug</Filter>
     </ClCompile>
@@ -583,6 +733,18 @@
       <Filter>Shaders\Debug\Sky</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\sky_layer.frag.c">
+      <Filter>Shaders\Debug\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\sky_cloud.frag.c">
+      <Filter>Shaders\Debug\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\flare.frag.c">
+      <Filter>Shaders\Debug\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\dof_depth_msaa.frag.c">
+      <Filter>Shaders\Debug\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Debug\dof_depth.frag.c">
       <Filter>Shaders\Debug\Sky</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Debug\sky_layer.vert.c">
@@ -627,7 +789,13 @@
     <ClCompile Include="..\..\Shaders\Compiled\Release\fte_particles_msaa.frag.c">
       <Filter>Shaders\Release\Particles</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\volume_msaa.frag.c">
+      <Filter>Shaders\Release\Particles</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\fte_particles.frag.c">
+      <Filter>Shaders\Release\Particles</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\volume.frag.c">
       <Filter>Shaders\Release\Particles</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\basic_oit.frag.c">
@@ -640,6 +808,9 @@
       <Filter>Shaders\Release\World</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\basic_notex.frag.c">
+      <Filter>Shaders\Release\World</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\basic_msdf.frag.c">
       <Filter>Shaders\Release\World</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\draw_pic.frag.c">
@@ -664,6 +835,12 @@
       <Filter>Shaders\Release</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\indirect_clear.comp.c">
+      <Filter>Shaders\Release</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\post_bloom.comp.c">
+      <Filter>Shaders\Release</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\post_dof.comp.c">
       <Filter>Shaders\Release</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\meshlet_cull.comp.c">
@@ -738,6 +915,12 @@
     <ClCompile Include="..\..\Shaders\Compiled\Release\postprocess.vert.c">
       <Filter>Shaders\Release</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\volume.vert.c">
+      <Filter>Shaders\Release</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\flare.vert.c">
+      <Filter>Shaders\Release</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\wboit_resolve.frag.c">
       <Filter>Shaders\Release</Filter>
     </ClCompile>
@@ -769,6 +952,18 @@
       <Filter>Shaders\Release\Sky</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\sky_layer.frag.c">
+      <Filter>Shaders\Release\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\sky_cloud.frag.c">
+      <Filter>Shaders\Release\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\flare.frag.c">
+      <Filter>Shaders\Release\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\dof_depth_msaa.frag.c">
+      <Filter>Shaders\Release\Sky</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Shaders\Compiled\Release\dof_depth.frag.c">
       <Filter>Shaders\Release\Sky</Filter>
     </ClCompile>
     <ClCompile Include="..\..\Shaders\Compiled\Release\sky_layer.vert.c">
@@ -1094,11 +1289,35 @@
     <ClInclude Include="..\..\Quake\ui_control.h">
       <Filter>Main</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\Quake\ui_font.h">
+      <Filter>Main</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\Quake\static_models.h"><Filter>Main</Filter></ClInclude>
     <ClInclude Include="..\..\Quake\editor_model_preview.h"><Filter>Main</Filter></ClInclude>
     <ClInclude Include="..\..\Quake\radiance_receiver_model.h"><Filter>Main</Filter></ClInclude>
     <ClInclude Include="..\..\Quake\static_models_engine.h"><Filter>Main</Filter></ClInclude>
     <ClInclude Include="..\..\Quake\editor_controls.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_actions.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_selection.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_materials.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_schema.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\texture_names.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_material_assets.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\editor_dialogs.h">
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\bsp_meshlet.h">
@@ -1191,6 +1410,93 @@
     <ClInclude Include="..\..\Quake\server.h">
       <Filter>Main</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_ecs.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_world.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_crowd.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\blood_sim.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\volume_sim.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\volume_clouds.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\flare_layout.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\hdr_output.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\snd_spatial.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_dialogue.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_carry.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_character.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\model_editor.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\mesh_edit.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\character.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\character_tint.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\cl_dialogue.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\dialogue.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\box_world.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\stance.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_stance.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\phys_body.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\phys_ragdoll.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_ragdoll.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_build.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_search.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_graph.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\nav_tile.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\sv_nav.h">
+      <Filter>Main</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\Quake\spritegn.h">
       <Filter>Main</Filter>
     </ClInclude>
@@ -1207,6 +1513,9 @@
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\view_motion.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\view_spring.h">
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\wad.h">

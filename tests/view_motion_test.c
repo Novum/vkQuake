@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define RUN	 320.0f
@@ -14,6 +15,8 @@ static view_motion_params_t Defaults (void)
 		.bob = 0.02f,
 		.bob_cycle = 0.6f,
 		.bob_up = 0.5f,
+		.bob_intensity = 1.0f,
+		.bob_frequency = 1.0f,
 		.roll_angle = 2.0f,
 		.breath = 1.0f,
 		.gait = 1.0f,
@@ -232,6 +235,80 @@ static void TestGaitFollowsFootfalls (void)
 	// bob_cycle stays in charge of cadence and bob_up of the bob's shape
 	assert (ViewMotion_StepRate (RUN, 0.3f) > 1.9f * step_rate);
 	assert (ViewMotion_StepRate (RUN, 0.0f) == 0.0f);
+}
+
+// How far the view goes over some strides at a run, and how many footfalls there are in that time.
+static void Stride (const view_motion_params_t *params, float seconds, int *footfalls, float *bob_depth, float *lean, float *breath)
+{
+	view_motion_state_t state;
+	ViewMotion_Reset (&state);
+	Run (&state, params, Moving (RUN), 2.0f, 0.002f);
+	view_motion_input_t input = Moving (RUN);
+	input.dt = 0.0005f;
+	view_motion_pose_t previous;
+	ViewMotion_Pose (&state, params, &previous);
+	*footfalls = 0;
+	*bob_depth = *lean = *breath = 0;
+	for (int frame = 0; frame < (int)(seconds / input.dt); ++frame)
+	{
+		view_motion_pose_t pose;
+		ViewMotion_Step (&state, params, &input);
+		ViewMotion_Pose (&state, params, &pose);
+		*footfalls += previous.bob < 0.0f && pose.bob >= 0.0f;
+		*bob_depth = fmaxf (*bob_depth, -pose.bob);
+		*lean = fmaxf (*lean, fabsf (pose.view_right));
+		*breath = fmaxf (*breath, fabsf (pose.view_up));
+		previous = pose;
+	}
+}
+
+static void TestBobIntensityAndFrequency (void)
+{
+	const view_motion_params_t params = Defaults ();
+	int						   steps, steps_with;
+	float					   depth, lean, breath, depth_with, lean_with, breath_with;
+	Stride (&params, 6.0f, &steps, &depth, &lean, &breath);
+	assert (steps >= 12 && depth > 1.9f && lean > 0.3f && breath > 0.05f);
+
+	// half as far: every part of a step is half of what it was, the steps come as often, and the breathing is as it was
+	view_motion_params_t with = params;
+	with.bob_intensity = 0.5f;
+	Stride (&with, 6.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (abs (steps_with - steps) <= 1);
+	assert (fabsf (depth_with - 0.5f * depth) < 0.03f && fabsf (lean_with - 0.5f * lean) < 0.01f);
+	assert (fabsf (breath_with - breath) < 0.002f);
+
+	// none: no step moves the view, and the breathing is as it was
+	with.bob_intensity = 0.0f;
+	Stride (&with, 6.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (steps_with == 0 && depth_with == 0.0f && lean_with == 0.0f && fabsf (breath_with - breath) < 0.002f);
+
+	// twice as often: twice the footfalls in the same time, each as deep
+	with = params;
+	with.bob_frequency = 2.0f;
+	Stride (&with, 6.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (abs (steps_with - 2 * steps) <= 2);
+	assert (fabsf (depth_with - depth) < 0.03f && fabsf (lean_with - lean) < 0.01f);
+
+	// half as often
+	with.bob_frequency = 0.5f;
+	Stride (&with, 6.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (abs (2 * steps_with - steps) <= 2);
+
+	// none: no gait at all, as with no cycle, and the breathing is as it was
+	with.bob_frequency = 0.0f;
+	Stride (&with, 6.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (steps_with == 0 && depth_with == 0.0f && lean_with == 0.0f && fabsf (breath_with - breath) < 0.002f);
+
+	// more than may be is the most that may be, and a number that is none is none
+	with = params;
+	with.bob_frequency = 100.0f;
+	Stride (&with, 3.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (steps_with <= 2 * steps + 2);
+	with = params;
+	with.bob_intensity = NAN;
+	Stride (&with, 3.0f, &steps_with, &depth_with, &lean_with, &breath_with);
+	assert (isfinite (depth_with) && isfinite (lean_with));
 }
 
 static void TestGaitScalesWithSpeed (void)
@@ -530,6 +607,7 @@ int main (void)
 	TestJumpsAreExertionEvents ();
 	TestBreathingRateAndDepthRiseWithExertion ();
 	TestGaitFollowsFootfalls ();
+	TestBobIntensityAndFrequency ();
 	TestGaitScalesWithSpeed ();
 	TestTransitionsAreSmooth ();
 	TestFrameRateIndependence ();

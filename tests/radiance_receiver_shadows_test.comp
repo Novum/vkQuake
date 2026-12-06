@@ -26,6 +26,14 @@ bool RC_LightVisible(vec3 p,vec3 n,vec3 direction,float distance,bool sun) {
  float t=(blockerHeight-p.z)/direction.z;
  return t<=0 || t>=distance || (p+direction*t).x>=0;
 }
+/* The production includes ask for a colour; tint is what a visible ray carries. */
+vec3 tint=vec3(1),rcShadowLast=vec3(0);
+vec3 RC_LightTransmittance(vec3 p,vec3 n,vec3 direction,float distance,bool sun) {
+ return RC_LightVisible(p,n,direction,distance,sun)?tint:vec3(0);
+}
+vec3 RC_LightSideNormal(RCLight light,vec3 p,vec3 n) {
+ return dot(n,light.metadata.x==RC_LIGHT_DIRECTIONAL?-light.direction_cone.xyz:light.position_radius.xyz-p)<0?-n:n;
+}
 float RC_EmissiveVisibility(RCLight light,vec3 p,vec3 n) {
  vec3 source=light.position_radius.xyz+vec3(0,0,-.1);
  if(rcLighting.bounce_parameters.y>=.5 || light.area_axis.w<=0 || light.direction_cone.w<=0) {
@@ -46,7 +54,8 @@ vec3 RC_EvaluateOneLightMode(RCLight light,vec3 p,vec3 n,bool unshadowed,out vec
  if(light.color_intensity.w==0) return vec3(0);
  if(unshadowed) return value;
  float visible=light.metadata.x==RC_LIGHT_EMISSIVE?RC_EmissiveVisibility(light,p,n):float(RC_LightVisible(p,n,direction,distance,light.metadata.x==RC_LIGHT_DIRECTIONAL));
- return value*visible;
+ rcShadowLast=visible*tint;
+ return value*rcShadowLast;
 }
 vec3 RC_EvaluateOneLight(RCLight light,vec3 p,vec3 n) {
  vec3 direction; float distance; return RC_EvaluateOneLightMode(light,p,n,false,direction,distance);
@@ -69,7 +78,7 @@ void reset() {
  rcLightGridOffsets[0]=0u; rcLightGridOffsets[1]=1u;
  for(int i=0;i<16;++i) {
   rcLights[i].position_radius=vec4(0,0,100,1); rcLights[i].color_intensity=vec4(1);
-  rcLights[i].direction_cone=vec4(0,0,-1,2); rcLights[i].metadata=uvec4(0,0,1,0); rcLights[i].area_axis=vec4(0,0,0,4);
+  rcLights[i].direction_cone=vec4(0,0,-1,2); rcLights[i].metadata=uvec4(0,0,1,0); rcLights[i].area_axis=vec4(0);
   rcLightGridIndices[i]=uint(i);
  }
 }
@@ -91,7 +100,7 @@ void evaluate(out vec3 direct,out vec3 minimum) {
  }
  direct*=.3183098861837907; minimum*=.3183098861837907;
  uint metadata=RC_ReceiverShadowMetadata()|5u;
- direct=post(metadata,vec4(direct,1.0+RC_ReceiverShadowDominance())).rgb;
+ direct=RC_ReceiverSoftResult(metadata,vec4(direct,1.0+RC_ReceiverShadowDominance()),p,n,RC_ReceiverShadowThrough(),false).rgb;
 }
 bool near(vec3 a,float b) { return all(lessThan(abs(a-vec3(b)),vec3(.00001))); }
 int partialCount(bool sun,float height) {
@@ -101,17 +110,28 @@ int partialCount(bool sun,float height) {
   vec3 p=vec3(float(i)*.1,0,0),direction; float distance;
   RC_EvaluateOneLightMode(light,p,vec3(0,0,1),true,direction,distance);
   float center=RC_ReceiverHardVisibility(light,p,vec3(0,0,1),direction,distance);
-  float value=RC_ReceiverSoftVisibility(light,p,vec3(0,0,1),direction,distance,center,1);
+  float value=RC_ReceiverSoftVisibility(light,p,vec3(0,0,1),direction,distance,vec3(center),1).x;
   if(value>0 && value<1) ++partial;
  }
  return partial;
 }
 void main() {
  vec3 d,m; bool ok;
- reset(); rcLighting.shadow_parameters.y=0; evaluate(d,m); result[0]=uint(queries==1u && near(d,.3183098861837907));
- reset(); rcLights[0].metadata.x=RC_LIGHT_DIRECTIONAL; rcLighting.shadow_parameters.z=0; evaluate(d,m); result[1]=uint(queries==1u && near(d,.3183098861837907));
- reset(); queryMode=3; rcLights[0].metadata.x=RC_LIGHT_EMISSIVE; evaluate(d,m); result[2]=uint(queries==4u && targetBounds && near(d,.3183098861837907));
- reset(); rcLights[0].metadata.x=RC_LIGHT_EMISSIVE; rcLighting.bounce_parameters.y=0; evaluate(d,m); result[3]=uint(queries==4u && near(d,.3183098861837907));
+ reset(); rcLighting.shadow_parameters.y=0; evaluate(d,m); ok=queries==1u && near(d,.3183098861837907);
+ /* A light with a size of its own (area_axis.w) is soft where the setting
+  * gives lights none: three more queries, and half its light past an edge,
+  * as with the setting of the same size below. One whose own size is none
+  * is hard whatever the setting. */
+ reset(); queryMode=2; rcLighting.shadow_parameters.y=0; rcLights[0].area_axis.w=4; rcLights[0].position_radius.x=1; evaluate(d,m);
+ ok=ok && queries==4u && near(d,.5*.3183098861837907);
+ reset(); rcLights[0].area_axis.w=-1; evaluate(d,m); result[0]=uint(ok && queries==1u && near(d,.3183098861837907));
+ reset(); rcLights[0].metadata.x=RC_LIGHT_DIRECTIONAL; rcLighting.shadow_parameters.z=0; evaluate(d,m); ok=queries==1u && near(d,.3183098861837907);
+ /* The same for the sun, whose size is an angle. */
+ reset(); rcLights[0].metadata.x=RC_LIGHT_DIRECTIONAL; rcLighting.shadow_parameters.z=0; rcLights[0].area_axis.w=.05; evaluate(d,m);
+ ok=ok && queries==4u && near(d,.3183098861837907);
+ reset(); rcLights[0].metadata.x=RC_LIGHT_DIRECTIONAL; rcLights[0].area_axis.w=-1; evaluate(d,m); result[1]=uint(ok && queries==1u && near(d,.3183098861837907));
+ reset(); queryMode=3; rcLights[0].metadata.x=RC_LIGHT_EMISSIVE; rcLights[0].area_axis.w=4; evaluate(d,m); result[2]=uint(queries==4u && targetBounds && near(d,.3183098861837907));
+ reset(); rcLights[0].metadata.x=RC_LIGHT_EMISSIVE; rcLights[0].area_axis.w=4; rcLighting.bounce_parameters.y=0; evaluate(d,m); result[3]=uint(queries==4u && near(d,.3183098861837907));
  reset(); evaluate(d,m); ok=queries==4u && near(d,.3183098861837907);
  reset(); queryMode=2; rcLights[0].position_radius.x=-2; evaluate(d,m);
  ok=ok && queries==4u && near(d,.25*.3183098861837907);
@@ -125,8 +145,13 @@ void main() {
  vec3 a,b; rcLights[0].color_intensity.w=1.0001; evaluate(a,m); rcLights[0].color_intensity.w=.9999; evaluate(b,m);
  result[7]=uint(all(lessThan(abs(a-b),vec3(.001))));
  reset(); queryMode=0; int nearPoint=partialCount(false,.01),farPoint=partialCount(false,50);
- result[8]=uint(farPoint>nearPoint+20);
- int nearSun=partialCount(true,.01),farSun=partialCount(true,50); result[9]=uint(farSun>nearSun+10);
+ /* A larger light of its own size has a wider penumbra than a smaller. */
+ rcLights[0].area_axis.w=1; int smallPoint=partialCount(false,50); rcLights[0].area_axis.w=8; int largePoint=partialCount(false,50);
+ result[8]=uint(farPoint>nearPoint+20 && largePoint>farPoint+10 && farPoint>smallPoint+10);
+ rcLights[0].area_axis.w=0;
+ int nearSun=partialCount(true,.01),farSun=partialCount(true,50);
+ rcLights[0].area_axis.w=.01; int smallSun=partialCount(true,50); rcLights[0].area_axis.w=.15; int largeSun=partialCount(true,50);
+ result[9]=uint(farSun>nearSun+10 && largeSun>farSun+10 && farSun>smallSun+5);
  reset(); rcLighting.counts.x=0u; evaluate(d,m); ok=queries==0u && d==vec3(0) && m==vec3(0);
  rcLighting.counts.x=1u;
  vec4 invalid=post(25u,vec4(3,2,1,0));

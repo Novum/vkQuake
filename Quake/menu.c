@@ -199,6 +199,7 @@ extern cvar_t vid_palettize;
 extern cvar_t vid_anisotropic;
 extern cvar_t vid_fsaa;
 extern cvar_t vid_fsaamode;
+extern cvar_t r_tent;
 extern cvar_t host_maxfps;
 extern cvar_t snd_waterfx;
 extern cvar_t cl_bob;
@@ -2212,6 +2213,30 @@ static void M_Menu_GraphicsOptions_f (void)
 	m_entersound = true;
 }
 
+/* With the tent in place of multisampling, the row that has the number of samples has how many times the screen's
+ * size the picture is drawn each way. */
+static void M_GraphicsOptions_ChooseNextTentScale (int dir)
+{
+	static const float scales[] = {1.5f, 2.0f, 3.0f};
+	int				   at = 0;
+	for (int i = 0; i < (int)countof (scales); ++i)
+		if (fabsf (r_tent.value - scales[i]) < fabsf (r_tent.value - scales[at])) at = i;
+	Cvar_SetValueQuick (&r_tent, scales[(at + (int)countof (scales) + (dir > 0 ? 1 : -1)) % (int)countof (scales)]);
+}
+
+/* Multisample, supersample where the device can, and the tent in place of both. */
+static void M_GraphicsOptions_ChooseNextAAMode (int dir)
+{
+	const qboolean supersample = vulkan_globals.device_features.sampleRateShading;
+	int			   mode = r_tent.value > 1 ? 2 : (supersample && (int)vid_fsaamode.value != 0) ? 1 : 0;
+	do
+		mode = (mode + 3 + (dir > 0 ? 1 : -1)) % 3;
+	while (mode == 1 && !supersample);
+	/* The tent first: putting it on or off changes the size of the picture, which is seen to when the next frame begins. */
+	Cvar_SetValueQuick (&r_tent, mode == 2 ? 2.0f : 0.0f);
+	if (mode != 2 && (int)vid_fsaamode.value != mode) Cvar_SetValueQuick (&vid_fsaamode, (float)mode);
+}
+
 static void M_GraphicsOptions_ChooseNextAASamples (int dir)
 {
 	int value = vid_fsaa.value;
@@ -2329,12 +2354,16 @@ static void M_GraphicsOptions_AdjustSliders (int dir, qboolean mouse)
 	}
 	break;
 	case GRAPHICS_OPT_ANTIALIASING_SAMPLES:
+		if (r_tent.value > 1)
+		{
+			M_GraphicsOptions_ChooseNextTentScale (dir);
+			break;
+		}
 		M_GraphicsOptions_ChooseNextAASamples (dir);
 		Cbuf_AddText ("vid_restart\n");
 		break;
 	case GRAPHICS_OPT_ANTIALIASING_MODE:
-		if (vulkan_globals.device_features.sampleRateShading)
-			Cvar_SetValueQuick (&vid_fsaamode, (float)(((int)vid_fsaamode.value + 2 + dir) % 2));
+		M_GraphicsOptions_ChooseNextAAMode (dir);
 		break;
 	case GRAPHICS_OPT_ANISOTROPY:
 		Cvar_SetValueQuick (&vid_anisotropic, (float)(((int)vid_anisotropic.value + 2 + dir) % 2));
@@ -2507,13 +2536,13 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES, "Antialiasing");
 	M_Print (
 		cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_SAMPLES,
-		((int)vid_fsaa.value >= 2) ? va ("%ix", CLAMP (2, (int)vid_fsaa.value, 16)) : "off");
+		r_tent.value > 1 ? va ("%gx size", r_tent.value) : ((int)vid_fsaa.value >= 2) ? va ("%ix", CLAMP (2, (int)vid_fsaa.value, 16)) : "off");
 
 	M_PreviewRow (cbx, GRAPHICS_OPT_ANTIALIASING_MODE, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE);
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE, "AA mode");
 	M_Print (
 		cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANTIALIASING_MODE,
-		(((int)vid_fsaamode.value == 0) || !vulkan_globals.device_features.sampleRateShading) ? "Multisample" : "Supersample");
+		r_tent.value > 1 ? "2x2 tent" : (((int)vid_fsaamode.value == 0) || !vulkan_globals.device_features.sampleRateShading) ? "Multisample" : "Supersample");
 
 	M_PreviewRow (cbx, GRAPHICS_OPT_ANISOTROPY, top + CHARACTER_SIZE * GRAPHICS_OPT_ANISOTROPY);
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_ANISOTROPY, "Anisotropic");
@@ -3054,6 +3083,8 @@ static const menukeybind_t default_keybinds[] = {
 	{"+moveright", "Strafe Right"},
 	{"+jump", "Jump / Swim up"},
 	{"+speed", "Run"},
+	{"+crouch", "Crouch"},
+	{"+lean", "Lean with the mouse"},
 	{"+zoom", "Quick zoom"},
 	{"+gyroaction", "Gyro switch"},
 	{"+altmodifier", "Alt modifier"},
@@ -3063,6 +3094,7 @@ static const menukeybind_t default_keybinds[] = {
 	{"*", ""}, // insertion point for bindlist.lst entries
 	{"", ""},
 	{"+attack", "Attack"},
+	{"flashlight", "Flashlight"},
 	{"impulse 10", "Next weapon"},
 	{"impulse 12", "Previous weapon"},
 	{"impulse 1", "Axe"},

@@ -1,0 +1,74 @@
+# Ser Corvin: a knight from a world where Quinn was a monarch and died in the
+# spring. He asks for nothing. He is the first thing that goes.
+
+speaker corvin "Ser Corvin" color 1.0 0.85 0.6
+speaker you "Quinn" color 0.85 0.85 0.8
+
+== start
+[if corruption >= 2] -> fading
+[if met_corvin] -> again
+~ met_corvin = 1
+corvin (kneel, sad): Majesty. You are whole. I had heard that you were whole here, and I did not let myself believe it.
+corvin (kneel, neutral): In my world I am your sworn blade, and at midsummer I was to be your husband. You fell at Harrow Ford in the spring.
+corvin (stand, neutral): I do not ask anything of you. I know I am a stranger. I ask only to stand where I can see the door.
+* I'm not a king. I do data entry. -> humble
+* I'm sorry about your Quinn. -> sorry
+* You can sit down, you know. -> sit
+
+== humble
+corvin (head_tilt, smile): You said the like of yourself there also. "I only sign things." And then you rode out in front of four hundred men because a bridge needed holding.
+~ love_corvin += 1
+-> more
+
+== sorry
+corvin (bow, sad): Thank you. It is strange to be given condolence by the face I am mourning.
+corvin (stand, smile): You have the same crease, there, when you are being kind and are unsure of your welcome.
+~ love_corvin += 2
+-> more
+
+== sit
+corvin (head_tilt, smile): On that? It is very soft. I would not get up again. I have not slept since the ford.
+-> more
+
+== more
+corvin (arms_crossed, neutral): The scholar in your scullery says there are more of us coming. I will keep the watch. It is the one thing I know how to do for you.
+-> END
+
+== again
+corvin (stand, neutral): All quiet, Majesty.
+[if door_open and !met_yours] corvin (point, afraid): There is a door open at the end of your hall that was shut. I have not gone to it. I find I do not wish to. I have never before not wished to go toward a thing.
+[if met_yours and corruption < 2] corvin (recoil, afraid): You have been in that room. You smell of rain that has not fallen yet. Forgive me. I do not know why I said that.
+* Tell me about Harrow Ford. -> ford
+* What was I like? -> like
+* Keep the watch. -> END
+
+== ford
+corvin (slump, sad): You held the bridge. I held your left. A boy with a billhook got under my guard and you turned to see to me, and that was the moment, and it has been that moment every day since.
+~ love_corvin += 1
+-> END
+
+== like
+corvin (think, smile): Impatient. Gentle with horses. You hummed when you read, and denied it.
+corvin (head_tilt, neutral): Do you hum?
+* ...I do, actually. -> hum
+* No. -> nohum
+
+== hum
+corvin (slump, sad): Ah.
+~ love_corvin += 2
+-> END
+
+== nohum
+corvin (bow, sad): No. Of course. You are not him. I keep setting down my foot where a stair was.
+-> END
+
+== fading
+[glitch] corvin (kneel, wrong): Majesty. I am sworn to. I am sworn.
+[glitch] corvin (reach, wrong): There was a ford. There was a name I was to say at midsummer. I have it here. I had it here.
+* Corvin. Your name is Corvin. -> named
+* What's happening to you? -> named
+
+== named
+[glitch] corvin (head_tilt, wrong): That is a good name. Was it mine?
+corvin (stand, wrong): I am keeping the watch. Whatever else has gone, I remember that I am keeping the watch.
+-> END

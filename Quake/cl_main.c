@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "bgmusic.h"
 #include "ecs.h"
+#include "sv_ragdoll.h"
 #include "net_sys.h"
 #include "net_defs.h"
 
@@ -74,6 +75,7 @@ entity_t **cl_visedicts_alpha;
  * server publishes their positions after its authoritative ECS tick. */
 static entity_t *cl_ecs_visual_entities;
 static vec3_t *cl_ecs_visual_positions;
+static vec3_t *cl_ecs_visual_sizes;
 static uint32_t cl_ecs_visual_capacity, cl_ecs_visual_count;
 static qmodel_t *cl_ecs_visual_model;
 static qboolean cl_ecs_visual_batched;
@@ -81,14 +83,16 @@ static uint64_t cl_ecs_visual_revision;
 /* Never reuse a nonzero batch identity across reallocations or server binds. */
 static byte *cl_ecs_visual_colormap;
 static uint32_t cl_ecs_visual_snapshot_count;
-extern uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, uint32_t capacity);
+extern uint32_t SV_ECSStressVisualSnapshot (vec3_t *positions, vec3_t *sizes, uint32_t capacity);
 
 static void CL_FreeECSVisuals (void)
 {
 	Mem_Free (cl_ecs_visual_entities);
 	Mem_Free (cl_ecs_visual_positions);
+	Mem_Free (cl_ecs_visual_sizes);
 	cl_ecs_visual_entities = NULL;
 	cl_ecs_visual_positions = NULL;
+	cl_ecs_visual_sizes = NULL;
 	cl_ecs_visual_capacity = cl_ecs_visual_count = 0;
 	cl_ecs_visual_model = NULL;
 	cl_ecs_visual_batched = false;
@@ -131,7 +135,7 @@ static void CL_AppendECSVisuals (void)
 	cl_ecs_visual_count = 0;
 	cl_ecs_visual_batched = false;
 	if (!sv.active || cls.demoplayback || cls.signon != SIGNONS || !cls.netcon || !IS_LOOP_DRIVER (cls.netcon->driver)) return;
-	uint32_t count = SV_ECSStressVisualSnapshot (NULL, 0);
+	uint32_t count = SV_ECSStressVisualSnapshot (NULL, NULL, 0);
 	if (!count) return;
 	if (count > (uint32_t)MAX_EDICTS || count > SIZE_MAX / sizeof (*cl_ecs_visual_entities) ||
 		count > SIZE_MAX / sizeof (*cl_ecs_visual_positions))
@@ -141,7 +145,8 @@ static void CL_AppendECSVisuals (void)
 		CL_FreeECSVisuals ();
 		cl_ecs_visual_entities = Mem_Alloc ((size_t)count * sizeof (*cl_ecs_visual_entities));
 		cl_ecs_visual_positions = Mem_Alloc ((size_t)count * sizeof (*cl_ecs_visual_positions));
-		if (!cl_ecs_visual_entities || !cl_ecs_visual_positions)
+		cl_ecs_visual_sizes = Mem_Alloc ((size_t)count * sizeof (*cl_ecs_visual_sizes));
+		if (!cl_ecs_visual_entities || !cl_ecs_visual_positions || !cl_ecs_visual_sizes)
 			Host_Error ("CL_AppendECSVisuals: allocation failed");
 		cl_ecs_visual_capacity = count;
 	}
@@ -152,7 +157,7 @@ static void CL_AppendECSVisuals (void)
 	qboolean changed = !revision || revision != cl_ecs_visual_revision || count != cl_ecs_visual_snapshot_count;
 	if (changed)
 	{
-		uint32_t actual = SV_ECSStressVisualSnapshot (cl_ecs_visual_positions, count);
+		uint32_t actual = SV_ECSStressVisualSnapshot (cl_ecs_visual_positions, cl_ecs_visual_sizes, count);
 		if (actual != count) return; /* Do not publish a partial snapshot. */
 	}
 	qboolean batch = R_ECSVisualBatchSupported (cl_ecs_visual_model);
@@ -160,6 +165,11 @@ static void CL_AppendECSVisuals (void)
 	if (!batch) CL_ReserveVisedicts ((size_t)cl_numvisedicts + count + (size_t)cl.num_statics + 4096);
 	if (changed || cl_ecs_visual_colormap != vid.colormap)
 	{
+		/* A marker with a box is the model stretched to it. */
+		float model_size[3];
+		for (int axis = 0; axis < 3; ++axis)
+			model_size[axis] = cl_ecs_visual_model->maxs[axis] - cl_ecs_visual_model->mins[axis];
+		const qboolean stretchable = model_size[0] > 0 && model_size[1] > 0 && model_size[2] > 0;
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			entity_t *ent = &cl_ecs_visual_entities[i];
@@ -167,6 +177,10 @@ static void CL_AppendECSVisuals (void)
 			ent->colormap = vid.colormap;
 			ent->netstate.scale = ENTSCALE_DEFAULT;
 			VectorCopy (cl_ecs_visual_positions[i], ent->origin);
+			const float *size = cl_ecs_visual_sizes[i];
+			const qboolean boxed = stretchable && size[0] > 0 && size[1] > 0 && size[2] > 0;
+			for (int axis = 0; axis < 3; ++axis)
+				ent->stretch[axis] = boxed ? size[axis] / model_size[axis] : 0;
 		}
 	}
 	if (!batch)
@@ -187,8 +201,9 @@ static void CL_ECSVisualStats_f (void)
 	{
 		int index = atoi (Cmd_Argv (1));
 		if (index >= 0 && (uint32_t)index < cl_ecs_visual_count)
-			Con_Printf ("ECS visual %i: %.3f %.3f %.3f\n", index,
-				cl_ecs_visual_positions[index][0], cl_ecs_visual_positions[index][1], cl_ecs_visual_positions[index][2]);
+			Con_Printf ("ECS visual %i: %.3f %.3f %.3f size %g %g %g\n", index,
+				cl_ecs_visual_positions[index][0], cl_ecs_visual_positions[index][1], cl_ecs_visual_positions[index][2],
+				cl_ecs_visual_sizes[index][0], cl_ecs_visual_sizes[index][1], cl_ecs_visual_sizes[index][2]);
 	}
 }
 
@@ -244,7 +259,8 @@ void CL_ClearTrailStates (void)
 		PScript_DelinkTrailstate (&(cl.static_entities[i]->trailstate));
 		PScript_DelinkTrailstate (&(cl.static_entities[i]->emitstate));
 	}
-	for (i = 0; i < cl.max_edicts; i++)
+	/* Entities past num_entities were never used. */
+	for (i = 0; i < cl.num_entities; i++)
 	{
 		PScript_DelinkTrailstate (&(cl.entities[i].trailstate));
 		PScript_DelinkTrailstate (&(cl.entities[i].emitstate));
@@ -269,10 +285,10 @@ void CL_FreeState (void)
 	// Free entity BLASes before freeing entities
 	if (cl.entities)
 	{
-		for (i = 0; i < cl.max_edicts; i++)
+		for (i = 0; i < cl.num_entities; i++)
 			R_FreeEntityBLAS (&cl.entities[i]);
 	}
-	Mem_Free (cl.entities);
+	Mem_Release (cl.entities, (size_t)cl.max_edicts * sizeof (entity_t));
 	for (i = 0; i < cl.num_statics; i++)
 		R_FreeEntityBLAS (cl.static_entities[i]);
 	for (i = 0; i < cl.num_statics; i += 64)
@@ -314,7 +330,8 @@ void CL_ClearState (void)
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
 	if ((size_t)cl.max_edicts > SIZE_MAX / sizeof (entity_t))
 		Host_Error ("CL_ClearState: client entity allocation overflow");
-	cl.entities = (entity_t *)Mem_Alloc ((size_t)cl.max_edicts * sizeof (entity_t));
+	/* Room for max_edicts; an entity takes memory once the server names it. */
+	cl.entities = (entity_t *)Mem_Reserve ((size_t)cl.max_edicts * sizeof (entity_t));
 	if (!cl.entities)
 		Host_Error ("CL_ClearState: could not allocate %i client entities", cl.max_edicts);
 	cl_network_world = ECS_CreateWorld ((uint32_t)cl.max_edicts);
@@ -598,6 +615,287 @@ dlight_t *CL_AllocDlight (int key)
 	return dl;
 }
 
+/* Ragdolls. The server simulates them; on the machine the server runs on the
+ * client copies each visible entity's joints once a frame, on the host
+ * thread, and the renderer's workers draw from the copy. Other clients are
+ * sent no joints, and see the entity's animation. */
+static jointpose_t *cl_ragdoll_poses;
+static int			cl_ragdoll_count, cl_ragdoll_capacity;
+
+/* A gun that has been fired lets fire and smoke out of its muzzle. The
+ * player's own, seen from behind it, lets out as much as the weapon in the
+ * hand does, where the weapon is drawn; anything else's is where its flash
+ * is. What throws lightning or is swung smokes not at all. */
+static void CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
+{
+	if (cl.paused) return;
+	vec3_t at, toward;
+	float  much = 0.7f;
+	if (entity == cl.viewentity && !chase_active.value)
+	{
+		vec3_t right, up;
+		switch (cl.stats[STAT_ACTIVEWEAPON])
+		{
+		case IT_SHOTGUN:
+			much = 0.7f;
+			break;
+		case IT_SUPER_SHOTGUN:
+			much = 1.3f;
+			break;
+		case IT_NAILGUN:
+			much = 0.25f;
+			break;
+		case IT_SUPER_NAILGUN:
+			much = 0.3f;
+			break;
+		case IT_GRENADE_LAUNCHER:
+			much = 0.8f;
+			break;
+		case IT_ROCKET_LAUNCHER:
+			much = 1.2f;
+			break;
+		default:
+			return;
+		}
+		AngleVectors (cl.viewangles, toward, right, up);
+		VectorMA (r_refdef.vieworg, 26, toward, at);
+		VectorMA (at, -8, up, at);
+	}
+	else
+	{
+		VectorCopy (forward, toward);
+		VectorMA (ent->origin, 20, toward, at);
+		at[2] += 16;
+	}
+	R_MuzzleFire (at, toward, 6 + (int)(14 * much));
+	CL_Smoke_Muzzle (at, toward, much);
+}
+
+/* `between` is how far this frame is from the server's tick before last to
+ * its last, 0 to 1: a body is drawn between its two poses as an entity is
+ * drawn between its two places, so that it lies still on a lift that is
+ * drawn moving smoothly and does not shake against it. */
+static void CL_CopyRagdoll (entity_t *ent, int entity, float between)
+{
+	ent->ragdoll_joints = 0;
+	if (!sv.active || cls.demoplayback || !cls.netcon || !IS_LOOP_DRIVER (cls.netcon->driver)) return;
+	int				   joints = 0;
+	const jointpose_t *before = NULL, *pose = SV_Ragdoll_Pose (entity, &joints, &before);
+	if (!pose || joints < 1) return;
+	if (cl_ragdoll_count + joints > cl_ragdoll_capacity)
+	{
+		const int capacity = q_max (cl_ragdoll_capacity * 2, cl_ragdoll_count + joints + 1024);
+		cl_ragdoll_poses = (jointpose_t *)Mem_Realloc (cl_ragdoll_poses, (size_t)capacity * sizeof (*cl_ragdoll_poses));
+		cl_ragdoll_capacity = capacity;
+	}
+	if (!before || !(between < 1) || !isfinite (between)) memcpy (cl_ragdoll_poses + cl_ragdoll_count, pose, (size_t)joints * sizeof (*pose));
+	else
+	{
+		/* Between two ticks a joint has turned too little for what is
+		 * between its two turns not to be a turn, near enough. */
+		const float at = between > 0 ? between : 0;
+		for (int j = 0; j < joints; ++j)
+			for (int k = 0; k < 12; ++k)
+				cl_ragdoll_poses[cl_ragdoll_count + j].mat[k] = before[j].mat[k] + (pose[j].mat[k] - before[j].mat[k]) * at;
+	}
+	ent->ragdoll_first = cl_ragdoll_count;
+	ent->ragdoll_joints = joints;
+	cl_ragdoll_count += joints;
+}
+
+const jointpose_t *CL_RagdollPose (const entity_t *e, int numjoints)
+{
+	if (!e || e->ragdoll_joints < 1 || e->ragdoll_joints != numjoints || e->ragdoll_first < 0 || e->ragdoll_first + e->ragdoll_joints > cl_ragdoll_count) return NULL;
+	return cl_ragdoll_poses + e->ragdoll_first;
+}
+
+/* The player's flashlight: a spotlight that looks where the player looks.
+ * `flashlight` turns it on and off; cl_flashlight is whether it is on. It
+ * is held a little to the right of the eye and below it, inside the room the
+ * player takes up, so that what it lights casts shadows the player can see:
+ * a light exactly at the eye hides every shadow it makes. */
+cvar_t cl_flashlight = {"cl_flashlight", "0", CVAR_NONE};
+cvar_t cl_flashlight_radius = {"cl_flashlight_radius", "1024", CVAR_ARCHIVE};	   /* how far it reaches, in units */
+cvar_t cl_flashlight_cone = {"cl_flashlight_cone", "30", CVAR_ARCHIVE};		   /* from the middle of the beam to its edge, in degrees */
+cvar_t cl_flashlight_intensity = {"cl_flashlight_intensity", "10", CVAR_ARCHIVE}; /* its brightness, as a dynamiclight entity's */
+cvar_t cl_flashlight_bob = {"cl_flashlight_bob", "1", CVAR_ARCHIVE};	   /* how much the hand swings it with each step; 0 keeps it rigid with the view */
+cvar_t cl_flashlight_waver = {"cl_flashlight_waver", "0.75", CVAR_ARCHIVE}; /* how far an unsteady hand lets the beam drift, in degrees */
+/* It runs off a battery, as the one on the marine's armour does: it is good
+ * for this many seconds, goes out when they are spent, and fills again in
+ * `recharge` seconds while it is off. A battery of 0 never runs down. */
+cvar_t cl_flashlight_battery = {"cl_flashlight_battery", "45", CVAR_ARCHIVE};
+cvar_t cl_flashlight_recharge = {"cl_flashlight_recharge", "8", CVAR_ARCHIVE};
+/* The beam is not lit evenly, as no torch's is. It has a bright middle,
+ * the hotspot; a ring round that, the corona, where the reflector's light
+ * thins out; and a wide dim spill, the light that leaves the bulb without
+ * meeting the reflector at all. The cone above is the whole of it. Each
+ * part has its own tint, as a torch's has: the middle near white, the
+ * corona warm, the spill cool. A hotspot and a corona of 0 leave one cone
+ * lit evenly. */
+cvar_t cl_flashlight_hotspot = {"cl_flashlight_hotspot", "6", CVAR_ARCHIVE};	 /* from the middle of the beam to the edge of the hotspot, in degrees */
+cvar_t cl_flashlight_corona = {"cl_flashlight_corona", "13", CVAR_ARCHIVE};		 /* and to the edge of the corona */
+cvar_t cl_flashlight_spill = {"cl_flashlight_spill", "0.2", CVAR_ARCHIVE};		 /* how bright the spill is, as a share of the middle */
+cvar_t cl_flashlight_corona_light = {"cl_flashlight_corona_light", "0.5", CVAR_ARCHIVE}; /* and the corona */
+#define CL_FLASHLIGHT_KEY 0x7f000001 /* outside entity numbers and the map's light entities; the two after it are the beam's other parts */
+#define CL_FLASHLIGHT_PARTS 3
+
+typedef struct
+{
+	float degrees; /* from the middle of the beam to this part's edge */
+	float intensity;
+	float color[3];
+} cl_flashlight_part_t;
+
+/* The lights a beam is made of, widest first: each lights all within its
+ * edge, so that the middle of the beam has all of them and is as bright as
+ * `intensity`. Returns how many there are. */
+static int CL_FlashlightBeam (float cone, float hotspot, float corona, float spill, float corona_light, float intensity, cl_flashlight_part_t parts[CL_FLASHLIGHT_PARTS])
+{
+	static const float even[3] = {1.0f, 0.95f, 0.85f}, cool[3] = {0.86f, 0.92f, 1.0f}, warm[3] = {1.0f, 0.92f, 0.74f}, white[3] = {1.0f, 0.98f, 0.93f};
+	const qboolean ring = isfinite (corona) && corona > 0 && corona < cone;
+	const qboolean middle = isfinite (hotspot) && hotspot > 0 && hotspot < (ring ? corona : cone);
+	parts[0].degrees = cone;
+	if (!ring && !middle)
+	{
+		parts[0].intensity = intensity;
+		memcpy (parts[0].color, even, sizeof (even));
+		return 1;
+	}
+	const float outer = isfinite (spill) ? CLAMP (0.01f, spill, 1.0f) : 0.2f;
+	const float between = middle ? (isfinite (corona_light) ? CLAMP (outer, corona_light, 1.0f) : outer) : 1.0f;
+	int			count = 1;
+	parts[0].intensity = intensity * outer;
+	memcpy (parts[0].color, cool, sizeof (cool));
+	if (ring && between > outer)
+	{
+		parts[count].degrees = corona;
+		parts[count].intensity = intensity * (between - outer);
+		memcpy (parts[count++].color, warm, sizeof (warm));
+	}
+	const float under = ring ? between : outer;
+	if (middle && under < 1)
+	{
+		parts[count].degrees = hotspot;
+		parts[count].intensity = intensity * (1 - under);
+		memcpy (parts[count++].color, white, sizeof (white));
+	}
+	return count;
+}
+/* It will not come on with less in it than this, and dims below FADES. */
+#define CL_FLASHLIGHT_LEAST 0.1f
+#define CL_FLASHLIGHT_FADES 0.2f
+
+static float cl_flashlight_charge = 1; /* how full the battery is, 0 to 1 */
+
+float CL_FlashlightCharge (void)
+{
+	return cl_flashlight_charge;
+}
+
+/* The battery after `seconds` on or off. */
+static float CL_FlashlightDrain (float charge, qboolean on, float seconds, float lasts, float recharge)
+{
+	if (!(lasts > 0) || !isfinite (lasts)) return 1;
+	if (!(seconds > 0) || !isfinite (seconds)) return charge;
+	if (on) charge -= seconds / lasts;
+	else
+		charge = recharge > 0 && isfinite (recharge) ? charge + seconds / recharge : 1;
+	return CLAMP (0.0f, charge, 1.0f);
+}
+
+/* How bright it is for what is left in the battery: all of it down to a
+ * fifth, then failing, and guttering as it fails. */
+static float CL_FlashlightBrightness (float charge, double time)
+{
+	if (charge >= CL_FLASHLIGHT_FADES) return 1;
+	const float left = charge / CL_FLASHLIGHT_FADES, flicker = 0.5f + 0.5f * (float)(sin (time * 37.0) * sin (time * 23.0 + 1.3));
+	return (0.25f + 0.75f * left) * (1 - (1 - left) * 0.6f * flicker);
+}
+
+static void CL_Flashlight_f (void)
+{
+	const qboolean limited = cl_flashlight_battery.value > 0;
+	if (!cl_flashlight.value && limited && cl_flashlight_charge < CL_FLASHLIGHT_LEAST) return; /* flat: it has to fill a little first */
+	Cvar_SetValueQuick (&cl_flashlight, cl_flashlight.value ? 0 : 1);
+}
+
+static void CL_UpdateFlashlight (void)
+{
+	/* The battery runs down by the client's clock, so not while paused. */
+	static double last;
+	const double  passed = cl.time - last;
+	last = cl.time;
+	cl_flashlight_charge = CL_FlashlightDrain (
+		cl_flashlight_charge, cl_flashlight.value != 0, passed > 0 && passed < 0.5 ? (float)passed : 0, cl_flashlight_battery.value, cl_flashlight_recharge.value);
+	if (cl_flashlight.value && cl_flashlight_battery.value > 0 && cl_flashlight_charge <= 0) Cvar_SetValueQuick (&cl_flashlight, 0);
+	if (!cl_flashlight.value || cls.signon != SIGNONS || cl.intermission || cl.viewentity < 1 || cl.viewentity >= cl.num_entities) return;
+	const float radius = cl_flashlight_radius.value, cone = cl_flashlight_cone.value;
+	const float intensity = cl_flashlight_intensity.value * (cl_flashlight_battery.value > 0 ? CL_FlashlightBrightness (cl_flashlight_charge, cl.time) : 1);
+	if (!(radius > 0) || !(cone > 0) || !(intensity > 0) || !isfinite (radius + cone + intensity)) return;
+	const entity_t *view = &cl.entities[cl.viewentity];
+	vec3_t			forward, right, up;
+	AngleVectors (cl.viewangles, forward, right, up);
+	cl_flashlight_part_t parts[CL_FLASHLIGHT_PARTS];
+	const int count = CL_FlashlightBeam (
+		q_min (cone, 89.0f), cl_flashlight_hotspot.value, cl_flashlight_corona.value, cl_flashlight_spill.value, cl_flashlight_corona_light.value, intensity, parts);
+	for (int i = 0; i < count; ++i)
+	{
+		dlight_t *dl = CL_AllocDlight (CL_FLASHLIGHT_KEY + i);
+		VectorCopy (view->origin, dl->origin);
+		dl->origin[2] += cl.viewheight;
+		VectorMA (dl->origin, 6, right, dl->origin);
+		VectorMA (dl->origin, -6, up, dl->origin);
+		dl->radius = q_min (radius, 8192.0f);
+		dl->die = cl.time + 0.001f;
+		VectorCopy (parts[i].color, dl->color);
+		VectorCopy (forward, dl->cone_dir);
+		dl->cone_cos = cosf (DEG2RAD (parts[i].degrees));
+		dl->kex_intensity = parts[i].intensity;
+	}
+}
+
+/* Puts the flashlight where this frame's view has it, once the view is
+ * worked out: beside the eye as the view moves it, with its bob, its breath
+ * and its shift of weight. The beam goes where the view looks and, being in
+ * a hand, a little further: it dips as the body does at each footfall and
+ * leans with the weight, and it wavers, slowly and never quite the same way
+ * twice. `bob` is the view's rise in units and `sway` its shift to the
+ * right. The light is the one the relink made for this frame; without one
+ * there is nothing to do. */
+void CL_PlaceFlashlight (const vec3_t eye, const vec3_t view_angles, float bob, float sway)
+{
+	/* Every part of the beam is one light, in one place, looking one way. */
+	dlight_t *lights[CL_FLASHLIGHT_PARTS];
+	int		  count = 0;
+	for (int i = 0; i < MAX_DLIGHTS && count < CL_FLASHLIGHT_PARTS; ++i)
+		if (cl_dlights[i].key >= CL_FLASHLIGHT_KEY && cl_dlights[i].key < CL_FLASHLIGHT_KEY + CL_FLASHLIGHT_PARTS && cl_dlights[i].die >= cl.time)
+			lights[count++] = &cl_dlights[i];
+	if (!count) return;
+	const float swing = isfinite (cl_flashlight_bob.value) ? CLAMP (0.0f, cl_flashlight_bob.value, 4.0f) : 0;
+	const float waver = isfinite (cl_flashlight_waver.value) ? CLAMP (0.0f, cl_flashlight_waver.value, 5.0f) : 0;
+	/* Two slow waves a turn apart that never fall into step: a hand's drift. */
+	const double t = cl.time;
+	vec3_t		 angles, forward, right, up;
+	/* Positive pitch looks down and positive yaw turns left. */
+	angles[PITCH] = view_angles[PITCH] - bob * 0.5f * swing + waver * (float)(0.6 * sin (t * 1.3) + 0.4 * sin (t * 2.9 + 1.0));
+	angles[YAW] = view_angles[YAW] - sway * 1.5f * swing + waver * (float)(0.6 * sin (t * 1.7 + 2.0) + 0.4 * sin (t * 3.7));
+	angles[ROLL] = 0;
+	vec3_t beam, at;
+	AngleVectors (angles, beam, right, up);
+	angles[PITCH] = view_angles[PITCH];
+	angles[YAW] = view_angles[YAW];
+	angles[ROLL] = view_angles[ROLL];
+	AngleVectors (angles, forward, right, up);
+	VectorCopy (eye, at);
+	VectorMA (at, 6, right, at);
+	VectorMA (at, -6, up, at);
+	for (int i = 0; i < count; ++i)
+	{
+		VectorCopy (beam, lights[i]->cone_dir);
+		VectorCopy (at, lights[i]->origin);
+	}
+}
+
 /*
 ===============
 CL_DecayLights
@@ -860,6 +1158,7 @@ void CL_RelinkEntities (void)
 
 	CL_ReserveVisedicts ((size_t)cl_numvisedicts + (size_t)cl.num_statics + 256);
 	cl_numvisedicts = 0;
+	cl_ragdoll_count = 0;
 
 	//
 	// interpolate player info
@@ -963,6 +1262,12 @@ void CL_RelinkEntities (void)
 			dl->radius = 200 + (COM_Rand () & 31);
 			dl->minlight = 32;
 			dl->die = cl.time + 0.1;
+			/* The flash is on for every frame until the next update: the gun smokes once for it. */
+			if (ent->smoked_msgtime != ent->msgtime)
+			{
+				ent->smoked_msgtime = ent->msgtime;
+				CL_GunSmoke (ent, i, fv);
+			}
 
 			// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped:
 			// snap the transition into the flash frame and the one out of it
@@ -1111,14 +1416,38 @@ void CL_RelinkEntities (void)
 
 		if (i == cl.viewentity && !chase_active.value)
 			continue;
+		/* An explosion is fire in the smoke: the picture of one that the game puts there is not drawn as well. A thing
+		 * that turns into that picture is an explosion, whether or not the game also said there was one: a barrel
+		 * that is shot only turns into it. Once for each time it does. */
+		if (ent->model->type == mod_sprite && CL_Smoke_Replaces () && !strcmp (ent->model->name, "progs/s_explod.spr"))
+		{
+			if (ent->frame <= 1 && (!ent->exploded_at || cl.time - ent->exploded_at > 0.4 || cl.time < ent->exploded_at))
+			{
+				ent->exploded_at = cl.time;
+				CL_Smoke_Explosion (ent->origin);
+			}
+			continue;
+		}
 
 		CL_ReserveVisedicts ((size_t)cl_numvisedicts + 257);
+		CL_CopyRagdoll (ent, i, frac);
 		R_AllocateEntityBLAS (ent);
 		cl_visedicts[cl_numvisedicts++] = ent;
 	}
 
 	CL_AppendECSVisuals ();
+	/* Blood, a drop to an entity: drawn and lit as any model is. */
+	if (CL_Blood_Count ())
+	{
+		CL_ReserveVisedicts ((size_t)cl_numvisedicts + CL_BLOOD_MOST);
+		for (uint32_t place = 0; place < CL_BLOOD_MOST; ++place)
+		{
+			entity_t *drop = CL_Blood_Entity (place);
+			if (drop) cl_visedicts[cl_numvisedicts++] = drop;
+		}
+	}
 	R_UpdateEntityDlights (); // 2021 rerelease shadow casting light entities
+	CL_UpdateFlashlight ();
 }
 
 int CL_GenerateRandomParticlePrecache (const char *pname)
@@ -1604,6 +1933,23 @@ void CL_Init (void)
 	Cvar_RegisterVariable (&cl_confirmquit);
 
 	Cmd_AddCommand ("entities", CL_PrintEntities_f);
+	Cvar_RegisterVariable (&cl_flashlight);
+	Cvar_RegisterVariable (&cl_flashlight_radius);
+	Cvar_RegisterVariable (&cl_flashlight_cone);
+	Cvar_RegisterVariable (&cl_flashlight_intensity);
+	Cvar_RegisterVariable (&cl_flashlight_bob);
+	Cvar_RegisterVariable (&cl_flashlight_waver);
+	Cvar_RegisterVariable (&cl_flashlight_hotspot);
+	Cvar_RegisterVariable (&cl_flashlight_corona);
+	Cvar_RegisterVariable (&cl_flashlight_spill);
+	Cvar_RegisterVariable (&cl_flashlight_corona_light);
+	Cvar_RegisterVariable (&cl_flashlight_battery);
+	Cvar_RegisterVariable (&cl_flashlight_recharge);
+	Cmd_AddCommand ("flashlight", CL_Flashlight_f);
+	CL_Blood_Init ();
+	CL_Smoke_Init ();
+	R_Flare_Init ();
+	R_Post_Init ();
 	Cmd_AddCommand ("ecs_visual_stats", CL_ECSVisualStats_f);
 	Cmd_AddCommand ("disconnect", CL_Disconnect_f);
 	Cmd_AddCommand ("record", CL_Record_f);

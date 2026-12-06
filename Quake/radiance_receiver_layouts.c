@@ -10,6 +10,8 @@ void RCReceiverLayouts_Destroy(rc_receiver_layouts_t *p)
 	if(p->reconstruct)vkDestroyPipelineLayout(p->device,p->reconstruct,NULL);
 	memset(p,0,sizeof(*p));
 }
+static VkDescriptorSetLayout material_layout;
+void RCReceiverLayouts_SetMaterialLayout(VkDescriptorSetLayout layout) { material_layout=layout; }
 static bool create(VkDevice dev,VkPipelineLayout *out,const VkDescriptorSetLayout *sets,uint32_t count,uint32_t size,VkShaderStageFlags stage)
 {
 	VkPushConstantRange range={stage,0,size};
@@ -35,12 +37,13 @@ bool RCReceiverLayouts_Create(rc_receiver_layouts_t *out,VkPhysicalDevice physic
 	/* Direct and indirect receiver compute share the graphics radiance snapshot. */
 	VkDescriptorSetLayout direct[2]={d->layouts[1],radiance};
 	VkDescriptorSetLayout reconstruct[2]={d->layouts[3],radiance};
-	VkDescriptorSetLayout graphics[7]={world[0],world[1],world[2],world[3],world[4],radiance,d->layouts[2]};
+	VkDescriptorSetLayout graphics[8]={world[0],world[1],world[2],world[3],world[4],radiance,d->layouts[2],material_layout};
+	if(material_layout && props.limits.maxBoundDescriptorSets<8) return false;
 	if(!create(device,&pending.classify,&d->layouts[0],1,112,VK_SHADER_STAGE_COMPUTE_BIT) ||
 		!create(device,&pending.direct,direct,2,8,VK_SHADER_STAGE_COMPUTE_BIT) ||
 		!create(device,&pending.reconstruct,reconstruct,2,32,VK_SHADER_STAGE_COMPUTE_BIT) ||
 		!create(device,&pending.prepass,graphics,6,88,VK_SHADER_STAGE_ALL_GRAPHICS) ||
-		!create(device,&pending.forward,graphics,7,92,VK_SHADER_STAGE_ALL_GRAPHICS)) goto fail;
+		!create(device,&pending.forward,graphics,material_layout?8:7,92,VK_SHADER_STAGE_ALL_GRAPHICS)) goto fail;
 	RCReceiverLayouts_Destroy(out); *out=pending; return true;
 fail:
 	RCReceiverLayouts_Destroy(&pending); return false;

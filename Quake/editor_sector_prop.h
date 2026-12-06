@@ -51,16 +51,16 @@ static bool sector_prop_planes(const editor_sector_map_t *map,size_t sector,cons
     return true;
 }
 
-static const char *sector_prop_material(const editor_sector_map_t *map,size_t sector,const shell_mesh_t *mesh,
+static const editor_sector_face_t *sector_prop_face(const editor_sector_map_t *map,size_t sector,const shell_mesh_t *mesh,
     const sector_clip_face_t *face,const double inward[3])
 {
     double center[3]={0,0,0};for(size_t v=0;v<face->n;++v)for(int k=0;k<3;++k)center[k]+=face->p[v][k]/face->n;
     for(size_t t=0;t<mesh->count;++t){const shell_triangle_t *triangle=&mesh->triangles[t];
         if(dot3(triangle->normal,inward)<-0.999999&&point_on_triangle(map,triangle,center,false))
-            return map->sectors[sector].faces[triangle->face].material;
+            return &map->sectors[sector].faces[triangle->face];
     }
     /* Internal cell boundaries are removed by QBSP's brush union. */
-    return map->sectors[sector].faces[0].material;
+    return &map->sectors[sector].faces[0];
 }
 
 static bool sector_prop_export_cell(const editor_sector_map_t *map,size_t sector,const shell_mesh_t *mesh,
@@ -68,16 +68,15 @@ static bool sector_prop_export_cell(const editor_sector_map_t *map,size_t sector
 {
     if(cell->n<4||cell->n>64)return false;
     editor_map_brush_t brush={0};brush.faces=calloc(cell->n,sizeof(*brush.faces));if(!brush.faces)return false;brush.num_faces=cell->n;
+    double welded_points[SECTOR_CLIP_LIMIT][3];
     for(size_t f=0;f<cell->n;++f){const sector_clip_face_t *src=&cell->faces[f];editor_map_face_t *dst=&brush.faces[f];
-        size_t j=2;double a[3],b[3],normal[3]={0,0,0};while(j<src->n){sub3(src->p[1],src->p[0],a);sub3(src->p[j],src->p[0],b);cross3(a,b,normal);
-            if(dot3(normal,normal)>1e-16)break;
-            ++j;}
-        if(j==src->n){free_brush(&brush);return false;}
+        sector_clip_face_t welded;size_t i,j;
+        if(!sector_clip_weld_face(src,welded_points,&welded)||!sector_clip_best_triangle(&welded,&i,&j)){free_brush(&brush);return true;}
+        double a[3],b[3],normal[3];sub3(welded.p[i],welded.p[0],a);sub3(welded.p[j],welded.p[0],b);cross3(a,b,normal);
         double length=sqrt(dot3(normal,normal));for(int k=0;k<3;++k)normal[k]/=length;
-        const char *material=sector_prop_material(map,sector,mesh,src,normal);size_t bytes=strlen(material)+sizeof(" 0 0 0 1 1");
-        dst->mapping=malloc(bytes);if(!dst->mapping){free_brush(&brush);return false;}
-        snprintf(dst->mapping,bytes,"%s 0 0 0 1 1",material);
-        const size_t ids[3]={0,1,j};for(int i=0;i<3;++i)for(int k=0;k<3;++k)dst->points[i][k]=src->p[ids[i]][k]-origin[k];
+        char mapping[SECTOR_MAPPING_MAX];face_mapping(sector_prop_face(map,sector,mesh,src,normal),mapping);
+        dst->mapping=copy_text(mapping);if(!dst->mapping){free_brush(&brush);return false;}
+        const size_t ids[3]={0,i,j};for(int p=0;p<3;++p)for(int k=0;k<3;++k)dst->points[p][k]=welded.p[ids[p]][k]-origin[k];
     }
     double lo[3],hi[3];if(!EditorMap_BrushBounds(&brush,lo,hi)){free_brush(&brush);return false;}
     if(entity->num_brushes==SIZE_MAX/sizeof(*entity->brushes)){free_brush(&brush);return false;}

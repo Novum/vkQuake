@@ -68,12 +68,22 @@ typedef struct end_rendering_parms_s
 	bool		 menu		   : 1;
 	bool		 ray_debug	   : 1;
 	bool         hdr_tonemap   : 1;
+	bool		 dof		   : 1; /* what is not at the distance the lens is set to is out of focus */
+	uint32_t	 tonemap	   : 2; /* 0 as it always was, 1 AgX, 2 AgX with more contrast and colour */
 	uint32_t	 vid_height	   : 20;
 	uint32_t	 render_width;
 	uint32_t	 render_height;
 	float		 time;
 	float		 menu_alpha;
 	float        hdr_contrast;
+	float		 bloom;	   /* how much of the glow about what is bright is added: 0 for none */
+	float		 exposure; /* what the light of the picture is multiplied by before it is brought within a screen's range */
+	float		 headroom; /* how many times as bright as white the screen can show: 0 for a screen that shows white at most */
+	float		 ghost;	   /* how much of the picture's bright part the lens throws back across it: 0 for none */
+	float		 ghost_least; /* how much brighter than where the glow begins a thing is before it is thrown back, as light */
+	float		 ghost_blur;  /* how soft what is thrown back is: a size of the glow's image, 0 the sharpest */
+	float		 ghost_panini; /* how far it is bent as a Panini picture is, 0 to 1 */
+	float		 ghost_tan;	  /* the tangent of half the angle the picture takes in across */
 	VkClearValue color_clear_value;
 	uint8_t		 v_blend[4];
 	float		 origin[3];

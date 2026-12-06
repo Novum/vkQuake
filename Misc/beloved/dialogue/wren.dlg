@@ -1,0 +1,110 @@
+# Dr. Wren Halloran: the physicist who opened the door. She is the one who
+# can explain it, the one to blame for it, and the only one who can shut it.
+
+speaker wren "Dr. Wren Halloran" color 0.62 0.8 1.0
+speaker you "Quinn" color 0.85 0.85 0.8
+
+== start
+[if ending] -> after
+[if corvin_gone and !told_gone] -> gone
+[if told_gone] -> decide
+[if met_yours and !wren_knows] -> knows
+[if met_wren] -> again
+~ met_wren = 1
+wren (wave, smile): Oh good, you're up. Don't touch the ring. Or the bench. Or, ideally, me, until I've explained.
+wren (hand_on_hip, neutral): I'm Wren. Where I'm from, we've been married four years. Here I gather I'm a stranger standing in your kitchen at three in the morning.
+* What did you do? -> what
+* Married? -> married
+* (Say nothing.) -> what
+
+== married
+wren (think, smile): Four years in March. You proposed in a car park. It was raining and you'd rehearsed it, and you still said "would you like to be married, generally".
+wren (stand, sad): I'm aware none of that happened to you.
+~ trust_wren += 1
+-> what
+
+== what
+wren (shrug, neutral): I borrowed a collider. I wanted to open one door, to one place, to see whether you were all right over here.
+wren (arms_crossed): It was not, as it turns out, one door.
+wren (point, afraid): Everyone who has ever loved a version of you now has a way in. We're at {arrivals}. It was three when I started this sentence. Roughly.
+* How many of them are there? -> many
+* Can you close it? -> close
+
+== many
+wren: Love is not a scarce resource, apparently. Across enough universes, somebody adores you in almost all of them.
+wren (hand_on_hip, smile): Most are perfectly nice. There's a knight in your living room who would die for you and has opinions about your curtains.
+-> close
+
+== close
+wren (arms_crossed, sad): I can close it. Closing it sends everyone back. Everyone includes me.
+wren: So I'd like to be very sure before I do, and I'd like you to meet a few of them first. Call it informed consent.
+wren (point, neutral): Go and talk to the knight. Be kind. He's had a long day.
+-> END
+
+== again
+wren (think, afraid): {arrivals} now. I keep refreshing it and it keeps being worse.
+[if !met_corvin] wren: Have you spoken to the knight yet? He's been standing to attention for an hour.
+[if met_corvin and !door_open] wren: Good. Give me a moment with the readings.
+[if door_open and !met_yours] wren (recoil, afraid): Did you hear a door? I didn't open a door. There's something at the end of your hallway that my instruments decline to describe.
+* Tell me about us. -> us
+* [if door_open and !met_yours] What's in the bedroom? -> bedroom
+* I'll leave you to it. -> END
+
+== us
+wren (head_tilt, smile): You leave cupboard doors open. All of them. I used to think it was carelessness, and it turns out you just like to see what you have.
+wren (slump, sad): I'm sorry. That's him. I don't know yet what you do with cupboards.
+~ trust_wren += 1
+-> END
+
+== bedroom
+wren (arms_crossed, afraid): An arrival. One of the {arrivals}. It registers as loving you, same as the rest of us, and as nothing else whatsoever. No mass. No temperature. Just the one reading, off the top of the scale.
+wren: I'd rather you didn't go in. I also know you.
+-> END
+
+== knows
+~ wren_knows = 1
+wren (recoil, afraid): You went in. Your pupils are different sizes, did you know that?
+wren (think, neutral): What did it say to you?
+* That it loves me. -> knows2
+* I don't remember. -> knows2
+== knows2
+wren: It does. That's the horrible part, I've checked. It isn't lying and it isn't hungry. It simply can't be near a thing without the thing becoming less.
+wren (reach, afraid): Keep away from it. Please. I'm working as fast as I can.
+-> END
+
+== gone
+~ told_gone = 1
+wren (slump, afraid): The count went down.
+wren: It has never gone down. {arrivals}. There was a knight. I have notes that say there was a knight, in my own handwriting, and I can't picture him.
+wren (point, angry): It's making room. It wants to be the only one. I can close the door now, tonight, this minute, and everyone goes home, me with them. Or.
+-> choose
+
+== decide
+wren (stand, afraid): {arrivals}. It's still falling. Tell me what you want me to do.
+-> choose
+
+== choose
+* Close it. Send everyone home. -> home
+* [if corruption >= 2] Close it. ~> Let it stay. -> stay
+* I need a moment. -> END
+
+== home
+wren (stand, sad): Right. Yes. Good.
+wren: You won't remember me. You'll never have met me, in any way that will have happened. I'd like it noted that I was here anyway.
+* I'll remember. -> home2
+* Thank you, Wren. -> home2
+== home2
+wren (head_tilt, smile): Would you like to be married, generally?
+wren (slump, sad): Sorry. It's a good line. He was right to rehearse it.
+@ ending_home
+-> END
+
+== stay
+wren (reach, afraid): You don't mean that. That isn't how you say things. Quinn. Look at me.
+wren (recoil, afraid): Oh. Oh, I see. It's already most of the way through you.
+@ ending_stay
+-> END
+
+== after
+wren (slump, sad): ...
+-> END

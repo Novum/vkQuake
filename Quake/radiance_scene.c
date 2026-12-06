@@ -8,6 +8,9 @@
 _Static_assert (sizeof (rc_scene_triangle_t) == 96, "radiance triangle must match std430");
 _Static_assert (sizeof (rc_scene_node_t) == 48, "radiance BVH node must match std430");
 
+bool (*rc_scene_texture_transmits) (const void *gltexture);
+bool (*rc_scene_texture_shadowless) (const void *gltexture);
+
 void RCScene_Init (rc_scene_t *scene) { memset (scene, 0, sizeof (*scene)); }
 void RCScene_Clear (rc_scene_t *scene)
 {
@@ -37,30 +40,39 @@ bool RCScene_AppendTriangle (rc_scene_t *scene, const rc_scene_triangle_t *trian
 	return true;
 }
 
-static float RCScene_Centroid (const rc_scene_t *scene, uint32_t item, unsigned axis)
+/* Per-triangle bounds and centroids, computed once per build and indexed by
+ * triangle so every level of the tree reuses them. */
+typedef struct rc_scene_build_item_s
 {
-	const rc_scene_triangle_t *t = &scene->triangles[item];
-	return t->position[0][axis] / 3.0f + t->position[1][axis] / 3.0f + t->position[2][axis] / 3.0f;
-}
+	float mins[3], maxs[3], centroid[3];
+} rc_scene_build_item_t;
+
+typedef struct rc_scene_build_s
+{
+	rc_scene_t *scene;
+	const rc_scene_build_item_t *items;
+	bool sah;
+} rc_scene_build_t;
 
 /* In-place median selection: deterministic, bounded recursion depth even for
  * identical centroids, and no global comparator state shared by map workers. */
-static void RCScene_Select (rc_scene_t *scene, uint32_t begin, uint32_t end, uint32_t middle, unsigned axis)
+static void RCScene_Select (rc_scene_build_t *b, uint32_t begin, uint32_t end, uint32_t middle, unsigned axis)
 {
+	uint32_t *indices = b->scene->indices;
 	while (end - begin > 1)
 	{
-		float pivot = RCScene_Centroid (scene, scene->indices[begin + (end - begin) / 2], axis);
+		float pivot = b->items[indices[begin + (end - begin) / 2]].centroid[axis];
 		uint32_t low = begin, i = begin, high = end;
 		while (i < high)
 		{
-			float value = RCScene_Centroid (scene, scene->indices[i], axis);
+			float value = b->items[indices[i]].centroid[axis];
 			if (value < pivot)
 			{
-				uint32_t tmp = scene->indices[low]; scene->indices[low++] = scene->indices[i]; scene->indices[i++] = tmp;
+				uint32_t tmp = indices[low]; indices[low++] = indices[i]; indices[i++] = tmp;
 			}
 			else if (value > pivot)
 			{
-				uint32_t tmp = scene->indices[--high]; scene->indices[high] = scene->indices[i]; scene->indices[i] = tmp;
+				uint32_t tmp = indices[--high]; indices[high] = indices[i]; indices[i] = tmp;
 			}
 			else ++i;
 		}
@@ -70,26 +82,122 @@ static void RCScene_Select (rc_scene_t *scene, uint32_t begin, uint32_t end, uin
 	}
 }
 
-static uint32_t RCScene_BuildNode (rc_scene_t *scene, uint32_t begin, uint32_t end)
+/* Binned surface-area split. Quake brush faces are large and axis aligned,
+ * so median splits overlap heavily and rays visit many more nodes. All three
+ * axes are binned in one pass. Returns false when no bin boundary separates
+ * the centroids; the caller then falls back to the median. */
+#define RC_SCENE_SAH_BINS 16
+typedef struct rc_scene_bin_s
 {
+	float mins[3], maxs[3];
+	uint32_t count;
+} rc_scene_bin_t;
+
+static float RCScene_HalfArea (const float mins[3], const float maxs[3])
+{
+	float x = maxs[0] - mins[0], y = maxs[1] - mins[1], z = maxs[2] - mins[2];
+	return x * y + y * z + z * x;
+}
+
+static int RCScene_Bin (float value, float minimum, float scale)
+{
+	int bin = (int)((value - minimum) * scale);
+	return bin < 0 ? 0 : bin >= RC_SCENE_SAH_BINS ? RC_SCENE_SAH_BINS - 1 : bin;
+}
+
+static bool RCScene_SplitSAH (rc_scene_build_t *b, uint32_t begin, uint32_t end, const float cmin[3], const float cmax[3], uint32_t *middle)
+{
+	rc_scene_bin_t bins[3][RC_SCENE_SAH_BINS];
+	float scale[3];
+	bool usable[3];
+	for (unsigned axis = 0; axis < 3; ++axis)
+	{
+		float extent = cmax[axis] - cmin[axis];
+		usable[axis] = extent > 0.0f;
+		scale[axis] = usable[axis] ? RC_SCENE_SAH_BINS / extent : 0.0f;
+		for (unsigned k = 0; k < RC_SCENE_SAH_BINS; ++k)
+		{
+			rc_scene_bin_t *bin = &bins[axis][k];
+			bin->count = 0;
+			for (unsigned a = 0; a < 3; ++a) { bin->mins[a] = FLT_MAX; bin->maxs[a] = -FLT_MAX; }
+		}
+	}
+	const uint32_t *indices = b->scene->indices;
+	for (uint32_t i = begin; i < end; ++i)
+	{
+		const rc_scene_build_item_t *item = &b->items[indices[i]];
+		for (unsigned axis = 0; axis < 3; ++axis)
+		{
+			if (!usable[axis]) continue;
+			rc_scene_bin_t *bin = &bins[axis][RCScene_Bin (item->centroid[axis], cmin[axis], scale[axis])];
+			++bin->count;
+			for (unsigned a = 0; a < 3; ++a)
+			{
+				if (item->mins[a] < bin->mins[a]) bin->mins[a] = item->mins[a];
+				if (item->maxs[a] > bin->maxs[a]) bin->maxs[a] = item->maxs[a];
+			}
+		}
+	}
+	float best_cost = FLT_MAX;
+	unsigned best_axis = 0, best_bin = 0;
+	for (unsigned axis = 0; axis < 3; ++axis)
+	{
+		if (!usable[axis]) continue;
+		/* Sweep from the right for each suffix's area, then from the left. */
+		float right_area[RC_SCENE_SAH_BINS];
+		float rmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, rmax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+		uint32_t right_count = 0;
+		for (unsigned k = RC_SCENE_SAH_BINS - 1; k > 0; --k)
+		{
+			const rc_scene_bin_t *bin = &bins[axis][k];
+			right_count += bin->count;
+			for (unsigned a = 0; a < 3; ++a) { rmin[a] = fminf (rmin[a], bin->mins[a]); rmax[a] = fmaxf (rmax[a], bin->maxs[a]); }
+			right_area[k] = right_count ? RCScene_HalfArea (rmin, rmax) : 0.0f;
+		}
+		float lmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, lmax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+		uint32_t left_count = 0;
+		for (unsigned k = 0; k + 1 < RC_SCENE_SAH_BINS; ++k)
+		{
+			const rc_scene_bin_t *bin = &bins[axis][k];
+			left_count += bin->count;
+			for (unsigned a = 0; a < 3; ++a) { lmin[a] = fminf (lmin[a], bin->mins[a]); lmax[a] = fmaxf (lmax[a], bin->maxs[a]); }
+			uint32_t rest = (end - begin) - left_count;
+			if (!left_count || !rest) continue;
+			float cost = RCScene_HalfArea (lmin, lmax) * left_count + right_area[k + 1] * rest;
+			if (cost < best_cost) { best_cost = cost; best_axis = axis; best_bin = k; }
+		}
+	}
+	if (best_cost == FLT_MAX) return false;
+	uint32_t *order = b->scene->indices, low = begin, high = end;
+	while (low < high)
+	{
+		if ((unsigned)RCScene_Bin (b->items[order[low]].centroid[best_axis], cmin[best_axis], scale[best_axis]) <= best_bin) ++low;
+		else
+		{
+			uint32_t tmp = order[--high]; order[high] = order[low]; order[low] = tmp;
+		}
+	}
+	if (low == begin || low == end) return false;
+	*middle = low;
+	return true;
+}
+
+static uint32_t RCScene_BuildNode (rc_scene_build_t *b, uint32_t begin, uint32_t end, unsigned depth)
+{
+	rc_scene_t *scene = b->scene;
 	uint32_t id = scene->node_count++;
 	rc_scene_node_t *node = &scene->nodes[id];
 	float cmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, cmax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
 	for (int a = 0; a < 3; ++a) { node->mins[a] = FLT_MAX; node->maxs[a] = -FLT_MAX; }
 	for (uint32_t i = begin; i < end; ++i)
 	{
-		const rc_scene_triangle_t *t = &scene->triangles[scene->indices[i]];
+		const rc_scene_build_item_t *item = &b->items[scene->indices[i]];
 		for (int a = 0; a < 3; ++a)
 		{
-			for (int v = 0; v < 3; ++v)
-			{
-				float p = t->position[v][a];
-				if (p < node->mins[a]) node->mins[a] = p;
-				if (p > node->maxs[a]) node->maxs[a] = p;
-			}
-			float c = RCScene_Centroid (scene, scene->indices[i], a);
-			if (c < cmin[a]) cmin[a] = c;
-			if (c > cmax[a]) cmax[a] = c;
+			if (item->mins[a] < node->mins[a]) node->mins[a] = item->mins[a];
+			if (item->maxs[a] > node->maxs[a]) node->maxs[a] = item->maxs[a];
+			if (item->centroid[a] < cmin[a]) cmin[a] = item->centroid[a];
+			if (item->centroid[a] > cmax[a]) cmax[a] = item->centroid[a];
 		}
 	}
 	if (end - begin <= 4)
@@ -98,37 +206,63 @@ static uint32_t RCScene_BuildNode (rc_scene_t *scene, uint32_t begin, uint32_t e
 	}
 	else
 	{
-		unsigned axis = 0;
-		for (unsigned a = 1; a < 3; ++a)
-			if ((double)cmax[a] - cmin[a] > (double)cmax[axis] - cmin[axis]) axis = a;
-		uint32_t middle = begin + (end - begin) / 2;
-		RCScene_Select (scene, begin, end, middle, axis);
-		RCScene_BuildNode (scene, begin, middle);
-		RCScene_BuildNode (scene, middle, end);
+		/* Deep trees fall back to the median, which bounds recursion to
+		 * 48 + log2(count) levels whatever the geometry. */
+		uint32_t middle;
+		if (!b->sah || depth >= 48 || !RCScene_SplitSAH (b, begin, end, cmin, cmax, &middle))
+		{
+			unsigned axis = 0;
+			for (unsigned a = 1; a < 3; ++a)
+				if ((double)cmax[a] - cmin[a] > (double)cmax[axis] - cmin[axis]) axis = a;
+			middle = begin + (end - begin) / 2;
+			RCScene_Select (b, begin, end, middle, axis);
+		}
+		RCScene_BuildNode (b, begin, middle, depth + 1);
+		RCScene_BuildNode (b, middle, end, depth + 1);
 	}
 	node->metadata[2] = scene->node_count; /* next node after this subtree */
 	return id;
 }
 
-bool RCScene_Build (rc_scene_t *scene)
+static bool RCScene_BuildTree (rc_scene_t *scene, bool sah)
 {
 	free (scene->nodes); free (scene->indices);
 	scene->nodes = NULL; scene->indices = NULL; scene->node_count = scene->index_count = 0;
 	uint32_t count = scene->triangle_count;
 	if (!count) return true;
 	if (count > UINT32_MAX / 2 || (uint64_t)count * 2 * sizeof (*scene->nodes) > SIZE_MAX ||
-		(uint64_t)count * sizeof (*scene->indices) > SIZE_MAX) return false;
+		(uint64_t)count * sizeof (*scene->indices) > SIZE_MAX ||
+		(uint64_t)count * sizeof (rc_scene_build_item_t) > SIZE_MAX) return false;
 	scene->nodes = calloc ((size_t)count * 2, sizeof (*scene->nodes));
 	scene->indices = malloc ((size_t)count * sizeof (*scene->indices));
-	if (!scene->nodes || !scene->indices)
+	rc_scene_build_item_t *items = malloc ((size_t)count * sizeof (*items));
+	if (!scene->nodes || !scene->indices || !items)
 	{
-		free (scene->nodes); free (scene->indices); scene->nodes = NULL; scene->indices = NULL; return false;
+		free (scene->nodes); free (scene->indices); free (items); scene->nodes = NULL; scene->indices = NULL; return false;
 	}
-	for (uint32_t i = 0; i < count; ++i) scene->indices[i] = i;
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const rc_scene_triangle_t *t = &scene->triangles[i];
+		for (unsigned a = 0; a < 3; ++a)
+		{
+			items[i].mins[a] = fminf (t->position[0][a], fminf (t->position[1][a], t->position[2][a]));
+			items[i].maxs[a] = fmaxf (t->position[0][a], fmaxf (t->position[1][a], t->position[2][a]));
+			items[i].centroid[a] = t->position[0][a] / 3.0f + t->position[1][a] / 3.0f + t->position[2][a] / 3.0f;
+		}
+		scene->indices[i] = i;
+	}
 	scene->index_count = count;
-	RCScene_BuildNode (scene, 0, count);
+	rc_scene_build_t build = {scene, items, sah};
+	RCScene_BuildNode (&build, 0, count, 0);
+	free (items);
 	return true;
 }
+
+bool RCScene_Build (rc_scene_t *scene) { return RCScene_BuildTree (scene, true); }
+
+/* Median splits cost a fraction of SAH. For geometry rebuilt every frame
+ * (moving entities), a cheaper build beats a better tree. */
+bool RCScene_BuildFast (rc_scene_t *scene) { return RCScene_BuildTree (scene, false); }
 
 static bool RCScene_Composable (const rc_scene_t *scene)
 {

@@ -121,7 +121,17 @@ void StaticModels_Init (void)
 	Cmd_AddCommand("static_models_stats",StaticModels_Stats_f);
 }
 
+/* Rewrite a compiled map with a lump attached: the static models, checked
+ * for what they are, or any other lump by its name. */
+static bool EditorStaticModels_AttachFile (const char *path, const char *name, const uint8_t *lump, size_t length,
+	char *error, size_t error_size);
 bool EditorStaticModels_Attach (const char *path, const uint8_t *lump, size_t length,
+	char *error, size_t error_size)
+{ return EditorStaticModels_AttachFile (path, NULL, lump, length, error, error_size); }
+bool EditorStaticModels_AttachNamed (const char *path, const char *name, const uint8_t *lump, size_t length,
+	char *error, size_t error_size)
+{ return name && EditorStaticModels_AttachFile (path, name, lump, length, error, error_size); }
+static bool EditorStaticModels_AttachFile (const char *path, const char *name, const uint8_t *lump, size_t length,
 	char *error, size_t error_size)
 {
 	if(!length) return true;
@@ -135,7 +145,8 @@ bool EditorStaticModels_Attach (const char *path, const uint8_t *lump, size_t le
 	bsp=malloc((size_t)end);
 	if(!bsp || fread(bsp,1,(size_t)end,file)!=(size_t)end) goto read_fail;
 	if(fclose(file)) {file=NULL;goto read_fail;}file=NULL;
-	if(!QSM_AttachBSPX(bsp,(size_t)end,lump,length,&output,&output_bytes,error,error_size)) goto done;
+	if(!(name ? QSM_AttachNamedBSPX(bsp,(size_t)end,name,lump,length,&output,&output_bytes,error,error_size) :
+		QSM_AttachBSPX(bsp,(size_t)end,lump,length,&output,&output_bytes,error,error_size))) goto done;
 	char temp[MAX_OSPATH];
 	for(unsigned attempt=0;attempt<100;++attempt) {
 		int n=q_snprintf(temp,sizeof(temp),"%s.qsm-tmp-%u",path,attempt);

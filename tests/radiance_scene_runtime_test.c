@@ -266,11 +266,13 @@ static void test_persistent_base (const qmodel_t *world)
 	assert(!RCSceneRuntime_Update(&runtime,candidates,3,camera,0,material_id,summary_append,&fixture,&stats));
 	assert(runtime.scene.triangle_count==old_count && RCSceneRuntime_BaseGeneration(&runtime)==generation);
 	assert(!memcmp(prefix,runtime.scene.triangles,prefix_bytes));fixture.invalid_direct=false;--fixture.revision[1];
-	/* A persistent transform rebuilds the base once; identity-only refresh
-	 * with byte-identical output leaves that geometry generation unchanged. */
-	large.origin[2]=10;
+	/* A persistent transform rebuilds the base once, sorting only the entity
+	 * triangles: the world's tree from the first build is reused. Identity-only
+	 * refresh with byte-identical output leaves that geometry generation unchanged. */
+	large.origin[2]=10;const rc_scene_node_t *world_nodes=runtime.static_scene.nodes;assert(world_nodes);
 	assert(RCSceneRuntime_Update(&runtime,candidates,3,camera,0,material_id,summary_append,&fixture,&stats));
-	assert(stats.base_geometry_changed && stats.base_triangles_built==base_count && !stats.mutable_triangles_built);
+	assert(stats.base_geometry_changed && stats.base_triangles_built==base_count-bsp && !stats.mutable_triangles_built);
+	assert(runtime.static_scene.nodes==world_nodes);
 	generation=RCSceneRuntime_BaseGeneration(&runtime);++large.render_generation;
 	assert(RCSceneRuntime_Update(&runtime,candidates,3,camera,0,material_id,summary_append,&fixture,&stats));
 	assert(!stats.base_content_changed && !stats.base_geometry_changed && RCSceneRuntime_BaseGeneration(&runtime)==generation);
@@ -357,6 +359,14 @@ int main (void)
 		assert (!RCSceneRuntime_AssembleCandidates (assembled, 5, NULL, 3, visible, 2, &n) && n == 99);
 		assert (RCSceneRuntime_AssembleCandidates (assembled, 5, statics, 3, visible, 2, &n));
 		assert (n == 3 && assembled[0] == &hidden && assembled[1] == &shown && assembled[2] == &dynamic);
+		{
+			/* What takes no part in the traced scene, a drop of blood, is no candidate: it casts nothing. */
+			entity_t drop = {0}; drop.model = &prop; drop.no_occlusion = true;
+			entity_t *with_drop[] = {&shown, &drop, &dynamic};
+			entity_t *without[6] = {0}; uint32_t m = 0;
+			assert (RCSceneRuntime_AssembleCandidates (without, 6, statics, 3, with_drop, 3, &m));
+			assert (m == 3 && without[0] == &hidden && without[1] == &shown && without[2] == &dynamic);
+		}
 		rc_scene_runtime_t scene; RCSceneRuntime_Init (&scene);
 		assert (RCSceneRuntime_SetWorld (&scene, &world, material_id, NULL));
 		float camera[3] = {0,0,2}, origin[3] = {4.25f,.25f,1}, direction[3] = {0,0,-1};

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "radiance_runtime.h"
 
 // default max # of particles at one time
 #define MAX_PARTICLES 16384
@@ -48,6 +49,8 @@ static float texturescalefactor; // johnfitz -- compensate for apparent size of 
 
 cvar_t		  r_particles = {"r_particles", "2", CVAR_ARCHIVE};			// johnfitz
 static cvar_t r_quadparticles = {"r_quadparticles", "1", CVAR_ARCHIVE}; // johnfitz
+/* Blood, dust and smoke are lit by what is about them, and are dark in the dark. 0 for particles that are all as bright as their colour. */
+static cvar_t r_particles_lit = {"r_particles_lit", "1", CVAR_ARCHIVE};
 
 extern cvar_t r_showtris;
 
@@ -249,6 +252,7 @@ void R_InitParticles (void)
 	Cvar_RegisterVariable (&r_particles); // johnfitz
 	Cvar_SetCallback (&r_particles, R_SetParticleTexture_f);
 	Cvar_RegisterVariable (&r_quadparticles); // johnfitz
+	Cvar_RegisterVariable (&r_particles_lit);
 
 	R_InitParticleTextures (); // johnfitz
 	R_SetParticleTexture_f (&r_particles);
@@ -438,6 +442,10 @@ void R_ParticleExplosion (vec3_t org)
 	int			i, j;
 	particle_t *p;
 
+	CL_Smoke_Explosion (org);
+	/* The ball of fire is in the smoke, and is not these particles as well. */
+	if (CL_Smoke_Replaces ()) return;
+
 	for (i = 0; i < 1024; i++)
 	{
 		if (!free_particles)
@@ -506,6 +514,38 @@ void R_ParticleExplosion2 (vec3_t org, int colorStart, int colorLength)
 
 /*
 ===============
+R_MuzzleFire
+
+The fire a gun spits out of its muzzle: sparks that go the way it points,
+spread a little, burn from yellow down to red and are gone in a third of a
+second.
+===============
+*/
+void R_MuzzleFire (vec3_t org, vec3_t dir, int count)
+{
+	for (int i = 0; i < count; i++)
+	{
+		if (!free_particles) return;
+		particle_t *p = free_particles;
+		free_particles = p->next;
+		p->next = active_particles;
+		active_particles = p;
+
+		p->die = cl.time + 0.4;
+		p->type = pt_explode2;
+		p->ramp = 3 + (COM_Rand () & 3);
+		p->color = ramp2[(int)p->ramp];
+		const float speed = 120 + (COM_Rand () & 255);
+		for (int j = 0; j < 3; j++)
+		{
+			p->org[j] = org[j] + ((COM_Rand () & 3) - 1.5f);
+			p->vel[j] = dir[j] * speed + ((COM_Rand () & 63) - 32);
+		}
+	}
+}
+
+/*
+===============
 R_BlobExplosion
 ===============
 */
@@ -557,6 +597,19 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 {
 	int			i, j;
 	particle_t *p;
+
+	/* What a shot knocks out of a wall is grey, and hangs there a moment as dust. */
+	if (count != 1024 && color == 0) CL_Smoke_Dust (org, count);
+	/* Blood, by its colour: it is drops, and not these particles as well. */
+	if (count != 1024 && color >= 64 && color < 80)
+	{
+		CL_Blood_Splash (org, dir, count);
+		if (CL_Blood_Replaces ()) return;
+	}
+
+	/* The burst of an explosion, which a barrel sends: the fire is in the smoke, where the thing turns into the
+	 * picture of an explosion, and is not these particles as well. */
+	if (count == 1024 && CL_Smoke_Replaces ()) return;
 
 	for (i = 0; i < count; i++)
 	{
@@ -712,6 +765,26 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 		dec = 1;
 		type -= 128;
 	}
+	/* What flies bleeding leaves a drop behind it every thirty units or so,
+	 * and not a trail of particles as well. */
+	if (type == 2 || type == 4)
+	{
+		if (len > 0 && (float)(rand () & 0x7fff) / 32767.0f < len / (type == 2 ? 30.0f : 60.0f))
+		{
+			vec3_t along;
+			VectorScale (vec, 150, along);
+			CL_Blood_Trail (start, along);
+		}
+		if (CL_Blood_Replaces ()) return;
+	}
+	/* What flies burning leaves smoke behind it, and of the particles only
+	 * those that are fire: a grenade's are all smoke. */
+	const qboolean smoke = (type == 0 || type == 1) && CL_Smoke_Replaces ();
+	if (smoke)
+	{
+		CL_Smoke_Trail (start, end, type == 0);
+		if (type == 1) return;
+	}
 
 	while (len > 0)
 	{
@@ -733,6 +806,8 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 			p->ramp = (COM_Rand () & 3);
 			p->color = ramp3[(int)p->ramp];
 			p->type = pt_fire;
+			/* It is fire until it has burnt down to smoke, a fifth of a second a step, and then it is the smoke's. */
+			if (smoke) p->die = p->ramp < 2 ? cl.time + (2 - p->ramp) / 5.0f : -1;
 			for (j = 0; j < 3; j++)
 				p->org[j] = start[j] + ((COM_Rand () % 6) - 3);
 			break;
@@ -901,6 +976,75 @@ void CL_RunParticles (void)
 			break;
 		}
 	}
+	CL_Blood_Run (frametime);
+	CL_Smoke_Run ();
+	CL_Clouds_Run ();
+	R_Flare_Gather ();
+}
+
+/* Whether a particle is lit by what is about it, or gives light of its
+ * own. Blood, dust and smoke are lit; fire, sparks and what the palette
+ * keeps bright in the dark are not. */
+static qboolean R_ParticleIsLit (const particle_t *p)
+{
+	const int color = (int)p->color;
+	if (color >= 224) return false; /* the palette's own bright colours */
+	if (p->type == pt_grav || p->type == pt_slowgrav) return true;
+	return p->type == pt_fire && color < 16; /* a rocket's smoke, once it is no longer fire */
+}
+
+/* The light at a place, as a share of full for each colour: the map's own,
+ * read from its lightmaps under the place, and the lights the game has made
+ * as it runs. Places near each other share the map's light for a frame:
+ * a spray of blood asks once. */
+static void R_ParticleLight (vec3_t org, float light[3])
+{
+	/* Each thread that draws has its own: particles are drawn in more than one pass. */
+	static THREAD_LOCAL struct
+	{
+		int	  cell[3], frame;
+		float light[3];
+	} near[64];
+	const int cell[3] = {(int)floorf (org[0] / 24), (int)floorf (org[1] / 24), (int)floorf (org[2] / 24)};
+	const unsigned slot = ((unsigned)cell[0] * 73856093u ^ (unsigned)cell[1] * 19349663u ^ (unsigned)cell[2] * 83492791u) & 63;
+	if (near[slot].frame != r_framecount || near[slot].cell[0] != cell[0] || near[slot].cell[1] != cell[1] || near[slot].cell[2] != cell[2])
+	{
+		lightcache_t none;
+		vec3_t		 color;
+		memset (&none, 0, sizeof (none));
+		R_LightPoint (org, 0.f, &none, &color);
+		/* A map made darker is darker for what is in it too. */
+		const float gain = R_RadianceActive () ? R_RadianceWorldGain () : 1.0f;
+		for (int k = 0; k < 3; ++k)
+		{
+			near[slot].cell[k] = cell[k];
+			near[slot].light[k] = color[k] * gain;
+		}
+		near[slot].frame = r_framecount;
+	}
+	vec3_t sum = {near[slot].light[0], near[slot].light[1], near[slot].light[2]};
+	for (int i = 0; i < MAX_DLIGHTS; ++i)
+	{
+		const dlight_t *dl = &cl_dlights[i];
+		if (dl->die < cl.time || !(dl->radius > 0)) continue;
+		vec3_t dist;
+		VectorSubtract (org, dl->origin, dist);
+		const float away = VectorLength (dist);
+		float		add = dl->radius - away;
+		if (add <= 0) continue;
+		if (dl->cone_cos > -1.0f && away > 0.01f)
+		{
+			/* A spotlight: nothing outside its cone, and soft toward the edge. */
+			const float within = DotProduct (dist, dl->cone_dir) / away, soft = dl->cone_cos + (1.0f - dl->cone_cos) * 0.25f;
+			add *= CLAMP (0.0f, (within - dl->cone_cos) / q_max (soft - dl->cone_cos, 0.0001f), 1.0f);
+			if (add <= 0) continue;
+		}
+		if (dl->kex_intensity > 0.0f) add *= dl->kex_intensity * 0.5f * (256.0f / dl->radius);
+		VectorMA (sum, add, dl->color, sum);
+	}
+	/* As a model's light is scaled: 200 is full. */
+	for (int k = 0; k < 3; ++k)
+		light[k] = CLAMP (0.0f, sum[k] / 200.0f, 1.0f);
 }
 
 /*
@@ -950,7 +1094,8 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 	else
 		vertices = (basicvertex_t *)R_VertexAllocate (num_particles * 3 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
 
-	int current_vertex = 0;
+	const qboolean lighting = r_particles_lit.value > 0 && cl.worldmodel != NULL;
+	int			   current_vertex = 0;
 	for (p = active_particles; p; p = p->next)
 	{
 		// hack a scale up to keep particles from disapearing
@@ -962,7 +1107,16 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 
 		scale *= texturescalefactor; // johnfitz -- compensate for apparent size of different particle textures
 
+		byte  lit[4];
 		byte *c = (byte *)&d_8to24table[(int)p->color];
+		if (lighting && R_ParticleIsLit (p))
+		{
+			float light[3];
+			R_ParticleLight (p->org, light);
+			for (int k = 0; k < 3; ++k)
+				lit[k] = (byte)((float)c[k] * light[k]);
+			c = lit;
+		}
 
 		vertices[current_vertex].position[0] = p->org[0];
 		vertices[current_vertex].position[1] = p->org[1];

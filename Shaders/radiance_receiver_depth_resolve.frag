@@ -46,6 +46,7 @@ void main()
 	for (int i = 0; i < count; ++i)
 		if (sameFacet(ids[best], normals[best], ids[i], normals[i])) { depth += depths[i]; ++members; }
 	gl_FragDepth = depth / float(max(members, 1));
-	outNormal = vec4(normals[best], 0.0);
+	/* w marks a transmissive material's receiver; it follows the surface kept. */
+	outNormal = vec4(normals[best], texelFetch(receiverNormal, pixel, best).w);
 	outID = ids[best];
 }

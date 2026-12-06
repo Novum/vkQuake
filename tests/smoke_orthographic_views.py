@@ -35,7 +35,7 @@ old = "sc = action == 'a' ? SDL_SCANCODE_F : action == 'v' ? SDL_SCANCODE_V :"
 assert old in shim
 shim = shim.replace(old, "sc = action == '2' ? SDL_SCANCODE_2 : action == '3' ? SDL_SCANCODE_3 : "
                     "action == '4' ? SDL_SCANCODE_4 : action == 'g' ? SDL_SCANCODE_G : "
-                    "action == 'i' ? SDL_SCANCODE_H : action == 'q' ? SDL_SCANCODE_RIGHTBRACKET : "
+                    "action == 'i' ? SDL_SCANCODE_H : action == 'q' ? SDL_SCANCODE_PAGEUP : "
                     "action == 'a' ? SDL_SCANCODE_F : action == 'v' ? SDL_SCANCODE_V :")
 bench.SHIM = shim
 
@@ -70,7 +70,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--binary', type=Path, required=True); p.add_argument('--basedir', type=Path, required=True)
     p.add_argument('--timeout', type=int, default=30); p.add_argument('--validation', action='store_true')
-    args = p.parse_args(); args.width, args.height = 1280, 720; args.binary = args.binary.resolve()
+    args = p.parse_args(); args.width, args.height = smoke.EDITOR_WINDOW; args.binary = args.binary.resolve()
     source = args.basedir.resolve()
     if (source / 'id1').is_dir(): source /= 'id1'
     paks = sorted(q for q in source.iterdir() if re.fullmatch(r'pak\d+\.pak', q.name.lower()))
@@ -99,10 +99,10 @@ def main():
         gesture(b'3d', 'Sector moved')
         os.write(engine.key, b'p')
         gesture(b'i', 'Light created')
-        gesture(b'q', 'Light moved')
-        gesture(b'h', 'Light moved')
-        gesture(b'2j', 'Light moved')
-        gesture(b'q', 'Light moved')
+        gesture(b'q', 'Point entity moved')
+        gesture(b'h', 'Point entity moved')
+        gesture(b'2j', 'Point entity moved')
+        gesture(b'q', 'Point entity moved')
         gesture(b'z', 'Undid change')
         gesture(b'w', 'Redid change')
         output = command('editor_save ortho_views\neditor_open ortho_views')

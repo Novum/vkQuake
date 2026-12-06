@@ -1,0 +1,15 @@
+// The ball a drop of blood is drawn as: Misc/make_blood_model.py
+// Wet and dark, and it lets light through, reddened: a drop with a light
+// behind it glows, and lays red light on what is under it.
+base_color 0.62 0.03 0.03
+specular_roughness 0.08
+specular_ior 1.36
+// the wet highlight is blood, not the white of water
+specular_color 0.7 0.02 0.02
+transmission_weight 0.6
+transmission_color 0.85 0.05 0.03
+// a liquid, not a cloth: what it lets in goes on through it, and none of it comes back
+transmission_scatter_anisotropy 1
+// and gives a very little light of its own, so that it is made out in the dark
+emission_luminance 0.02
+emission_color 0.8 0.04 0.03

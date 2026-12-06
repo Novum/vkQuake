@@ -69,11 +69,13 @@ static int tokenize(const char *p,tokens_t *t) {
         if(p[0]=='/'&&p[1]=='*') {int start=line;p+=2;while(*p&&!(p[0]=='*'&&p[1]=='/')) {if(*p=='\n')line++;p++;}if(!*p){error_at(start,"unterminated comment");return 0;}p+=2;continue;}
         const char *start=p;int at=line;
         if(isalpha((unsigned char)*p)||*p=='_') {while(isalnum((unsigned char)*p)||*p=='_')p++;}
+        else if(*p=='$'&&(isalpha((unsigned char)p[1])||p[1]=='_')) {p++;while(isalnum((unsigned char)*p)||*p=='_')p++;}
         else if(isdigit((unsigned char)*p)||(*p=='.'&&isdigit((unsigned char)p[1]))) {
             char *end; (void)strtod(p,&end); if(end==p){error_at(at,"invalid number");return 0;}p=end;
         } else if(*p=='"'||*p=='\'') {
             char quote=*p++;while(*p&&*p!=quote) {if(*p=='\n'){error_at(at,"newline in literal");return 0;}if(*p=='\\'&&p[1])p++;p++;}
             if(!*p){error_at(at,"unterminated literal");return 0;}p++;
+        } else if(p[0]=='-'&&p[1]=='>') {p+=2;
         } else if(strchr("{}()[];,.+-*/%=!<>|&",*p)) {
             p++;if((*p=='='&&strchr("+-*/%=!<>",p[-1]))||(*p==p[-1]&&strchr("&|+-",*p)))p++;
         } else {error_at(at,"invalid character");return 0;}
@@ -84,9 +86,216 @@ static int tokenize(const char *p,tokens_t *t) {
 static int is_type(const char *s) {return !strcmp(s,"void")||!strcmp(s,"float")||!strcmp(s,"bool")||!strcmp(s,"vector")||!strcmp(s,"string")||!strcmp(s,"entity");}
 static const char *mapped(const char *s) {if(!strcmp(s,"bool"))return "float";if(!strcmp(s,"true"))return "1";if(!strcmp(s,"false"))return "0";return s;}
 static int is_ident(const char *s) {if(!isalpha((unsigned char)*s)&&*s!='_')return 0;for(s++;*s;s++)if(!isalnum((unsigned char)*s)&&*s!='_')return 0;return 1;}
+/* What the script declares for the engine's ECS, written out at the end as
+ * the function the engine calls when the game code is loaded. */
+#define SYSTEM_CAP 64
+#define QUERY_CAP 8
+typedef struct { const char *name,*with[QUERY_CAP],*without[QUERY_CAP]; int nwith,nwithout; } system_t;
+static system_t systems[SYSTEM_CAP]; static int system_count;
+/* A component: its name, and for each field a name and whether it is a
+ * float (f), a vector (v) or an entity (e). */
+#define COMPONENT_CAP 32
+#define FIELD_CAP 32
+typedef struct { const char *name,*fields[FIELD_CAP]; char layout[FIELD_CAP+1]; int nfields,kept; } component_t;
+static component_t components[COMPONENT_CAP]; static int component_count;
+static const component_t *find_component(const char *name) {
+    for(int k=0;k<component_count;k++) if(!strcmp(components[k].name,name)) return &components[k];
+    return NULL;
+}
+/* The word a field starts at, and its kind. A vector's parts are fields of
+ * their own, by QuakeC's spelling: home_x, home_y, home_z. */
+static int find_field(const component_t *c,const char *name,int *word,char *kind) {
+    int at=0;size_t n=strlen(name);
+    for(int k=0;k<c->nfields;k++) {
+        if(!strcmp(c->fields[k],name)) {*word=at;*kind=c->layout[k];return 1;}
+        if(c->layout[k]=='v'&&n>2&&name[n-2]=='_'&&name[n-1]>='x'&&name[n-1]<='z'&&strlen(c->fields[k])==n-2&&!strncmp(c->fields[k],name,n-2)) {
+            *word=at+(name[n-1]-'x');*kind='f';return 1;}
+        at+=c->layout[k]=='v'?3:1;
+    }
+    return 0;
+}
+/* component NAME { float a; vector b; entity c; }  becomes a global that
+ * holds the component's number once the engine has been told of it. */
+static int emit_component(tokens_t *t,size_t *index,FILE *out,int kept) {
+    size_t i=*index;int line=t->items[i].line;component_t c={0};c.kept=kept;
+    if(component_count==COMPONENT_CAP) {error_at(line,"too many components");return 0;}
+    if(i+2>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,"{")) {error_at(line,"expected: component Name { fields }");return 0;}
+    c.name=t->items[i+1].text;i+=3;
+    if(find_component(c.name)) {error_at(line,"two components have the same name");return 0;}
+    while(i<t->count&&strcmp(t->items[i].text,"}")) {
+        const char *type=t->items[i].text;char kind=!strcmp(type,"float")||!strcmp(type,"bool")?'f':!strcmp(type,"vector")?'v':!strcmp(type,"entity")?'e':0;
+        if(!kind) {error_at(t->items[i].line,"a component's fields are float, bool, vector or entity");return 0;}
+        if(i+2>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,";")) {error_at(t->items[i].line,"expected: type name; in a component");return 0;}
+        if(c.nfields==FIELD_CAP) {error_at(t->items[i].line,"a component may have at most 32 fields");return 0;}
+        int word;char other;
+        if(find_field(&c,t->items[i+1].text,&word,&other)) {error_at(t->items[i].line,"two fields of a component have the same name");return 0;}
+        c.fields[c.nfields]=t->items[i+1].text;c.layout[c.nfields++]=kind;i+=3;
+    }
+    if(i>=t->count) {error_at(line,"unterminated component");return 0;}
+    fprintf(out,"float %s ; ",c.name);
+    components[component_count++]=c;*index=i+1;return 1;
+}
+/* e->Name.field, where it is read, becomes a call that fetches it; where it
+ * is assigned, the whole statement becomes a call that stores it:
+ *   e->Name.field = x;    ecs_set_f ( e , Name , 0 , x ) ;
+ *   e->Name.field += x;   ecs_set_f ( e , Name , 0 , ecs_get_f ( e , Name , 0 ) + ( x ) ) ;
+ * The entity is a single name. Returns 0 for an error, 1 if it wrote the
+ * access (a read), 2 if it began an assignment that ends at the statement's
+ * semicolon, where *closing parentheses are still owed. */
+static int emit_access(tokens_t *t,size_t *index,FILE *out,int *closing) {
+    size_t i=*index;int line=t->items[i].line,word;char kind;
+    const char *entity=t->items[i].text;
+    const component_t *c=i+4<t->count?find_component(t->items[i+2].text):NULL;
+    if(!is_ident(entity)||(i&&!strcmp(t->items[i-1].text,"."))) {error_at(line,"the entity before '->' must be a single name");return 0;}
+    if(!c||strcmp(t->items[i+3].text,".")) {error_at(line,"expected: entity->Component.field");return 0;}
+    if(!find_field(c,t->items[i+4].text,&word,&kind)) {error_at(line,"the component has no such field");return 0;}
+    const char *next=i+5<t->count?t->items[i+5].text:"";
+    int assign=!strcmp(next,"=")||!strcmp(next,"+=")||!strcmp(next,"-=")||!strcmp(next,"*=")||!strcmp(next,"/=");
+    if(!strcmp(next,"++")||!strcmp(next,"--")) {error_at(line,"use += 1 or -= 1 on a component's field");return 0;}
+    if(!assign) {fprintf(out,"ecs_get_%c ( %s , %s , %d ) ",kind,entity,c->name,word);*index=i+5;return 1;}
+    if(*closing) {error_at(line,"one assignment to a component's field in a statement");return 0;}
+    fprintf(out,"ecs_set_%c ( %s , %s , %d , ",kind,entity,c->name,word);
+    *closing=1;
+    if(strcmp(next,"=")) {fprintf(out,"ecs_get_%c ( %s , %s , %d ) %c ( ",kind,entity,c->name,word,next[0]);*closing=2;}
+    *index=i+6;return 2;
+}
+/* $name is a number the game remembers by name, the same the dialogue files
+ * test and change. Where it is read it becomes a call that fetches it; where
+ * it is assigned, the whole statement becomes a call that stores it:
+ *   $trust             story_get ( "trust" )
+ *   $trust = x;        story_set ( "trust" , x ) ;
+ *   $trust += x;       story_set ( "trust" , story_get ( "trust" ) + ( x ) ) ;
+ * Returns as emit_access does. */
+static int emit_story(tokens_t *t,size_t *index,FILE *out,int *closing) {
+    size_t i=*index;int line=t->items[i].line;const char *name=t->items[i].text+1;
+    const char *next=i+1<t->count?t->items[i+1].text:"";
+    int assign=!strcmp(next,"=")||!strcmp(next,"+=")||!strcmp(next,"-=")||!strcmp(next,"*=")||!strcmp(next,"/=");
+    if(!strcmp(next,"++")||!strcmp(next,"--")) {error_at(line,"use += 1 or -= 1 on a number the game remembers");return 0;}
+    if(!assign) {fprintf(out,"story_get ( \"%s\" ) ",name);*index=i+1;return 1;}
+    if(*closing) {error_at(line,"one assignment to a component's field or a remembered number in a statement");return 0;}
+    fprintf(out,"story_set ( \"%s\" , ",name);
+    *closing=1;
+    if(strcmp(next,"=")) {fprintf(out,"story_get ( \"%s\" ) %c ( ",name,next[0]);*closing=2;}
+    *index=i+2;return 2;
+}
+/* on NAME { body }  is what the game does when a dialogue file says '@ NAME',
+ * or when a talk begins or ends (dialogue_start, dialogue_end): an ordinary
+ * function the engine finds by its name, with the player as self and whom
+ * they talk with as other. */
+/* persist float name;  persist string name = "x";  A variable that is the same in the next level as it was when this
+ * one was left. It is an ordinary global to the code that uses it; the engine is handed its value as a level is left
+ * (quiver_persist_save) and hands it back as the game code is loaded for the next (quiver_ecs_register). */
+#define PERSIST_CAP 256
+typedef struct { const char *name; char kind; } persist_t;
+static persist_t persists[PERSIST_CAP]; static int persist_count;
+static int emit_persist(tokens_t *t,size_t *index,FILE *out) {
+    size_t i=*index;int line=t->items[i].line;
+    const char *type=i+1<t->count?t->items[i+1].text:"";
+    char kind=!strcmp(type,"float")||!strcmp(type,"bool")?'f':!strcmp(type,"vector")?'v':!strcmp(type,"string")?'s':0;
+    if(!kind) {error_at(line,!strcmp(type,"entity")?"an entity does not go to the next level: persist is for a float, bool, vector or string":"expected: persist float, bool, vector or string name; or persist component Name { fields }");return 0;}
+    if(i+3>=t->count||!is_ident(t->items[i+2].text)) {error_at(line,"expected: persist type name;");return 0;}
+    const char *name=t->items[i+2].text,*after=t->items[i+3].text;
+    if(strcmp(after,";")&&strcmp(after,"=")) {error_at(line,"a persist declaration is one variable, then ';' or '=' and what it begins a new game as");return 0;}
+    if(strlen(name)>=64) {error_at(line,"a persist variable's name is fewer than 64 characters");return 0;}
+    for(int k=0;k<persist_count;k++) if(!strcmp(persists[k].name,name)) {error_at(line,"two persist variables have the same name");return 0;}
+    if(persist_count==PERSIST_CAP) {error_at(line,"too many persist variables");return 0;}
+    /* `var`: a global with a value to begin with is otherwise a constant to the QuakeC compiler, and is left out of saved games. */
+    fprintf(out,"var %s %s ",mapped(type),name);
+    for(i+=3;i<t->count&&strcmp(t->items[i].text,";");i++) {
+        const char *s=t->items[i].text;
+        if(!strcmp(s,"{")||!strcmp(s,",")||!strcmp(s,"(")||s[0]=='$') {error_at(line,"a persist variable begins as a plain value: a number, a vector or a string");return 0;}
+        fprintf(out,"%s ",mapped(s));
+    }
+    if(i==t->count) {error_at(line,"expected ';'");return 0;}
+    fputs("; ",out);
+    persists[persist_count].name=name;persists[persist_count++].kind=kind;
+    *index=i+1;return 1;
+}
+static int emit_on(tokens_t *t,size_t *index,FILE *out,int *output_line) {
+    size_t i=*index;int line=t->items[i].line;
+    if(i+2>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,"{")) {error_at(line,"expected: on name { what to do }");return 0;}
+    fprintf(out,"void ( ) quiver_on_%s = { ",t->items[i+1].text);
+    while(*output_line<t->items[i+2].line) {fputc('\n',out);(*output_line)++;}
+    *index=i+3;return 1;
+}
+/* A list of component names divided by commas, up to a token that ends it. */
+static int parse_names(tokens_t *t,size_t *i,const char **names,int *count,int line) {
+    for(;;) {
+        if(*i>=t->count||!is_ident(t->items[*i].text)) {error_at(line,"expected a component name");return 0;}
+        if(*count==QUERY_CAP) {error_at(line,"a system may name at most 8 components in each list");return 0;}
+        for(int k=0;k<*count;k++) if(!strcmp(names[k],t->items[*i].text)) {error_at(line,"a component is named twice");return 0;}
+        names[(*count)++]=t->items[(*i)++].text;
+        if(*i<t->count&&!strcmp(t->items[*i].text,",")) {(*i)++;continue;}
+        return 1;
+    }
+}
+/* system NAME ( entity E [, float T] ) [with A, B] [without C, D] { body }
+ * becomes an ordinary function of an entity and a time. */
+static int emit_system(tokens_t *t,size_t *index,FILE *out,int *output_line) {
+    size_t i=*index;int line=t->items[i].line;system_t sys={0};
+    if(system_count==SYSTEM_CAP) {error_at(line,"too many systems");return 0;}
+    if(i+4>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,"(")||strcmp(t->items[i+3].text,"entity")||!is_ident(t->items[i+4].text)) {
+        error_at(line,"expected: system name(entity e) or system name(entity e, float time)");return 0;}
+    sys.name=t->items[i+1].text;const char *entity=t->items[i+4].text,*time_name="quiver_system_time";i+=5;
+    for(int k=0;k<system_count;k++) if(!strcmp(systems[k].name,sys.name)) {error_at(line,"two systems have the same name");return 0;}
+    if(i+2<t->count&&!strcmp(t->items[i].text,",")) {
+        if(strcmp(t->items[i+1].text,"float")||!is_ident(t->items[i+2].text)) {error_at(line,"a system's second parameter is its float time");return 0;}
+        time_name=t->items[i+2].text;i+=3;
+    }
+    if(i>=t->count||strcmp(t->items[i].text,")")) {error_at(line,"a system takes an entity and, optionally, a float time");return 0;}
+    i++;
+    if(i<t->count&&!strcmp(t->items[i].text,"with")) {i++;if(!parse_names(t,&i,sys.with,&sys.nwith,line))return 0;}
+    if(i<t->count&&!strcmp(t->items[i].text,"without")) {i++;if(!parse_names(t,&i,sys.without,&sys.nwithout,line))return 0;}
+    for(int a=0;a<sys.nwith;a++)for(int b=0;b<sys.nwithout;b++)if(!strcmp(sys.with[a],sys.without[b])) {error_at(line,"a system asks for a component and refuses the same one");return 0;}
+    if(i>=t->count||strcmp(t->items[i].text,"{")) {error_at(line,"expected 'with', 'without' or the system's body");return 0;}
+    fprintf(out,"void ( entity %s , float %s ) %s = { ",entity,time_name,sys.name);
+    while(*output_line<t->items[i].line) {fputc('\n',out);(*output_line)++;}
+    systems[system_count++]=sys;*index=i+1;return 1;
+}
+static void emit_registration(FILE *out) {
+    if(!system_count&&!component_count&&!persist_count)return;
+    if(persist_count) {
+        /* What the engine calls as a level is left for another. */
+        fprintf(out,"\nvoid ( ) quiver_persist_save = { ");
+        for(int k=0;k<persist_count;k++) fprintf(out,"persist_put_%c ( \"%s\" , %s ) ; ",persists[k].kind,persists[k].name,persists[k].name);
+        fprintf(out,"};");
+    }
+    fprintf(out,"\nvoid ( ) quiver_ecs_register = { ");
+    /* Each variable is what it was when the last level was left, or what it was declared as. */
+    for(int k=0;k<persist_count;k++) fprintf(out,"%s = persist_get_%c ( \"%s\" , %s ) ; ",persists[k].name,persists[k].kind,persists[k].name,persists[k].name);
+    /* Components first: a system may ask for one. */
+    for(int k=0;k<component_count;k++) {
+        fprintf(out,"%s = ecs_component ( \"%s\" , \"%s\" ) ; ",components[k].name,components[k].name,components[k].layout);
+        if(components[k].kept) fprintf(out,"persist_component ( %s ) ; ",components[k].name);
+    }
+    for(int k=0;k<system_count;k++) {
+        fprintf(out,"ecs_system ( \"%s\" , %s , \"",systems[k].name,systems[k].name);
+        for(int a=0;a<systems[k].nwith;a++)fprintf(out,"%s%s",a?" ":"",systems[k].with[a]);
+        fprintf(out,"\" , \"");
+        for(int a=0;a<systems[k].nwithout;a++)fprintf(out,"%s%s",a?" ":"",systems[k].without[a]);
+        fprintf(out,"\" ) ; ");
+    }
+    fprintf(out,"};\n");
+}
 static int emit(tokens_t *t,FILE *out) {
     size_t i=0;int depth=0, output_line=1;
-    fprintf(out,"/* Generated by QuiverScript; semantic checks are performed by FTEQCC. */\nfloat(float x) sin = #60;\nfloat(float x) sqrt = #62;\n");
+    system_count=component_count=persist_count=0;
+    int closing=0,paren=0; /* an assignment to a component's field being written, and the parentheses open inside it */
+    fprintf(out,"/* Generated by QuiverScript; semantic checks are performed by FTEQCC. */\nfloat(float x) sin = #60;\nfloat(float x) sqrt = #62;\n"
+        "void(string name, void(entity e, float t) fn, string with, string without) ecs_system = #0;\n"
+        "float(string name, string layout) ecs_component = #0;\n"
+        "void(entity e, float component) ecs_add = #0;\nvoid(entity e, float component) ecs_remove = #0;\nfloat(entity e, float component) ecs_has = #0;\n"
+        "float(entity e, float component, float word) ecs_get_f = #0;\nentity(entity e, float component, float word) ecs_get_e = #0;\n"
+        "vector(entity e, float component, float word) ecs_get_v = #0;\n"
+        "void(entity e, float component, float word, float value) ecs_set_f = #0;\nvoid(entity e, float component, float word, entity value) ecs_set_e = #0;\n"
+        "void(entity e, float component, float word, vector value) ecs_set_v = #0;\n"
+        "float(entity player, entity with, string file, string node) dialogue_start = #0;\nfloat(entity player) dialogue_active = #0;\n"
+        "void(entity player) dialogue_end = #0;\nfloat(string name) story_get = #0;\nvoid(string name, float value) story_set = #0;\n"
+        "float(string name, float otherwise) persist_get_f = #0;\nvector(string name, vector otherwise) persist_get_v = #0;\n"
+        "string(string name, string otherwise) persist_get_s = #0;\nvoid(string name, float value) persist_put_f = #0;\n"
+        "void(string name, vector value) persist_put_v = #0;\nvoid(string name, string value) persist_put_s = #0;\n"
+        "void(float component) persist_component = #0;\n"
+        "float(entity e, string names) character_tell = #0;\nstring(entity e) character_name = #0;\n");
     if (!source_name || strpbrk(source_name, "()\r\n")) { error_at(1,"source filename contains unsupported characters"); return 0; }
     fprintf(out,"#pragma file(%s)\n#pragma line(1)\n",source_name);
     while(i<t->count) {
@@ -95,6 +304,27 @@ static int emit(tokens_t *t,FILE *out) {
         if (!strcmp(s,"struct") || !strcmp(s,"class") || !strcmp(s,"switch") ||
             !strcmp(s,"case") || !strcmp(s,"[") || !strcmp(s,"]")) {
             error_at(line,"unsupported QuiverScript construct"); return 0;
+        }
+        if(depth==0 && !strcmp(s,"system")) {if(!emit_system(t,&i,out,&output_line))return 0;depth=1;continue;}
+        if(depth==0 && !strcmp(s,"component")) {if(!emit_component(t,&i,out,0))return 0;continue;}
+        if(depth==0 && !strcmp(s,"persist")) {
+            if(i+1<t->count && !strcmp(t->items[i+1].text,"component")) {i++;if(!emit_component(t,&i,out,1))return 0;}
+            else if(!emit_persist(t,&i,out)) return 0;
+            continue;
+        }
+        if(depth==0 && !strcmp(s,"on") && i+1<t->count && is_ident(t->items[i+1].text) && !is_type(s)) {if(!emit_on(t,&i,out,&output_line))return 0;depth=1;continue;}
+        if(s[0]=='$') {
+            if(depth==0) {error_at(line,"a number the game remembers is used inside a function");return 0;}
+            int did=emit_story(t,&i,out,&closing);if(!did)return 0;if(did==2)paren=0;continue;
+        }
+        if(depth>0 && i+1<t->count && !strcmp(t->items[i+1].text,"->")) {int did=emit_access(t,&i,out,&closing);if(!did)return 0;if(did==2)paren=0;continue;}
+        if(!strcmp(s,"->")) {error_at(line,"the entity before '->' must be a single name");return 0;}
+        if(closing) {
+            /* The value assigned runs to the semicolon that ends the statement. */
+            if(!strcmp(s,"(")) paren++;
+            else if(!strcmp(s,")")) {if(!paren){error_at(line,"an assignment to a component's field is a statement of its own");return 0;}paren--;}
+            else if(!strcmp(s,"{")||!strcmp(s,"}")) {error_at(line,"expected ';' after an assignment to a component's field");return 0;}
+            else if(!strcmp(s,";")&&!paren) {fprintf(out,closing==2?") ) ; ":") ; ");closing=0;i++;continue;}
         }
         if(depth==0 && is_type(s) && i+2<t->count && is_ident(t->items[i+1].text) && !strcmp(t->items[i+2].text,"(")) {
             const char *type=mapped(s),*name=t->items[i+1].text;size_t j=i+3;int paren=1;
@@ -110,13 +340,19 @@ static int emit(tokens_t *t,FILE *out) {
         if(!strcmp(s,"}")) {if(!depth){error_at(line,"unexpected '}'");return 0;}depth--;fprintf(out,depth?"} ":"}; ");i++;continue;}
         if(depth==0 && !is_type(s)) {error_at(line,"expected a typed function or global declaration");return 0;}
         if(depth==0) {
-            /* Emit module-level declaration through its terminating semicolon. */
-            while(i<t->count&&strcmp(t->items[i].text,";")) {if(!strcmp(t->items[i].text,"{")){error_at(line,"invalid global declaration");return 0;}fprintf(out,"%s ",mapped(t->items[i++].text));}
+            /* Emit module-level declaration through its terminating semicolon. One with a value to begin with is
+             * marked `var`: to the QuakeC compiler it is otherwise a constant, which a saved game leaves out, and
+             * a script that had changed it would find it back at its first value after a load. */
+            for(size_t j=i;j<t->count&&strcmp(t->items[j].text,";");j++) if(!strcmp(t->items[j].text,"=")) {fputs("var ",out);break;}
+            while(i<t->count&&strcmp(t->items[i].text,";")) {if(!strcmp(t->items[i].text,"{")){error_at(line,"invalid global declaration");return 0;}
+                if(t->items[i].text[0]=='$'){error_at(line,"a number the game remembers is used inside a function");return 0;}
+                fprintf(out,"%s ",mapped(t->items[i++].text));}
             if(i==t->count){error_at(line,"expected ';'");return 0;}fputs("; ",out);i++;continue;
         }
         fprintf(out,"%s ",mapped(s));i++;
     }
     if(depth){error_at(t->count?t->items[t->count-1].line:1,"unterminated function body");return 0;}
+    emit_registration(out);
     return !ferror(out);
 }
 static int transpile(const char *input,const char *output) {
@@ -128,12 +364,19 @@ static int transpile(const char *input,const char *output) {
     if(!ok)remove(output);
  done:if(out)fclose(out);free(src);free_tokens(&tokens);return ok;
 }
+/* The compiler's optimisations are off but for four that it has on by
+ * default itself and that leave fewer instructions to run: an assignment in
+ * one instruction rather than two, if (!x) in one, a float parameter stored
+ * as one float rather than a vector, and arithmetic on constants done now.
+ * The others shrink the file by stripping names a debugger or an error
+ * message wants. */
+#define QCC_FLAGS "-O0","-Ot","-Oi","-Op","-Oa"
 static int run_qcc(const char *qcc,const char *src) {
 #ifdef _WIN32
     char cwd[PATH_CAP]; if (!_getcwd(cwd,sizeof(cwd)) || _chdir(src)) return 0;
-    const char *args[]={qcc,"-O0",NULL}; intptr_t status=_spawnv(_P_WAIT,qcc,args); _chdir(cwd); return status==0;
+    const char *args[]={qcc,QCC_FLAGS,NULL}; intptr_t status=_spawnv(_P_WAIT,qcc,args); _chdir(cwd); return status==0;
 #else
-    pid_t child=fork();if(child<0){perror("fork");return 0;}if(!child){if(chdir(src)){perror(src);_exit(127);}execl(qcc,qcc,"-O0",(char*)NULL);perror(qcc);_exit(127);}
+    pid_t child=fork();if(child<0){perror("fork");return 0;}if(!child){if(chdir(src)){perror(src);_exit(127);}execl(qcc,qcc,QCC_FLAGS,(char*)NULL);perror(qcc);_exit(127);}
     int status;while(waitpid(child,&status,0)<0)if(errno!=EINTR){perror("waitpid");return 0;}return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 #endif
 }

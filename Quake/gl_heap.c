@@ -95,6 +95,7 @@ typedef struct glheap_s
 	page_index_t		 num_masks_per_segment;
 	glheapsegment_t	   **segments;
 	uint64_t			 dedicated_alloc_bytes;
+	VkDeviceSize		 limit_bytes; // GL_HeapSetLimit: device memory GL_HeapTryAllocate will not go past, 0 for none
 	glheapstats_t		 stats;
 } glheap_t;
 
@@ -149,6 +150,11 @@ typedef struct glheapallocation_s
 #define TRACE_LOG(...)
 #endif
 
+VkDeviceSize GL_HeapGetDeviceBytes (glheap_t *heap)
+{
+	return (VkDeviceSize)heap->num_segments * heap->segment_size + heap->dedicated_alloc_bytes;
+}
+
 /*
 ===============
 GL_HeapMarkBlockFree
@@ -195,8 +201,11 @@ static qboolean GL_HeapIsBlockFree (glheap_t *heap, glheapsegment_t *segment, ui
 GL_CreateHeapSegment
 ===============
 */
-static glheapsegment_t *GL_CreateHeapSegment (glheap_t *heap, atomic_uint32_t *num_allocations)
+static glheapsegment_t *GL_CreateHeapSegment (glheap_t *heap, atomic_uint32_t *num_allocations, qboolean fatal)
 {
+	if (!fatal && heap->limit_bytes && GL_HeapGetDeviceBytes (heap) + heap->segment_size > heap->limit_bytes)
+		return NULL;
+
 	glheapsegment_t *segment = (glheapsegment_t *)Mem_Alloc (sizeof (glheapsegment_t));
 
 	// If device addresses are needed, set the appropriate flag (for acceleration structure buffers)
@@ -213,7 +222,13 @@ static glheapsegment_t *GL_CreateHeapSegment (glheap_t *heap, atomic_uint32_t *n
 	memory_allocate_info.allocationSize = heap->segment_size;
 	memory_allocate_info.memoryTypeIndex = heap->memory_type_index;
 
-	R_AllocateVulkanMemory (&segment->memory, &memory_allocate_info, heap->memory_type, num_allocations);
+	if (fatal)
+		R_AllocateVulkanMemory (&segment->memory, &memory_allocate_info, heap->memory_type, num_allocations);
+	else if (R_TryAllocateVulkanMemory (&segment->memory, &memory_allocate_info, heap->memory_type, num_allocations) != VK_SUCCESS)
+	{
+		Mem_Free (segment);
+		return NULL;
+	}
 	if (segment->memory.handle != VK_NULL_HANDLE)
 		GL_SetObjectName ((uint64_t)segment->memory.handle, VK_OBJECT_TYPE_DEVICE_MEMORY, heap->name);
 
@@ -641,10 +656,13 @@ void GL_HeapDestroy (glheap_t *heap, atomic_uint32_t *num_allocations)
 
 /*
 ===============
-GL_HeapAllocate
+GL_HeapAllocateOrFail
+
+With `fatal` an allocation the device refuses ends in Sys_Error; without, it
+returns NULL and leaves the heap as it was.
 ===============
 */
-glheapallocation_t *GL_HeapAllocate (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations)
+static glheapallocation_t *GL_HeapAllocateOrFail (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations, qboolean fatal)
 {
 	TRACE_LOG ("Allocating %" PRIu64 " bytes with alignment %" PRIu64 "\n", size, alignment);
 	assert (size > 0);
@@ -680,8 +698,11 @@ glheapallocation_t *GL_HeapAllocate (glheap_t *heap, VkDeviceSize size, VkDevice
 		{
 			if (mask_page_offset == num_segments)
 			{
+				glheapsegment_t *segment = GL_CreateHeapSegment (heap, num_allocations, fatal);
+				if (!segment)
+					break;
 				heap->segments = Mem_Realloc (heap->segments, sizeof (glheapsegment_t *) * (num_segments + 1));
-				heap->segments[mask_page_offset] = GL_CreateHeapSegment (heap, num_allocations);
+				heap->segments[mask_page_offset] = segment;
 				++heap->stats.num_blocks_free;
 				++heap->num_segments;
 			}
@@ -694,26 +715,113 @@ glheapallocation_t *GL_HeapAllocate (glheap_t *heap, VkDeviceSize size, VkDevice
 			}
 		}
 
-		Sys_Error ("GL_HeapAllocate failed to allocate");
+		if (fatal)
+			Sys_Error ("GL_HeapAllocate failed to allocate");
+		if (alloc_info.is_small_alloc)
+			--heap->stats.num_small_allocations;
+		else
+			--heap->stats.num_block_allocations;
+		goto failed;
 	}
 	else
 	{
-		++heap->stats.num_dedicated_allocations;
-		heap->dedicated_alloc_bytes += allocation->size;
-		allocation->alloc_type = ALLOC_TYPE_DEDICATED;
-		allocation->memory = Mem_Alloc (sizeof (vulkan_memory_t));
-
 		ZEROED_STRUCT (VkMemoryAllocateInfo, memory_allocate_info);
 		memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 		memory_allocate_info.allocationSize = size;
 		memory_allocate_info.memoryTypeIndex = heap->memory_type_index;
 
-		R_AllocateVulkanMemory (allocation->memory, &memory_allocate_info, heap->memory_type, num_allocations);
+		if (!fatal && heap->limit_bytes && GL_HeapGetDeviceBytes (heap) + size > heap->limit_bytes)
+			goto failed;
+		allocation->alloc_type = ALLOC_TYPE_DEDICATED;
+		allocation->memory = Mem_Alloc (sizeof (vulkan_memory_t));
+		if (fatal)
+			R_AllocateVulkanMemory (allocation->memory, &memory_allocate_info, heap->memory_type, num_allocations);
+		else if (R_TryAllocateVulkanMemory (allocation->memory, &memory_allocate_info, heap->memory_type, num_allocations) != VK_SUCCESS)
+		{
+			Mem_Free (allocation->memory);
+			goto failed;
+		}
+		++heap->stats.num_dedicated_allocations;
+		heap->dedicated_alloc_bytes += allocation->size;
 		if (allocation->memory->handle != VK_NULL_HANDLE)
 			GL_SetObjectName ((uint64_t)allocation->memory->handle, VK_OBJECT_TYPE_DEVICE_MEMORY, heap->name);
 	}
 
 	return allocation;
+
+failed:
+	--heap->stats.num_allocations;
+	heap->stats.num_bytes_allocated -= size;
+	Mem_Free (allocation);
+	return NULL;
+}
+
+/*
+===============
+GL_HeapAllocate
+===============
+*/
+glheapallocation_t *GL_HeapAllocate (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations)
+{
+	return GL_HeapAllocateOrFail (heap, size, alignment, num_allocations, true);
+}
+
+/*
+===============
+GL_HeapTryAllocate
+
+NULL when the device has no memory for it, or when it would take the heap past
+the limit set with GL_HeapSetLimit.
+===============
+*/
+glheapallocation_t *GL_HeapTryAllocate (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations)
+{
+	return GL_HeapAllocateOrFail (heap, size, alignment, num_allocations, false);
+}
+
+/*
+===============
+GL_HeapSetLimit
+===============
+*/
+void GL_HeapSetLimit (glheap_t *heap, VkDeviceSize limit_bytes)
+{
+	heap->limit_bytes = limit_bytes;
+}
+
+/*
+===============
+GL_HeapTrim
+
+Gives the segments nothing is allocated from back to the device. Returns how
+many there were.
+===============
+*/
+uint32_t GL_HeapTrim (glheap_t *heap, atomic_uint32_t *num_allocations)
+{
+	uint32_t freed = 0;
+	for (uint32_t i = heap->num_segments; i-- > 0;)
+	{
+		glheapsegment_t *segment = heap->segments[i];
+		if (segment->num_pages_allocated != 0)
+			continue;
+		R_FreeVulkanMemory (&segment->memory, num_allocations);
+		Mem_Free (segment->page_hdrs);
+		Mem_Free (segment->small_alloc_links);
+		Mem_Free (segment->small_alloc_masks);
+		for (int k = 0; k < NUM_BLOCK_SIZE_CLASSES; ++k)
+		{
+			Mem_Free (segment->free_blocks_bitfields[k]);
+			Mem_Free (segment->free_blocks_skip_bitfields[k]);
+		}
+		Mem_Free (segment);
+		memmove (&heap->segments[i], &heap->segments[i + 1], (heap->num_segments - i - 1) * sizeof (glheapsegment_t *));
+		--heap->num_segments;
+		// A segment nothing is allocated from is one free block.
+		--heap->stats.num_blocks_free;
+		++freed;
+	}
+	return freed;
 }
 
 /*

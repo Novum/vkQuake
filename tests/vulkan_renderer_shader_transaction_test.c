@@ -8,6 +8,14 @@ cvar_t r_ssao;
 static unsigned calls, fail_at, serial, live;
 static bool handles[256], optional[256];
 
+/* OpenPBR materials are outside these transactions. */
+void OpenPBR_Init (void) {}
+void OpenPBR_CreateDeviceObjects (void) {}
+void OpenPBR_LatchPipelines (void) {}
+qboolean OpenPBR_PipelineVariants (void) { return false; }
+qboolean OpenPBR_Active (void) { return false; }
+VkDescriptorSetLayout OpenPBR_SetLayout (void) { return VK_NULL_HANDLE; }
+VkDescriptorSet OpenPBR_TextureSet (const struct gltexture_s *texture) { (void)texture; return VK_NULL_HANDLE; }
 void Sys_Printf (const char *format, ...) { (void)format; }
 void GL_SetObjectName (uint64_t object, VkObjectType type, const char *name)
 {

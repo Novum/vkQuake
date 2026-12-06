@@ -4,6 +4,7 @@
 #include "radiance_receiver_layouts.h"
 #include "radiance_receiver_model.h"
 #include "radiance_receiver_light.h"
+#include "radiance_split.h"
 typedef struct {
 	VkDevice device;
 	rc_receiver_targets_t targets;
@@ -14,6 +15,7 @@ typedef struct {
 	uint32_t filter_group;
 	rc_receiver_model_pipelines_t models;
 	rc_receiver_light_t light; /* device is null unless the slot asked for it */
+	rc_split_pipelines_t split; /* r_radiance 2; device is null unless requested */
 } rc_receiver_resources_t;
 /* Every Vk*CreateInfo and shader module is borrowed only during creation.
  * The prepass infos target the private pass; forward infos target a compatible

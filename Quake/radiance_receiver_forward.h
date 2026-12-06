@@ -4,6 +4,7 @@
 #define RC_RECEIVER_FORWARD_HASH_SEED UINT64_C(14695981039346656037)
 typedef struct rc_receiver_forward_material_s {
 	VkDescriptorSet lightmap_set, fullbright_set, reuse_set;
+	VkDescriptorSet openpbr_set; /* set 7 when the forward layout has one, else VK_NULL_HANDLE */
 	float fog_color[3], fog_density, alpha;
 	bool fullbright;
 } rc_receiver_forward_material_t;

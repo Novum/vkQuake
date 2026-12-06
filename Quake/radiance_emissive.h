@@ -27,7 +27,8 @@ bool Radiance_BuildEmissiveLightsCached(radiance_emissive_cache_t *cache, rc_sce
  * texture emission is not counted twice by cascade hits. */
 bool Radiance_BuildEmissiveLightsCachedFiltered(radiance_emissive_cache_t *cache, rc_scene_t *scene,
 	uint32_t static_count, const radiance_material_atlas_t *atlas, uint64_t atlas_revision,
-	bool scene_rebuilt, bool dynamic_changed, const uint8_t *represented_materials, const float camera[3],
+	bool scene_rebuilt, bool dynamic_changed, const uint8_t *represented_materials,
+	const double (*precomputed_colors)[3], const float camera[3],
 	radiance_light_t *out, size_t capacity, radiance_emissive_stats_t *stats, bool *changed);
 
 /* Uses scene material IDs and the collector's actual emission atlas. Output

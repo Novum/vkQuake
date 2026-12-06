@@ -47,6 +47,14 @@ bool QSM_FindBSPXLump (const void *bsp, size_t bsp_bytes, const void **lump, siz
 	char *error, size_t error_size);
 bool QSM_AttachBSPX (const void *bsp, size_t bsp_bytes, const void *lump, size_t lump_bytes,
 	uint8_t **output, size_t *output_bytes, char *error, size_t error_size);
+/* The same for any other BSPX lump, by its name of 1 to 23 characters. The
+ * lump's contents are the caller's to check. Attaching replaces a lump of
+ * that name, or with zero bytes removes it; every other lump is kept.
+ * Finding one that is not there succeeds with a NULL lump. */
+bool QSM_FindNamedBSPXLump (const void *bsp, size_t bsp_bytes, const char *name, const void **lump, size_t *lump_bytes,
+	char *error, size_t error_size);
+bool QSM_AttachNamedBSPX (const void *bsp, size_t bsp_bytes, const char *name, const void *lump, size_t lump_bytes,
+	uint8_t **output, size_t *output_bytes, char *error, size_t error_size);
 
 /* Collision is independent of Radiance and remains active on dedicated
  * servers and with classic lighting. Sweeps use actual triangle geometry. */

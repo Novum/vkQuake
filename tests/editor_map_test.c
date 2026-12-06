@@ -16,6 +16,35 @@ static void bounds(const editor_map_brush_t *b, const double *lo, const double *
     }
 }
 
+static void point_groups(void)
+{
+    editor_map_t m={0};size_t a,b,c,brush_entity;double out[3];
+    const double pa[3]={0,0,0},pb[3]={100,50,25},pc[3]={-8,-8,-8},delta[3]={16,-16,32},lo[3]={0,0,0},hi[3]={64,64,64};
+    assert(EditorMap_Init(&m));assert(EditorMap_AddLight(&m,pa,&a)&&EditorMap_AddLight(&m,pb,&b)&&EditorMap_AddLight(&m,pc,&c));
+    assert(EditorMap_AddEntity(&m,"func_wall",&brush_entity)&&EditorMap_AddBox(&m,brush_entity,lo,hi,"stone1",NULL));
+    /* Listed entities move together, once each; the others stay. */
+    const size_t two[]={c,a,c};
+    assert(EditorMap_TranslatePoints(&m,two,3,delta));
+    assert(EditorMap_GetPointOrigin(&m,a,out)&&out[0]==16&&out[1]==-16&&out[2]==32);
+    assert(EditorMap_GetPointOrigin(&m,c,out)&&out[0]==8&&out[1]==-24&&out[2]==24);
+    assert(EditorMap_GetPointOrigin(&m,b,out)&&out[0]==100&&out[1]==50&&out[2]==25);
+    /* One bad entry, a bad amount or a result out of range changes nothing. */
+    const size_t with_world[]={a,0},with_brush[]={a,brush_entity},beyond[]={a,99},fine[]={a,b};
+    const double nan_delta[3]={0,NAN,0},huge[3]={EDITOR_MAP_POINT_COORD_LIMIT,0,0};
+    assert(!EditorMap_TranslatePoints(&m,with_world,2,delta)&&!EditorMap_TranslatePoints(&m,with_brush,2,delta)&&!EditorMap_TranslatePoints(&m,beyond,2,delta));
+    assert(!EditorMap_TranslatePoints(&m,fine,2,nan_delta)&&!EditorMap_TranslatePoints(&m,fine,2,huge)&&!EditorMap_TranslatePoints(&m,fine,2,NULL)&&!EditorMap_TranslatePoints(&m,NULL,2,delta));
+    assert(EditorMap_GetPointOrigin(&m,a,out)&&out[0]==16&&EditorMap_GetPointOrigin(&m,b,out)&&out[0]==100);
+    assert(EditorMap_TranslatePoints(&m,NULL,0,delta));
+    /* Removing several keeps the rest in order; the worldspawn cannot go. */
+    const size_t bad[]={b,0},gone[]={a,c,a};size_t count=m.num_entities;
+    assert(!EditorMap_RemoveEntities(&m,bad,2)&&!EditorMap_RemoveEntities(&m,beyond,2)&&!EditorMap_RemoveEntities(&m,NULL,1)&&m.num_entities==count);
+    assert(EditorMap_RemoveEntities(&m,gone,3)&&m.num_entities==count-2);
+    assert(!strcmp(EditorMap_GetProperty(&m.entities[0],"classname"),"worldspawn"));
+    assert(EditorMap_GetPointOrigin(&m,1,out)&&out[0]==100); /* b moved down to 1 */
+    assert(!strcmp(EditorMap_GetProperty(&m.entities[2],"classname"),"func_wall")&&m.entities[2].num_brushes==1);
+    assert(EditorMap_RemoveEntities(&m,NULL,0)&&m.num_entities==count-2);
+    EditorMap_Free(&m);
+}
 static void point_entities(void)
 {
     editor_map_t m={0},loaded={0};double p[3]={24,-32,96},delta[3]={16,16,0},out[3];size_t light,duplicate;
@@ -151,6 +180,7 @@ static void model_entities(void)
 
 int main(void)
 {
+    point_groups();
     point_entities();
     light_colors();
     model_entities();

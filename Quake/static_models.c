@@ -171,15 +171,26 @@ static bool QSM_BSPXLumps (const uint8_t *bsp, size_t bytes, size_t *base, qsm_x
 	}
 	*lumps=out;*count=n;return true;
 }
-bool QSM_FindBSPXLump (const void *bsp, size_t bsp_bytes, const void **lump, size_t *lump_bytes,
+/* A BSPX lump name: 1 to 23 characters, so that it is terminated in its 24 bytes. */
+static bool QSM_ValidLumpName (const char *name)
+{
+	size_t length=name?strlen(name):0;
+	return length>0 && length<24;
+}
+bool QSM_FindNamedBSPXLump (const void *bsp, size_t bsp_bytes, const char *name, const void **lump, size_t *lump_bytes,
 	char *error, size_t size)
 {
-	if (!lump || !lump_bytes) return QSM_Error(error,size,"Invalid BSPX output");
+	if (!lump || !lump_bytes || !QSM_ValidLumpName(name)) return QSM_Error(error,size,"Invalid BSPX output");
 	size_t base; qsm_xlump_t *all;uint32_t count;
 	if (!QSM_BSPXLumps(bsp,bsp_bytes,&base,&all,&count,error,size)) return false;
 	*lump=NULL;*lump_bytes=0;
-	for(uint32_t i=0;i<count;++i) if (!strncmp(all[i].name,QSM_LUMP_NAME,24)) {*lump=all[i].data;*lump_bytes=all[i].bytes;}
+	for(uint32_t i=0;i<count;++i) if (!strncmp(all[i].name,name,24)) {*lump=all[i].data;*lump_bytes=all[i].bytes;}
 	free(all);return true;
+}
+bool QSM_FindBSPXLump (const void *bsp, size_t bsp_bytes, const void **lump, size_t *lump_bytes,
+	char *error, size_t size)
+{
+	return QSM_FindNamedBSPXLump(bsp,bsp_bytes,QSM_LUMP_NAME,lump,lump_bytes,error,size);
 }
 bool QSM_AttachBSPX (const void *bsp, size_t bsp_bytes, const void *lump, size_t lump_bytes,
 	uint8_t **output, size_t *output_bytes, char *error, size_t size)
@@ -189,13 +200,20 @@ bool QSM_AttachBSPX (const void *bsp, size_t bsp_bytes, const void *lump, size_t
 	qsm_data_t check={0};
 	if (lump_bytes && !QSM_Decode(&check,lump,lump_bytes,error,size)) return false;
 	QSM_Free(&check);
+	return QSM_AttachNamedBSPX(bsp,bsp_bytes,QSM_LUMP_NAME,lump,lump_bytes,output,output_bytes,error,size);
+}
+bool QSM_AttachNamedBSPX (const void *bsp, size_t bsp_bytes, const char *name, const void *lump, size_t lump_bytes,
+	uint8_t **output, size_t *output_bytes, char *error, size_t size)
+{
+	if (!output || !output_bytes || (!lump && lump_bytes) || lump_bytes>INT_MAX || !QSM_ValidLumpName(name))
+		return QSM_Error(error,size,"Invalid BSPX attachment");
 	size_t base; qsm_xlump_t *all;uint32_t count;
 	if (!QSM_BSPXLumps(bsp,bsp_bytes,&base,&all,&count,error,size)) return false;
 	if (bsp_bytes>base && (bsp_bytes-base<4 || memcmp((const uint8_t *)bsp+base,"BSPX",4)))
 		for (size_t i=base;i<bsp_bytes;++i) if (((const uint8_t *)bsp)[i])
 			{free(all);return QSM_Error(error,size,"Unknown trailing BSP data; original preserved");}
 	uint32_t kept=0;
-	for(uint32_t i=0;i<count;++i) if (strncmp(all[i].name,QSM_LUMP_NAME,24)) all[kept++]=all[i];
+	for(uint32_t i=0;i<count;++i) if (strncmp(all[i].name,name,24)) all[kept++]=all[i];
 	uint32_t total_lumps=kept+(lump_bytes?1u:0u);
 	if(total_lumps>BSPX_MAX_LUMPS) {free(all);return QSM_Error(error,size,"Too many BSPX lumps");}
 	uint64_t total=base+(total_lumps?8+(uint64_t)total_lumps*32:0);
@@ -211,7 +229,7 @@ bool QSM_AttachBSPX (const void *bsp, size_t bsp_bytes, const void *lump, size_t
 		for(uint32_t i=0;i<total_lumps;++i) {
 			uint8_t *entry=out+base+8+(size_t)i*32;
 			const void *data=i<kept?all[i].data:lump;size_t length=i<kept?all[i].bytes:lump_bytes;
-			if(i<kept) memcpy(entry,all[i].name,24);else memcpy(entry,QSM_LUMP_NAME,sizeof(QSM_LUMP_NAME));
+			if(i<kept) memcpy(entry,all[i].name,24);else memcpy(entry,name,strlen(name)+1);
 			QSM_Write32(entry+24,(uint32_t)offset);QSM_Write32(entry+28,(uint32_t)length);
 			if(length) memcpy(out+offset,data,length);
 			offset=(offset+length+3)&~(size_t)3;

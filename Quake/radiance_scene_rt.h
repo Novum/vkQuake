@@ -41,6 +41,7 @@ typedef struct {
     uint32_t dynamic_updates, tlas_updates;
     uint64_t geometry_epoch;
     uint32_t static_triangles, dynamic_triangles, instance_count, refits;
+    VkGeometryFlagsKHR dynamic_flags; /* of the dynamic BLAS as built */
     VkDeviceAddress aligned_scratch;
     bool geometry_ready, geometry_recorded, recorded_refit;
 } rc_scene_rt_frame_t;

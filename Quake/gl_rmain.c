@@ -22,7 +22,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_main.c
 
 #include "quakedef.h"
+#include "sv_mannequin.h"
+#include "sv_humanoid.h"
 #include "r_ssao.h"
+#include "r_godrays.h"
 #include "radiance_receiver_capture.h"
 #include "radiance_receiver_model.h"
 #include "radiance_receiver_frame.h"
@@ -75,6 +78,8 @@ cvar_t scr_speeds = {"scr_speeds", "0", CVAR_NONE};
 cvar_t r_pos = {"r_pos", "0", CVAR_NONE};
 cvar_t r_fullbright = {"r_fullbright", "0", CVAR_NONE};
 cvar_t r_lightmap = {"r_lightmap", "0", CVAR_NONE};
+/* Debug: take a screenshot after this many rendered frames, once. 0 is off. */
+cvar_t r_screenshot_after = {"r_screenshot_after", "0", CVAR_NONE};
 cvar_t r_wateralpha = {"r_wateralpha", "1", CVAR_ARCHIVE_GAME};
 cvar_t r_oit = {"r_oit", "1", CVAR_ARCHIVE};
 cvar_t r_dynamic = {"r_dynamic", "1", CVAR_ARCHIVE};
@@ -194,7 +199,16 @@ qboolean R_CullModelForEntity (entity_t *e)
 	}
 
 	scalefactor = R_EntityModelScale (e);
-	if (scalefactor != 1.0f)
+	float stretch[3];
+	if (R_EntityStretch (e, stretch))
+	{
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			mins[axis] = e->origin[axis] + scalefactor * stretch[axis] * minbounds[axis];
+			maxs[axis] = e->origin[axis] + scalefactor * stretch[axis] * maxbounds[axis];
+		}
+	}
+	else if (scalefactor != 1.0f)
 	{
 		VectorMA (e->origin, scalefactor, minbounds, mins);
 		VectorMA (e->origin, scalefactor, maxbounds, maxs);
@@ -1169,6 +1183,70 @@ static void R_ShowBoundingBoxes (cb_context_t *cbx)
 
 /*
 ===============
+R_ShowMannequin
+
+The free mannequin the server is running: its bones as a stick figure, drawn
+in the world for whoever is there to see it.
+===============
+*/
+static void R_ShowMannequin (cb_context_t *cbx)
+{
+	if (!SV_Mannequin_Active ()) return;
+	R_BeginDebugUtilsLabel (cbx, "mannequin");
+	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.debug_lines_pipeline[cbx->pipeline_variant]);
+	const int joints = SV_Mannequin_JointCount ();
+	for (int j = 1; j < joints; ++j)
+	{
+		const int	parent = SV_Mannequin_JointParent (j);
+		vec3_t		a, b;
+		if (parent < 0) continue;
+		SV_Mannequin_JointPosition (parent, a);
+		SV_Mannequin_JointPosition (j, b);
+		VkBuffer	   vertex_buffer;
+		VkDeviceSize   vertex_buffer_offset;
+		basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (2 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
+		R_FillDebugVertex (&vertices[0], a, 0xff7fbf3fu);
+		R_FillDebugVertex (&vertices[1], b, 0xff7fbf3fu);
+		vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &vertex_buffer, &vertex_buffer_offset);
+		vulkan_globals.vk_cmd_draw (cbx->cb, 2, 1, 0, 0);
+	}
+	R_EndDebugUtilsLabel (cbx);
+}
+
+/*
+===============
+R_ShowHumanoid
+
+The articulated humanoid the server is running: its links as a stick figure,
+drawn in the world for whoever is there to see it.
+===============
+*/
+static void R_ShowHumanoid (cb_context_t *cbx)
+{
+	if (!SV_Humanoid_Active ()) return;
+	R_BeginDebugUtilsLabel (cbx, "humanoid");
+	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.debug_lines_pipeline[cbx->pipeline_variant]);
+	const int links = SV_Humanoid_LinkCount ();
+	for (int j = 1; j < links; ++j)
+	{
+		const int	parent = SV_Humanoid_LinkParent (j);
+		vec3_t		a, b;
+		if (parent < 0) continue;
+		SV_Humanoid_LinkPosition (parent, a);
+		SV_Humanoid_LinkPosition (j, b);
+		VkBuffer	   vertex_buffer;
+		VkDeviceSize   vertex_buffer_offset;
+		basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (2 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
+		R_FillDebugVertex (&vertices[0], a, 0xffff7f3fu);
+		R_FillDebugVertex (&vertices[1], b, 0xffff7f3fu);
+		vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &vertex_buffer, &vertex_buffer_offset);
+		vulkan_globals.vk_cmd_draw (cbx->cb, 2, 1, 0, 0);
+	}
+	R_EndDebugUtilsLabel (cbx);
+}
+
+/*
+===============
 R_ShowPointFile
 ===============
 */
@@ -1314,12 +1392,15 @@ static bool RCExperimentalCaptureView (rc_experimental_view_t *out)
 	params->ndc_transform[3]=-1.0f-params->viewport[1]*params->ndc_transform[1];
 	pending.texture_filter=r_radiance_receiver_filter.value>0;
 	pending.checkerboard=r_radiance_checkerboard.value>0 && params->divisor>1;
+	/* Split cascades have their own indirect blur, in their own world spacing;
+	 * it shares the filter passes but not the probe field's strength. */
+	const float split_blur=R_RadianceSplitBlur();
 	pending.smooth_indirect=pending.texture_filter &&
 		(!isfinite(r_radiance_bounce_gain.value) || r_radiance_bounce_gain.value>0) &&
-		isfinite(r_radiance_probe_gaussian.value) && r_radiance_probe_gaussian.value>0;
+		((isfinite(r_radiance_probe_gaussian.value) && r_radiance_probe_gaussian.value>0) || split_blur>0);
 	R_RadianceShadowParameters(pending.shadow_parameters);
 	pending.shadow_filter_radius=R_RadianceShadowFilterRadius();
-	const float gaussian=r_radiance_probe_gaussian.value,shadow=pending.shadow_parameters[3];
+	const float gaussian=split_blur>0?split_blur:r_radiance_probe_gaussian.value,shadow=pending.shadow_parameters[3];
 	if(!(gaussian>0 && gaussian<1) && !(shadow>0 && shadow<1)) params->samples|=RC_RECEIVER_WHOLE_STRENGTH;
 	if(r_radiance_receiver_diagnostics.value>0) params->samples|=RC_RECEIVER_KEEP_RESOLVED;
 	*out=pending; return true;
@@ -1750,7 +1831,15 @@ static void R_DrawParticlesTask (void *unused)
 	}
 	cb_context_t *fte_blend_cbx = vulkan_globals.secondary_cb_contexts[SCBX_FTE_PARTICLES_BLEND];
 	R_SceneViewport (fte_blend_cbx, 0.0f);
+	/* The sun's light in the air is under what is in the air with it. */
+	R_GodRays_Draw (fte_blend_cbx);
 	PScript_DrawParticles (fte_blend_cbx);
+	/* Smoke is over all of it: it is the last thing in the air to be drawn. */
+	CL_Smoke_Draw (fte_blend_cbx);
+	/* And what the lens makes of the lights is over the smoke. */
+	R_Flare_Draw (fte_blend_cbx);
+	/* Last of all, how far each point is: for the lens. */
+	R_Post_DrawDepth (fte_blend_cbx);
 }
 
 /*
@@ -1766,6 +1855,8 @@ static void R_DrawViewModelTask (void *unused)
 	R_ShowTris (cbx);	   // johnfitz
 	R_ShowSkeletons (cbx);
 	R_ShowBoundingBoxes (cbx); // johnfitz
+	R_ShowMannequin (cbx);
+	R_ShowHumanoid (cbx);
 	R_ShowPointFile (cbx);
 }
 
@@ -1987,6 +2078,10 @@ void R_RenderView (
 		Task_AddDependency (before_mark, draw_particles_task);
 		Task_AddDependency (emit_particles_task, draw_particles_task);
 		Task_AddDependency (begin_rendering_task, draw_particles_task);
+		/* The sun in the air asks the radiance scene where the sun reaches: it
+		 * must be prepared, as it is for the world, before it is drawn. */
+		if (prepare_radiance != INVALID_TASK_HANDLE)
+			Task_AddDependency (prepare_radiance, draw_particles_task);
 		Task_AddDependency (draw_particles_task, draw_done_task);
 
 		task_handle_t build_tlas_task = Task_AllocateAndAssignFunc (R_BuildTopLevelAccelerationStructure, NULL, 0);
@@ -2064,5 +2159,15 @@ void R_RenderView (
 			R_UpdateLightmapsAndIndirect (NULL);
 		}
 		R_PrintStats ();
+	}
+	if (r_screenshot_after.value > 0)
+	{
+		static int frames;
+		if (++frames >= (int)r_screenshot_after.value)
+		{
+			frames = 0;
+			Cvar_SetValueQuick (&r_screenshot_after, 0);
+			Cbuf_AddText ("screenshot\n");
+		}
 	}
 }

@@ -24,14 +24,14 @@ shim = shim.replace(old, "} else if (action == 'z' || action == 'w' || action ==
                     "(action == 'z' ? SDL_SCANCODE_Z : action == 'w' ? SDL_SCANCODE_Y : SDL_SCANCODE_D);")
 old = "sc = action == 'g' ? SDL_SCANCODE_G : action == 'o' ? SDL_SCANCODE_O :"
 assert old in shim
-shim = shim.replace(old, "sc = action == 'i' ? SDL_SCANCODE_H : action == 'J' ? SDL_SCANCODE_RIGHTBRACKET : " + old.removeprefix('sc = '))
+shim = shim.replace(old, "sc = action == 'i' ? SDL_SCANCODE_H : action == 'J' ? SDL_SCANCODE_PAGEUP : " + old.removeprefix('sc = '))
 old = "action == 'd' || action == 'm' || action == 'h' || action == 'j'"
 assert old in shim
 shim = shim.replace(old, old + " || action == 'x' || action == 'q' || action == 'p'")
 old = "else if (action == 'h') { mx = cx + 128; my = cy - 96; }"
 assert old in shim
 shim = shim.replace(old, old + "\n            else if (action == 'x') { mx = cx - (step == 2 ? 96 : 128); my = cy - 160; }\n"
-                         "            else if (action == 'q') { mx = 50; my = 100; }\n"
+                         "            else if (action == 'q') { mx = 68 + 32; my = 100; }\n"  # empty scene, just right of the tool strip
                          "            else if (action == 'p') { mx = cx - 160; my = cy - 128; }")
 bench.SHIM = shim
 
@@ -100,7 +100,7 @@ def main():
     parser.add_argument('--basedir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=30)
     parser.add_argument('--validation', action='store_true')
-    args = parser.parse_args(); args.width, args.height = 1280, 720
+    args = parser.parse_args(); args.width, args.height = 1588, 686
     args.binary = args.binary.resolve(); source = args.basedir.resolve()
     if (source / 'id1').is_dir(): source /= 'id1'
     paks = sorted(p for p in source.iterdir() if re.fullmatch(r'pak\d+\.pak', p.name.lower()))
@@ -136,10 +136,10 @@ def main():
         gesture(b'i', 'Light created')
         output = command('editor_light_intensity 450\neditor_return')
         if 'Light intensity updated' not in output: raise RuntimeError('light property update failed:\n' + output)
-        gesture(b'J', 'Light moved')
+        gesture(b'J', 'Point entity moved')
         gesture(b'b', 'Entity duplicated')
-        gesture(b'x', 'Light moved')
-        gesture(b'J', 'Light moved')
+        gesture(b'x', 'Point entity moved')
+        gesture(b'J', 'Point entity moved')
         gesture(b'z', 'Undid change')
         gesture(b'w', 'Redid change')
         os.write(engine.key, b'4')
@@ -148,7 +148,7 @@ def main():
         # Clicking empty space clears the light selection; duplication must
         # not accidentally copy the previously selected point entity.
         os.write(engine.key, b'tq')
-        gesture(b'b', 'Select a light or sector prop to duplicate')
+        gesture(b'b', 'Select a light, model or sector prop to duplicate')
         output = command('editor_save point_entities\neditor_open point_entities')
         if 'Map saved' not in output or 'Sector map opened' not in output:
             raise RuntimeError('save/reopen failed:\n' + output)

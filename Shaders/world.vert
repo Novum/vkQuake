@@ -27,6 +27,7 @@ layout (std430, set = 4, binding = 1) restrict readonly buffer instances_buffer
 layout (location = 0) in vec3 in_position;
 layout (location = 1) in vec2 in_texcoord1;
 layout (location = 2) in vec2 in_texcoord2;
+layout (location = 3) in vec3 in_normal;
 
 layout (location = 0) out vec4 out_texcoords;
 layout (location = 1) out float out_fog_frag_coord;
@@ -34,6 +35,7 @@ layout (location = 1) out float out_fog_frag_coord;
 layout (location = 2) out vec3 out_world_position;
 #include "radiance_receiver_camera.glsl"
 #endif
+layout (location = 3) out vec3 out_normal;
 
 out gl_PerVertex
 {
@@ -46,6 +48,7 @@ void main ()
 	out_texcoords.zw = in_texcoord2.xy;
 
 	vec3 position = in_position;
+	vec3 normal = in_normal;
 	/* The upper bit is a Radiance-only material flag for lava, not part of
 	 * the brush-instance buffer offset. */
 	uint instance_base = push_constants.instance_base & 0x7fffffffu;
@@ -57,6 +60,7 @@ void main ()
 			const bmodel_instance_t instance = bmodel_instances[instance_base - 1 + instance_index];
 			const vec4				model_pos = vec4 (in_position, 1.0f);
 			position = vec3 (dot (instance.transform[0], model_pos), dot (instance.transform[1], model_pos), dot (instance.transform[2], model_pos));
+			normal = vec3 (dot (instance.transform[0].xyz, in_normal), dot (instance.transform[1].xyz, in_normal), dot (instance.transform[2].xyz, in_normal));
 		}
 	}
 	gl_Position = push_constants.mvp * vec4 (position, 1.0f);
@@ -64,6 +68,7 @@ void main ()
 #if RADIANCE_LIGHTING
 	out_world_position = RC_WorldFromClip (gl_Position);
 #endif
+	out_normal = normal;
 
 	out_fog_frag_coord = gl_Position.w;
 }

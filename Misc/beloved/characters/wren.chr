@@ -1,0 +1,13 @@
+# Dr. Wren Halloran: a physicist who has not slept. Stand-in parts: see Misc/make_character_parts.py.
+name "Dr. Wren Halloran"
+skeleton parts/human
+skin 0.96 0.80 0.70
+part head parts/head_round
+part hair parts/hair_bob tint 0.42 0.26 0.16
+part top parts/top_coat tint 0.96 0.97 1
+part legs parts/legs_trousers tint 0.30 0.33 0.42
+part extra parts/extra_glasses
+expression smile
+expression sad
+expression afraid
+expression angry

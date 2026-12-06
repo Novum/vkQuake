@@ -22,8 +22,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
+#include "stance.h"
+#include "sv_stance.h"
 #include "editor_ui.h"
+#include "model_editor.h"
 #include "view_motion.h"
+#include "view_spring.h"
 
 /*
 
@@ -44,6 +48,10 @@ cvar_t cl_rollangle = {"cl_rollangle", "2.0", CVAR_ARCHIVE_GAME};
 cvar_t cl_bob = {"cl_bob", "0.02", CVAR_ARCHIVE_GAME};
 cvar_t cl_bobcycle = {"cl_bobcycle", "0.6", CVAR_NONE};
 cvar_t cl_bobup = {"cl_bobup", "0.5", CVAR_NONE};
+/* How far each step moves the view, and how many times as often the steps come: 1 for both as they come, 0 for no bob,
+ * 4 at most. Of the steps only: breathing is v_breath. */
+cvar_t v_bob_intensity = {"v_bob_intensity", "1", CVAR_ARCHIVE_GAME};
+cvar_t v_bob_frequency = {"v_bob_frequency", "1", CVAR_ARCHIVE_GAME};
 
 cvar_t v_bodymotion = {"v_bodymotion", "1", CVAR_ARCHIVE_GAME};
 cvar_t v_breath = {"v_breath", "1", CVAR_ARCHIVE_GAME};
@@ -54,6 +62,14 @@ cvar_t v_gait_roll = {"v_gait_roll", "0.35", CVAR_ARCHIVE_GAME};
 cvar_t v_gait_sway = {"v_gait_sway", "0.35", CVAR_ARCHIVE_GAME};
 cvar_t v_exertion_rise = {"v_exertion_rise", "10", CVAR_ARCHIVE_GAME};
 cvar_t v_exertion_recover = {"v_exertion_recover", "7", CVAR_ARCHIVE_GAME};
+
+/* The weapon on a spring: it lags turns, trails movement, dips on landing and
+ * is thrown by its own recoil, with the camera and the field of view kicked
+ * along. Only what is drawn moves; the aim does not. See docs/view-motion.md. */
+cvar_t v_weapon_spring = {"v_weapon_spring", "1", CVAR_ARCHIVE_GAME};
+cvar_t v_weapon_sway = {"v_weapon_sway", "1", CVAR_ARCHIVE_GAME};
+cvar_t v_weapon_recoil = {"v_weapon_recoil", "1", CVAR_ARCHIVE_GAME};
+cvar_t v_weapon_fovkick = {"v_weapon_fovkick", "1", CVAR_ARCHIVE_GAME};
 
 cvar_t v_kicktime = {"v_kicktime", "0.5", CVAR_NONE};
 cvar_t v_kickroll = {"v_kickroll", "0.6", CVAR_NONE};
@@ -84,6 +100,10 @@ cvar_t gl_cshiftpercent_bonus = {"gl_cshiftpercent_bonus", "100", CVAR_NONE};		/
 cvar_t gl_cshiftpercent_powerup = {"gl_cshiftpercent_powerup", "100", CVAR_NONE};	// QuakeSpasm
 
 cvar_t r_viewmodel_quake = {"r_viewmodel_quake", "0", CVAR_ARCHIVE_GAME};
+/* Quake never lets the weapon in the hand be darker than a certain grey, so
+ * that it is seen in the dark. 0 is no such floor: in the dark it is dark.
+ * 1 is Quake's. */
+cvar_t r_viewmodel_minlight = {"r_viewmodel_minlight", "0", CVAR_ARCHIVE};
 
 extern int in_forward, in_forward2, in_back;
 
@@ -94,6 +114,10 @@ extern qboolean needs_relink;
 
 static view_motion_state_t v_motion;
 static double			   v_motion_time;
+static view_weapon_state_t v_weapon;
+/* The weapon in hand and its ammunition at the last look: fewer rounds in the
+ * same weapon is a shot. */
+static int v_weapon_held, v_weapon_ammo;
 
 /*
 ===============
@@ -137,11 +161,13 @@ float V_CalcBob (void)
 	float bob;
 	float cycle;
 
-	if (!cl_bobcycle.value) /* Avoid divide-by-zero, don't bob */
+	/* Twice as often is half as long a cycle. */
+	const float frequency = CLAMP (0.0f, v_bob_frequency.value, 4.0f), period = frequency > 0 ? cl_bobcycle.value / frequency : 0.0f;
+	if (!(period > 0.0f)) /* Avoid divide-by-zero, don't bob */
 		return 0.0f;
 
-	cycle = cl.time - (int)(cl.time / cl_bobcycle.value) * cl_bobcycle.value;
-	cycle /= cl_bobcycle.value;
+	cycle = cl.time - (int)(cl.time / period) * period;
+	cycle /= period;
 	if (cycle < cl_bobup.value)
 		cycle = M_PI * cycle / cl_bobup.value;
 	else
@@ -150,7 +176,7 @@ float V_CalcBob (void)
 	// bob is proportional to velocity in the xy plane
 	// (don't count Z, or jumping messes it up)
 
-	bob = sqrt (cl.velocity[0] * cl.velocity[0] + cl.velocity[1] * cl.velocity[1]) * cl_bob.value;
+	bob = sqrt (cl.velocity[0] * cl.velocity[0] + cl.velocity[1] * cl.velocity[1]) * cl_bob.value * CLAMP (0.0f, v_bob_intensity.value, 4.0f);
 	// Con_Printf ("speed: %5.1f\n", VectorLength(cl.velocity));
 	bob = bob * 0.3 + bob * 0.7 * sin (cycle);
 	if (bob > 4)
@@ -171,6 +197,8 @@ void V_ResetMotion (void)
 {
 	ViewMotion_Reset (&v_motion);
 	v_motion_time = 0;
+	ViewWeapon_Reset (&v_weapon);
+	v_weapon_held = v_weapon_ammo = 0;
 }
 
 /*
@@ -182,12 +210,14 @@ and returns an offset for the rendered view only: cl.viewangles is never touched
 aim, movement and demos are the same with this on or off.
 ===============
 */
-static void V_CalcMotion (view_motion_pose_t *pose)
+static void V_CalcMotion (view_motion_pose_t *pose, view_weapon_pose_t *weapon)
 {
 	const view_motion_params_t params = {
 		.bob = cl_bob.value,
 		.bob_cycle = cl_bobcycle.value,
 		.bob_up = cl_bobup.value,
+		.bob_intensity = v_bob_intensity.value,
+		.bob_frequency = v_bob_frequency.value,
 		.roll_angle = cl_rollangle.value,
 		.breath = v_breath.value,
 		.gait = v_gait.value,
@@ -218,6 +248,42 @@ static void V_CalcMotion (view_motion_pose_t *pose)
 		ViewMotion_Pose (&v_motion, &params, pose);
 	else
 		memset (pose, 0, sizeof (*pose));
+
+	// the weapon on its spring, over the same stretch of time
+	const view_weapon_params_t spring = {.sway = v_weapon_sway.value, .recoil = v_weapon_recoil.value, .fov_kick = v_weapon_fovkick.value};
+	vec3_t					   angles = {0, cl.viewangles[YAW], 0}, forward, right, up;
+	AngleVectors (angles, forward, right, up);
+	const view_weapon_input_t held = {
+		.dt = input.dt,
+		.view_pitch = cl.viewangles[PITCH],
+		.view_yaw = cl.viewangles[YAW],
+		.forward_speed = DotProduct (cl.velocity, forward),
+		.right_speed = DotProduct (cl.velocity, right),
+		.vertical_speed = cl.velocity[2],
+		.on_ground = cl.onground,
+		.active = input.active,
+	};
+	// fewer rounds in the weapon that was already in hand: it was fired
+	const int weapon_held = cl.stats[STAT_ACTIVEWEAPON], ammo = cl.stats[STAT_AMMO];
+	if (v_weapon_spring.value && input.active && weapon_held == v_weapon_held && ammo < v_weapon_ammo)
+		ViewWeapon_Fire (
+			&v_weapon, &spring,
+			weapon_held == IT_SUPER_SHOTGUN									   ? VIEW_WEAPON_SUPER_SHOTGUN
+			: weapon_held == IT_SHOTGUN										   ? VIEW_WEAPON_SHOTGUN
+			: weapon_held == IT_ROCKET_LAUNCHER || weapon_held == IT_GRENADE_LAUNCHER ? VIEW_WEAPON_HEAVY
+																			   : VIEW_WEAPON_LIGHT);
+	v_weapon_held = weapon_held;
+	v_weapon_ammo = ammo;
+	if (v_weapon_spring.value)
+	{
+		ViewWeapon_Step (&v_weapon, &spring, &held);
+		ViewWeapon_Pose (&v_weapon, weapon);
+	}
+	else
+	{
+		ViewWeapon_Reset (&v_weapon);
+		memset (weapon, 0, sizeof (*weapon));
+	}
 }
 
 //=============================================================================
@@ -693,6 +759,9 @@ void V_BoundOffsets (void)
 	entity_t *ent;
 
 	ent = &cl.entities[cl.viewentity];
+	float min_z = 2.0f;
+	float max_z = 512.0f - 2.0f;
+
 
 	// absolutely bound refresh reletive to entity clipping hull
 	// so the view can never be inside a solid wall
@@ -705,10 +774,11 @@ void V_BoundOffsets (void)
 		r_refdef.vieworg[1] = ent->origin[1] - 14;
 	else if (r_refdef.vieworg[1] > ent->origin[1] + 14)
 		r_refdef.vieworg[1] = ent->origin[1] + 14;
-	if (r_refdef.vieworg[2] < ent->origin[2] - 22)
-		r_refdef.vieworg[2] = ent->origin[2] - 22;
-	else if (r_refdef.vieworg[2] > ent->origin[2] + 30)
-		r_refdef.vieworg[2] = ent->origin[2] + 30;
+	if (r_refdef.vieworg[2] < ent->origin[2] + min_z)
+		r_refdef.vieworg[2] = ent->origin[2] + min_z;
+	else if (r_refdef.vieworg[2] > ent->origin[2] + max_z)
+		r_refdef.vieworg[2] = ent->origin[2] + max_z;
+
 }
 
 /*
@@ -781,6 +851,65 @@ void V_CalcIntermissionRefdef (void)
 	v_idlescale.value = old;
 }
 
+/* How high the eye is, as it is drawn: the height the server gives, come to
+ * at a pace and not at once, so that crouching and standing are seen to
+ * happen. A change too great to be either, or one after a gap, is at once. */
+cvar_t v_crouch_speed = {"v_crouch_speed", "110", CVAR_ARCHIVE}; /* units a second; 0 for at once */
+cvar_t v_lean_roll = {"v_lean_roll", "8", CVAR_ARCHIVE};		   /* degrees the view tilts at a full lean to the side */
+
+static float V_EyeHeight (void)
+{
+	static float  shown;
+	static double then;
+	const float	  wanted = (float)cl.stats[STAT_VIEWHEIGHT];
+	const double  passed = cl.time - then;
+	then = cl.time;
+	if (!(v_crouch_speed.value > 0) || passed < 0 || passed > 0.5 || fabsf (wanted - shown) > 48) shown = wanted;
+	else
+	{
+		const float step = v_crouch_speed.value * (float)passed;
+		shown = wanted > shown ? q_min (wanted, shown + step) : q_max (wanted, shown - step);
+	}
+	return shown;
+}
+
+/* How far the eye is from where it would be for the player's leaning, and
+ * how far the view tilts. On this machine's own server it is what the
+ * server has, which is where the player's shots come from. On another's it
+ * is reckoned here, from what the mouse has asked for and what is in the way. */
+static void V_Lean (const vec3_t origin, float eye, vec3_t offset, float *roll)
+{
+	float lean[2] = {0, 0};
+	offset[0] = offset[1] = offset[2] = 0;
+	*roll = 0;
+	if (cl.stats[STAT_HEALTH] <= 0 || cl.intermission || chase_active.value) return;
+	if (!(sv.active && SV_Stance_View (cl.viewentity, offset, lean)))
+	{
+		static float  mine[2];
+		static double then;
+		const double  passed = cl.time - then;
+		then = cl.time;
+		Stance_Lean (mine, cl_lean_want, passed > 0 && passed < 0.5 ? (float)passed : 0, 0.15f);
+		lean[0] = mine[0];
+		lean[1] = mine[1];
+		vec3_t level = {0, cl.viewangles[YAW], 0}, forward, right, up, from, to, met;
+		AngleVectors (level, forward, right, up);
+		Stance_LeanOffset (lean, right, 16, 10, 14, offset);
+		const float length = VectorLength (offset);
+		if (length > 0.01f)
+		{
+			VectorCopy (origin, from);
+			from[2] += eye;
+			VectorAdd (from, offset, to);
+			TraceLine (from, to, met);
+			VectorSubtract (met, from, met);
+			const float clear = VectorLength (met);
+			if (clear < length) VectorScale (offset, q_max (0.0f, clear - 6) / length, offset);
+		}
+	}
+	*roll = lean[0] * v_lean_roll.value;
+}
+
 /*
 ==================
 V_CalcRefdef
@@ -794,6 +923,7 @@ void V_CalcRefdef (void)
 	vec3_t			   angles;
 	float			   bob;
 	view_motion_pose_t motion;
+	view_weapon_pose_t spring;
 	static float	   oldz = 0;
 	static vec3_t	   punch = {0, 0, 0}; // johnfitz -- v_gunkick
 	float			   delta;			  // johnfitz -- v_gunkick
@@ -810,12 +940,17 @@ void V_CalcRefdef (void)
 	ent->angles[YAW] = cl.viewangles[YAW];		// the model should face the view dir
 	ent->angles[PITCH] = -cl.viewangles[PITCH]; // the model should face the view dir
 
-	V_CalcMotion (&motion);
+	V_CalcMotion (&motion, &spring);
 	bob = v_bodymotion.value ? motion.bob : V_CalcBob ();
+	SCR_SetFovKick (spring.fov);
 
 	// refresh position
+	const float eye = V_EyeHeight ();
+	vec3_t		lean;
+	float		lean_roll = 0;
+	V_Lean (ent->origin, eye, lean, &lean_roll);
 	VectorCopy (ent->origin, r_refdef.vieworg);
-	r_refdef.vieworg[2] += cl.stats[STAT_VIEWHEIGHT] + bob + motion.view_up;
+	r_refdef.vieworg[2] += eye + bob + motion.view_up;
 
 	// never let it sit exactly on a node line, because a water plane can
 	// dissapear when viewed with the eye exactly on it.
@@ -829,9 +964,9 @@ void V_CalcRefdef (void)
 	V_AddIdle ();
 	if (cl.stats[STAT_HEALTH] > 0) // V_CalcViewRoll fixes the dead view angle
 	{
-		r_refdef.viewangles[PITCH] += motion.view_pitch;
+		r_refdef.viewangles[PITCH] += motion.view_pitch + spring.view_pitch;
 		r_refdef.viewangles[YAW] += motion.view_yaw;
-		r_refdef.viewangles[ROLL] += motion.view_roll;
+		r_refdef.viewangles[ROLL] += motion.view_roll + spring.view_roll + lean_roll;
 	}
 
 	// offsets
@@ -850,22 +985,26 @@ void V_CalcRefdef (void)
 
 	V_BoundOffsets ();
 
+	// leaning takes the eye further than that, as far as the server lets it go
+	VectorAdd (r_refdef.vieworg, lean, r_refdef.vieworg);
+
 	// set up gun position
 	VectorCopy (cl.viewangles, view->angles);
 
 	CalcGunAngle ();
 
 	// the weapon already inherits the view's pitch and yaw; entity pitch is backward
-	view->angles[PITCH] -= motion.gun_pitch;
-	view->angles[YAW] += motion.gun_yaw;
-	view->angles[ROLL] += motion.gun_roll;
+	view->angles[PITCH] -= motion.gun_pitch + spring.gun_pitch;
+	view->angles[YAW] += motion.gun_yaw + spring.gun_yaw;
+	view->angles[ROLL] += motion.gun_roll + spring.gun_roll + lean_roll;
 
 	VectorCopy (ent->origin, view->origin);
-	view->origin[2] += cl.stats[STAT_VIEWHEIGHT];
+	VectorAdd (view->origin, lean, view->origin);
+	view->origin[2] += eye;
 
 	for (i = 0; i < 3; i++)
-		view->origin[i] += forward[i] * bob * 0.4 + right[i] * (motion.view_right + motion.gun_right);
-	view->origin[2] += bob + motion.view_up + motion.gun_up;
+		view->origin[i] += forward[i] * (bob * 0.4 + spring.gun_forward) + right[i] * (motion.view_right + motion.gun_right + spring.gun_right);
+	view->origin[2] += bob + motion.view_up + motion.gun_up + spring.gun_up;
 
 	// johnfitz -- removed all gun position fudging code (was used to keep gun from getting covered by sbar)
 	// MarkV -- restored this with r_viewmodel_quake cvar
@@ -957,6 +1096,10 @@ void V_CalcRefdef (void)
 	else
 		oldz = ent->origin[2];
 
+	/* The flashlight goes with the view as it is drawn, before a chase
+	 * camera takes the view elsewhere. */
+	CL_PlaceFlashlight (r_refdef.vieworg, r_refdef.viewangles, bob, motion.view_right + motion.gun_right);
+
 	if (chase_active.value)
 		Chase_UpdateForDrawing (); // johnfitz
 }
@@ -997,7 +1140,8 @@ void V_SetupFrame (void)
 V_RenderView
 
 The player's clipping box goes from (-16 -16 -24) to (16 16 32) from
-the entity origin, so any view position inside that will be valid
+the entity origin (the server may make it narrower: sv_player_width),
+so any view position inside that will be valid
 ==================
 */
 extern vrect_t scr_vrect;
@@ -1005,7 +1149,7 @@ extern vrect_t scr_vrect;
 void V_RenderView (
 	qboolean use_tasks, task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task, task_handle_t draw_gui_task)
 {
-	if (con_forcedup || EditorUI_IsActive ())
+	if (con_forcedup || EditorUI_IsActive () || ModelEditor_IsActive ())
 	{
 		R_ClearDebugEntityInfo ();
 		render_warp = false;
@@ -1072,6 +1216,8 @@ void V_Init (void)
 	Cvar_RegisterVariable (&cl_bob);
 	Cvar_RegisterVariable (&cl_bobcycle);
 	Cvar_RegisterVariable (&cl_bobup);
+	Cvar_RegisterVariable (&v_bob_intensity);
+	Cvar_RegisterVariable (&v_bob_frequency);
 
 	Cvar_RegisterVariable (&v_bodymotion);
 	Cvar_RegisterVariable (&v_breath);
@@ -1082,14 +1228,21 @@ void V_Init (void)
 	Cvar_RegisterVariable (&v_gait_sway);
 	Cvar_RegisterVariable (&v_exertion_rise);
 	Cvar_RegisterVariable (&v_exertion_recover);
+	Cvar_RegisterVariable (&v_weapon_spring);
+	Cvar_RegisterVariable (&v_weapon_sway);
+	Cvar_RegisterVariable (&v_weapon_recoil);
+	Cvar_RegisterVariable (&v_weapon_fovkick);
 	V_ResetMotion ();
 
 	Cvar_RegisterVariable (&v_kicktime);
 	Cvar_RegisterVariable (&v_kickroll);
 	Cvar_RegisterVariable (&v_kickpitch);
 	Cvar_RegisterVariable (&v_gunkick); // johnfitz
+	Cvar_RegisterVariable (&v_crouch_speed);
+	Cvar_RegisterVariable (&v_lean_roll);
 
 	Cvar_RegisterVariable (&v_autopitch);
 
 	Cvar_RegisterVariable (&r_viewmodel_quake); // MarkV
+	Cvar_RegisterVariable (&r_viewmodel_minlight);
 }

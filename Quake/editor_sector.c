@@ -12,7 +12,6 @@
 #define SECTOR_MAX_SECTORS 65536u
 #define SECTOR_MAX_FACES 4096u
 #define SECTOR_MAX_FACE_VERTICES 256u
-#define SECTOR_SHELL_DEPTH 32.0
 
 static bool fail(char *error, size_t size, const char *fmt, ...)
 {
@@ -29,6 +28,43 @@ static bool valid_material(const char *s)
     }
     return true;
 }
+static bool sector_edge_exists(const editor_sector_map_t *map,size_t a,size_t b)
+{
+    for(size_t s=0;s<map->num_sectors;++s){const editor_sector_t *sector=&map->sectors[s];
+        for(size_t f=0;f<sector->num_faces;++f){const editor_sector_face_t *face=&sector->faces[f];
+            for(size_t i=0;i<face->num_vertices;++i){size_t x=face->vertices[i],y=face->vertices[(i+1)%face->num_vertices];
+                if((x==a&&y==b)||(x==b&&y==a))return true;}}}
+    return false;
+}
+static size_t sharp_edge_index(const editor_sector_map_t *map,size_t a,size_t b)
+{
+    for(size_t i=0;i<map->num_sharp_edges;++i)
+        if((map->sharp_edges[i].a==a&&map->sharp_edges[i].b==b)||
+           (map->sharp_edges[i].a==b&&map->sharp_edges[i].b==a))return i;
+    return SIZE_MAX;
+}
+bool EditorSector_EdgeSharp(const editor_sector_map_t *map,size_t a,size_t b)
+{
+    if(!map||a>=map->num_vertices||b>=map->num_vertices||a==b||!map->sharp_edges)return false;
+    return sharp_edge_index(map,a,b)!=SIZE_MAX;
+}
+bool EditorSector_SetEdgeSharp(editor_sector_map_t *map,size_t a,size_t b,bool sharp,char *error,size_t error_size)
+{
+    if(!map||a>=map->num_vertices||b>=map->num_vertices||a==b)return fail(error,error_size,"Invalid sector edge");
+    if(!sector_edge_exists(map,a,b))return fail(error,error_size,"Not a sector edge");
+    if(a>b){size_t t=a;a=b;b=t;}
+    size_t at=sharp_edge_index(map,a,b);
+    if(sharp){
+        if(at!=SIZE_MAX)return true;
+        if(map->num_sharp_edges==SIZE_MAX/sizeof(*map->sharp_edges))return fail(error,error_size,"Too many sharp edges");
+        void *grown=realloc(map->sharp_edges,(map->num_sharp_edges+1)*sizeof(*map->sharp_edges));
+        if(!grown)return fail(error,error_size,"Out of memory marking a sharp edge");
+        map->sharp_edges=grown;map->sharp_edges[map->num_sharp_edges++]=(editor_sector_edge_t){a,b};return true;
+    }
+    if(at==SIZE_MAX)return true;
+    memmove(&map->sharp_edges[at],&map->sharp_edges[at+1],(map->num_sharp_edges-at-1)*sizeof(*map->sharp_edges));
+    --map->num_sharp_edges;return true;
+}
 void EditorSector_Free(editor_sector_map_t *map)
 {
     if (!map) return;
@@ -36,7 +72,79 @@ void EditorSector_Free(editor_sector_map_t *map)
         for (size_t f=0; f<map->sectors[s].num_faces; ++f) free(map->sectors[s].faces[f].vertices);
         free(map->sectors[s].faces);
     }
+    for (size_t i=0; i<map->num_materials; ++i) free(map->materials[i]);
+    free(map->materials);
+    free(map->sharp_edges);
     free(map->sectors); free(map->vertices); EditorMap_Free(&map->entities); memset(map, 0, sizeof(*map));
+}
+const char *EditorSector_Material(editor_sector_map_t *map, const char *name)
+{
+    if (!map || !valid_material(name)) return NULL;
+    for (size_t i=0; i<map->num_materials; ++i) if (!strcmp(map->materials[i], name)) return map->materials[i];
+    /* The list is short, and grows by one; the names themselves never move. */
+    char **grown = realloc(map->materials, (map->num_materials + 1) * sizeof(*grown)); if (!grown) return NULL;
+    map->materials = grown;
+    size_t length = strlen(name); char *copy = malloc(length + 1); if (!copy) return NULL;
+    memcpy(copy, name, length + 1); map->materials[map->num_materials++] = copy; return copy;
+}
+/* The compiler's liquid rule: the last path part begins with '*'. */
+static bool material_is_liquid(const char *name)
+{
+    if (!name || !*name) return false;
+    const char *base = name;
+    for (const char *p = name; *p; ++p) if (*p == '/') base = p + 1;
+    return *base == '*';
+}
+bool EditorSector_LiquidAllowed(const editor_sector_map_t *map, size_t sector, const char *material)
+{
+    if (!material_is_liquid(material)) return true;
+    if (!map || sector >= map->num_sectors) return false;
+    return map->sectors[sector].prop_type != EDITOR_SECTOR_WORLD;
+}
+bool EditorSector_SetFaceMaterial(editor_sector_map_t *map, size_t sector, size_t face, const char *material, char *error, size_t error_size)
+{
+    if (!map || sector >= map->num_sectors || face >= map->sectors[sector].num_faces) return fail(error, error_size, "Invalid sector face");
+    if (!valid_material(material)) return fail(error, error_size, "Invalid material name");
+    if (!EditorSector_LiquidAllowed(map, sector, material)) return fail(error, error_size, "A liquid needs a prop sector; a world sector would leak");
+    const char *name = EditorSector_Material(map, material);
+    if (!name) return fail(error, error_size, "Out of memory setting material");
+    map->sectors[sector].faces[face].material = name; return true;
+}
+static bool valid_alignment(const editor_sector_alignment_t *a)
+{
+    for (int i=0; i<2; ++i) {
+        if (!isfinite(a->shift[i]) || fabs(a->shift[i]) > EDITOR_SECTOR_SHIFT_LIMIT || !isfinite(a->scale[i])) return false;
+        if (a->scale[i] != 0 && (fabs(a->scale[i]) < EDITOR_SECTOR_SCALE_MIN || fabs(a->scale[i]) > EDITOR_SECTOR_SCALE_MAX)) return false;
+    }
+    return isfinite(a->rotation) && fabs(a->rotation) < 360;
+}
+bool EditorSector_FaceAlignment(const editor_sector_face_t *face, editor_sector_alignment_t *out)
+{
+    editor_sector_alignment_t a = face->alignment;
+    for (int i=0; i<2; ++i) if (a.scale[i] == 0) a.scale[i] = 1;
+    if (out) *out = a;
+    return a.shift[0] != 0 || a.shift[1] != 0 || a.scale[0] != 1 || a.scale[1] != 1 || a.rotation != 0;
+}
+bool EditorSector_SetFaceAlignment(editor_sector_map_t *map, size_t sector, size_t face, const editor_sector_alignment_t *alignment, char *error, size_t error_size)
+{
+    if (!map || sector >= map->num_sectors || face >= map->sectors[sector].num_faces) return fail(error, error_size, "Invalid sector face");
+    if (!alignment) return fail(error, error_size, "Invalid material alignment");
+    editor_sector_alignment_t next = *alignment;
+    next.rotation = fmod(next.rotation, 360.0);
+    if (!valid_alignment(&next)) return fail(error, error_size, "Material alignment is out of range");
+    map->sectors[sector].faces[face].alignment = next; return true;
+}
+/* The end of a face's line in a Quake map file: the material and how it is
+ * laid. An unaligned face is "<name> 0 0 0 1 1". */
+#define SECTOR_MAPPING_MAX (EDITOR_SECTOR_MATERIAL_MAX + 5 * 32)
+static void face_mapping(const editor_sector_face_t *face, char out[SECTOR_MAPPING_MAX])
+{
+    editor_sector_alignment_t a; EditorSector_FaceAlignment(face, &a);
+    snprintf(out, SECTOR_MAPPING_MAX, "%s %.9g %.9g %.9g %.9g %.9g", face->material, a.shift[0], a.shift[1], a.rotation, a.scale[0], a.scale[1]);
+}
+static char *copy_text(const char *text)
+{
+    size_t n = strlen(text) + 1; char *copy = malloc(n); if (copy) memcpy(copy, text, n); return copy;
 }
 bool EditorSector_Init(editor_sector_map_t *map)
 {
@@ -69,12 +177,20 @@ bool EditorSector_Clone(editor_sector_map_t *dest, const editor_sector_map_t *sr
             b->faces = calloc(a->num_faces, sizeof(*b->faces)); if (!b->faces) goto bad; b->num_faces = a->num_faces;
             for (size_t f=0; f<a->num_faces; ++f) {
                 b->faces[f] = a->faces[f]; b->faces[f].vertices = NULL;
+                /* The copy has its own names, and only those in use. */
+                if (a->faces[f].material && !(b->faces[f].material = EditorSector_Material(&next, a->faces[f].material))) goto bad;
                 if (a->faces[f].num_vertices > SECTOR_MAX_FACE_VERTICES || (a->faces[f].num_vertices && !a->faces[f].vertices)) goto bad;
                 if (!a->faces[f].num_vertices) continue;
                 b->faces[f].vertices = malloc(a->faces[f].num_vertices * sizeof(size_t)); if (!b->faces[f].vertices) goto bad;
                 memcpy(b->faces[f].vertices, a->faces[f].vertices, a->faces[f].num_vertices * sizeof(size_t));
             }
         }
+    }
+    if (src->num_sharp_edges) {
+        if (!src->sharp_edges || src->num_sharp_edges > SIZE_MAX / sizeof(*next.sharp_edges)) goto bad;
+        next.sharp_edges = malloc(src->num_sharp_edges * sizeof(*next.sharp_edges)); if (!next.sharp_edges) goto bad;
+        memcpy(next.sharp_edges, src->sharp_edges, src->num_sharp_edges * sizeof(*next.sharp_edges));
+        next.num_sharp_edges = src->num_sharp_edges;
     }
     EditorSector_Free(dest); *dest = next; return true;
 bad: EditorSector_Free(&next); return false;
@@ -158,7 +274,7 @@ static bool matching_portals(const editor_sector_map_t *m,const editor_sector_fa
     return false;
 }
 
-typedef struct { size_t vertex[3], face; double normal[3]; } shell_triangle_t;
+typedef struct { size_t vertex[3], face; double normal[3]; bool shared; } shell_triangle_t;
 typedef struct { shell_triangle_t *triangles; size_t count; double mins[3], maxs[3]; } shell_mesh_t;
 static void shell_mesh_free(shell_mesh_t *mesh) { free(mesh->triangles); memset(mesh,0,sizeof(*mesh)); }
 static bool shell_mesh_create(const editor_sector_map_t *map,size_t index,shell_mesh_t *mesh)
@@ -323,7 +439,7 @@ bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error
         if(sec->num_faces<4||sec->num_faces>SECTOR_MAX_FACES||!sec->faces) return fail(error,error_size,"Sector %zu needs a closed shell",s);
         for(size_t f=0;f<sec->num_faces;++f) {
             const editor_sector_face_t *face=&sec->faces[f];
-            if(face->num_vertices<3||face->num_vertices>SECTOR_MAX_FACE_VERTICES||!face->vertices||!memchr(face->material,0,sizeof(face->material)))
+            if(face->num_vertices<3||face->num_vertices>SECTOR_MAX_FACE_VERTICES||!face->vertices||!face->material)
                 return fail(error,error_size,"Sector %zu face %zu has invalid data",s,f);
             for(size_t v=0;v<face->num_vertices;++v)if(face->vertices[v]>=m->num_vertices)return fail(error,error_size,"Sector %zu face %zu has invalid vertex",s,f);
         }
@@ -336,6 +452,7 @@ bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error
         for(size_t f=0;f<sec->num_faces;++f) {
             const editor_sector_face_t *face=&sec->faces[f]; double n[3]; size_t triangles[3*(SECTOR_MAX_FACE_VERTICES-2)];
             if(!valid_material(face->material) || !face_normal(m,face,n) || !triangulate(m,face,triangles)) return fail(error,error_size,"Sector %zu face %zu is not a simple planar polygon",s,f);
+            if(!valid_alignment(&face->alignment)) return fail(error,error_size,"Sector %zu face %zu has an invalid material alignment",s,f);
             for(size_t i=0;i<face->num_vertices;++i) {
                 size_t a=face->vertices[i],b=face->vertices[(i+1)%face->num_vertices];
                 if(a==b || same_point(m->vertices[a].position,m->vertices[b].position)) return fail(error,error_size,"Sector %zu face %zu has a zero-length edge",s,f);
@@ -364,6 +481,12 @@ bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error
         }
         if(!isfinite(volume6)||volume6<=1e-6)return fail(error,error_size,"Sector %zu shell must have outward winding and nonzero volume",s);
     }
+    if(m->num_sharp_edges&&!m->sharp_edges)return fail(error,error_size,"Invalid sharp edge list");
+    for(size_t i=0;i<m->num_sharp_edges;++i){const editor_sector_edge_t *edge=&m->sharp_edges[i];
+        if(edge->a>=m->num_vertices||edge->b>=m->num_vertices||edge->a==edge->b||!sector_edge_exists(m,edge->a,edge->b))
+            return fail(error,error_size,"Sharp edge %zu is not a sector edge",i);
+        for(size_t j=0;j<i;++j)if((m->sharp_edges[j].a==edge->a&&m->sharp_edges[j].b==edge->b)||
+            (m->sharp_edges[j].a==edge->b&&m->sharp_edges[j].b==edge->a))return fail(error,error_size,"Sharp edge %zu is repeated",i);}
     return validate_shells(m,error,error_size);
 }
 
@@ -444,6 +567,9 @@ static bool add_vertex_unique(editor_sector_map_t *map,const double p[3],size_t 
 }
 
 typedef struct { size_t sector, a, b; } knife_edge_t;
+/* Cut points nearer than this to an existing vertex use it, and a point on a
+ * shared triangle edge is one vertex rather than two. */
+#define KNIFE_WELD 0.1
 
 /* Resolve a point to the face boundary and use the actual edge coordinates,
  * so projection/float roundoff in the viewport cannot open a shell. */
@@ -466,8 +592,10 @@ static bool knife_boundary_point(const editor_sector_map_t *map,const editor_sec
     double tolerance=fmax(1e-4,scale*2e-7);
     if(*edge==SIZE_MAX||!isfinite(best)||best>tolerance*tolerance)return false;
     size_t a=face->vertices[*edge],b=face->vertices[(*edge+1)%face->num_vertices];
-    if(best_t<1e-8){*existing=a;memcpy(point,map->vertices[a].position,3*sizeof(double));}
-    else if(best_t>1-1e-8){*existing=b;memcpy(point,map->vertices[b].position,3*sizeof(double));}
+    double edge_vector[3];sub3(map->vertices[b].position,map->vertices[a].position,edge_vector);
+    double edge_length=sqrt(dot3(edge_vector,edge_vector));
+    if(best_t*edge_length<KNIFE_WELD){*existing=a;memcpy(point,map->vertices[a].position,3*sizeof(double));}
+    else if((1-best_t)*edge_length<KNIFE_WELD){*existing=b;memcpy(point,map->vertices[b].position,3*sizeof(double));}
     else for(int k=0;k<3;++k)point[k]=map->vertices[a].position[k]+best_t*(map->vertices[b].position[k]-map->vertices[a].position[k]);
     return true;
 }
@@ -549,45 +677,142 @@ static bool knife_split_loop(editor_sector_map_t *map,size_t sector,size_t face_
     return true;
 }
 
+/* The cut on one face after its two boundary points have been resolved.
+ * Shared by the single-face and multi-face entry points. */
+static bool cut_face_once(editor_sector_map_t *next,size_t sector,size_t face_index,const double start[3],const double end[3],char *error,size_t error_size)
+{
+    double points[2][3];const double *input[2]={start,end};
+    for(int i=0;i<2;++i){editor_sector_face_t *face=&next->sectors[sector].faces[face_index];size_t edge,vertex;
+        if(!knife_boundary_point(next,face,input[i],points[i],&edge,&vertex))return fail(error,error_size,"Knife endpoints must be on the face boundary");
+        if(vertex==SIZE_MAX){size_t a=face->vertices[edge],b=face->vertices[(edge+1)%face->num_vertices];
+            if(!(next->sectors[sector].prop_type==EDITOR_SECTOR_WORLD ? add_vertex(next,points[i],&vertex) : add_vertex_unique(next,points[i],&vertex))||
+               !knife_insert_edge(next,sector,a,b,vertex))
+                return fail(error,error_size,"Could not insert knife point into shell edges");}
+    }
+    editor_sector_face_t *source=&next->sectors[sector].faces[face_index];
+    size_t peer_sector=source->portal_sector,peer_face=source->portal_face,new_face,new_peer=SIZE_MAX;
+    if(!knife_split_loop(next,sector,face_index,points[0],points[1],&new_face))
+        return fail(error,error_size,"Knife cut must cross the face interior between distinct boundary edges");
+    if(peer_sector!=EDITOR_SECTOR_NO_PORTAL){
+        if(!knife_split_loop(next,peer_sector,peer_face,points[0],points[1],&new_peer))
+            return fail(error,error_size,"Knife cut could not split the matching portal");
+        editor_sector_face_t *a=&next->sectors[sector].faces[face_index],*b=&next->sectors[sector].faces[new_face];
+        editor_sector_face_t *c=&next->sectors[peer_sector].faces[peer_face],*d=&next->sectors[peer_sector].faces[new_peer];
+        if(matching_portals(next,a,c)&&matching_portals(next,b,d)){
+            a->portal_face=peer_face;b->portal_face=new_peer;c->portal_face=face_index;d->portal_face=new_face;
+        }else if(matching_portals(next,a,d)&&matching_portals(next,b,c)){
+            a->portal_face=new_peer;b->portal_face=peer_face;d->portal_face=face_index;c->portal_face=new_face;
+        }else return fail(error,error_size,"Knife cut produced mismatched portal faces");
+    }
+    return true;
+}
+/* The portion of the knife segment inside one face, in the plane basis (u,v).
+ * Returns 0 when the segment misses the face, -1 when the face is concave
+ * enough that it enters more than once, and 1 for one boundary-to-boundary
+ * chord, written to out0/out1. */
+static int knife_face_chord(const editor_sector_map_t *map,const editor_sector_face_t *face,int u,int v,
+    const double start[3],const double end[3],double out0[3],double out1[3])
+{
+    double du=end[u]-start[u],dv=end[v]-start[v];
+    if(fabs(du)+fabs(dv)<1e-12)return 0;
+    double ts[SECTOR_MAX_FACE_VERTICES],points[SECTOR_MAX_FACE_VERTICES][3];int n=0;
+    for(size_t i=0;i<face->num_vertices;++i){
+        size_t a=face->vertices[i],b=face->vertices[(i+1)%face->num_vertices];
+        const double *pa=map->vertices[a].position,*pb=map->vertices[b].position;
+        double ax=pa[u],ay=pa[v],ex=pb[u]-ax,ey=pb[v]-ay;
+        double den=du*ey-dv*ex;if(fabs(den)<1e-12)continue;
+        double wx=ax-start[u],wy=ay-start[v];
+        double t=(wx*ey-wy*ex)/den,s=(wx*dv-wy*du)/den;
+        if(t<-1e-7||t>1+1e-7||s<-1e-7||s>1+1e-7)continue;
+        t=fmax(0,fmin(1,t));s=fmax(0,fmin(1,s));
+        double p[3];for(int k=0;k<3;++k)p[k]=pa[k]+s*(pb[k]-pa[k]);
+        bool duplicate=false;for(int j=0;j<n;++j){double d[3];sub3(p,points[j],d);if(fabs(ts[j]-t)<1e-7&&dot3(d,d)<1e-12){duplicate=true;break;}}
+        if(duplicate)continue;
+        if(n>=SECTOR_MAX_FACE_VERTICES)return -1;
+        ts[n]=t;memcpy(points[n],p,sizeof(p));++n;
+    }
+    if(n<2)return 0;
+    for(int i=1;i<n;++i)for(int j=i;j>0&&ts[j-1]>ts[j];--j){double x=ts[j];ts[j]=ts[j-1];ts[j-1]=x;
+        double p[3];memcpy(p,points[j],sizeof(p));memcpy(points[j],points[j-1],sizeof(p));memcpy(points[j-1],p,sizeof(p));}
+    double mt=(ts[0]+ts[n-1])*0.5,px=start[u]+du*mt,py=start[v]+dv*mt;bool inside=false;
+    for(size_t i=0,j=face->num_vertices-1;i<face->num_vertices;j=i++){
+        const double *a=map->vertices[face->vertices[i]].position,*b=map->vertices[face->vertices[j]].position;
+        if((a[v]>py)!=(b[v]>py)&&px<(b[u]-a[u])*(py-a[v])/(b[v]-a[v])+a[u])inside=!inside;
+    }
+    if(!inside)return -1;
+    memcpy(out0,points[0],sizeof(points[0]));memcpy(out1,points[n-1],sizeof(points[0]));return 1;
+}
+static bool face_uses_plane(const editor_sector_map_t *map,const editor_sector_face_t *face,const double origin[3],const double normal[3])
+{
+    double n[3];if(!face_normal(map,face,n)||dot3(n,normal)<0.999)return false;
+    for(size_t i=0;i<face->num_vertices;++i){
+        double d[3];sub3(map->vertices[face->vertices[i]].position,origin,d);
+        if(fabs(dot3(d,normal))>1e-6*(1+sqrt(dot3(d,d))))return false;
+    }
+    return true;
+}
 bool EditorSector_CutFace(editor_sector_map_t *map,size_t sector,size_t face_index,const double start[3],const double end[3],char *error,size_t error_size)
 {
     if(!map||!start||!end||!EditorSector_Validate(map,error,error_size))return false;
     if(sector>=map->num_sectors||face_index>=map->sectors[sector].num_faces)return fail(error,error_size,"Invalid knife face");
     editor_sector_map_t next={0};if(!EditorSector_Clone(&next,map))return fail(error,error_size,"Out of memory cutting face");
-    double points[2][3];const double *input[2]={start,end};bool ok=false;
-    for(int i=0;i<2;++i){editor_sector_face_t *face=&next.sectors[sector].faces[face_index];size_t edge,vertex;
-        if(!knife_boundary_point(&next,face,input[i],points[i],&edge,&vertex)){fail(error,error_size,"Knife endpoints must be on the face boundary");goto done;}
-        if(vertex==SIZE_MAX){size_t a=face->vertices[edge],b=face->vertices[(edge+1)%face->num_vertices];
-            if(!(next.sectors[sector].prop_type==EDITOR_SECTOR_WORLD ? add_vertex(&next,points[i],&vertex) : add_vertex_unique(&next,points[i],&vertex))||
-               !knife_insert_edge(&next,sector,a,b,vertex)){
-                fail(error,error_size,"Could not insert knife point into shell edges");goto done;}}
+    bool ok=cut_face_once(&next,sector,face_index,start,end,error,error_size)&&EditorSector_Validate(&next,error,error_size);
+    if(ok){EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));}
+    EditorSector_Free(&next);return ok;
+}
+/* A knife line can cross several coplanar faces of one sector. Each is cut
+ * along its own chord, in order, so the points where the line crosses shared
+ * edges are inserted once and reused by the neighboring face. */
+typedef struct { size_t face; double start[3],end[3]; } knife_face_cut_t;
+bool EditorSector_CutFaces(editor_sector_map_t *map,size_t sector,size_t face_index,const double start[3],const double end[3],char *error,size_t error_size)
+{
+    if(!map||!start||!end||!EditorSector_Validate(map,error,error_size))return false;
+    if(sector>=map->num_sectors||face_index>=map->sectors[sector].num_faces)return fail(error,error_size,"Invalid knife face");
+    editor_sector_map_t next={0};if(!EditorSector_Clone(&next,map))return fail(error,error_size,"Out of memory cutting faces");
+    editor_sector_face_t *first=&next.sectors[sector].faces[face_index];
+    double normal[3],origin[3];bool ok=false;knife_face_cut_t *cuts=NULL;
+    if(first->portal_sector!=EDITOR_SECTOR_NO_PORTAL){fail(error,error_size,"Start the knife on a solid face, not a portal");goto done;}
+    if(!face_normal(&next,first,normal)){fail(error,error_size,"The knife face has no usable plane");goto done;}
+    memcpy(origin,next.vertices[first->vertices[0]].position,sizeof(origin));
+    {
+        double d[3];sub3(end,origin,d);
+        if(fabs(dot3(d,normal))>1e-6*(1+sqrt(dot3(d,d)))){fail(error,error_size,"Knife endpoints must be on one plane");goto done;}
     }
-    editor_sector_face_t *source=&next.sectors[sector].faces[face_index];
-    size_t peer_sector=source->portal_sector,peer_face=source->portal_face,new_face,new_peer=SIZE_MAX;
-    if(!knife_split_loop(&next,sector,face_index,points[0],points[1],&new_face)){
-        fail(error,error_size,"Knife cut must cross the face interior between distinct boundary edges");goto done;}
-    if(peer_sector!=EDITOR_SECTOR_NO_PORTAL){
-        if(!knife_split_loop(&next,peer_sector,peer_face,points[0],points[1],&new_peer)){
-            fail(error,error_size,"Knife cut could not split the matching portal");goto done;}
-        editor_sector_face_t *a=&next.sectors[sector].faces[face_index],*b=&next.sectors[sector].faces[new_face];
-        editor_sector_face_t *c=&next.sectors[peer_sector].faces[peer_face],*d=&next.sectors[peer_sector].faces[new_peer];
-        if(matching_portals(&next,a,c)&&matching_portals(&next,b,d)){
-            a->portal_face=peer_face;b->portal_face=new_peer;c->portal_face=face_index;d->portal_face=new_face;
-        }else if(matching_portals(&next,a,d)&&matching_portals(&next,b,c)){
-            a->portal_face=new_peer;b->portal_face=peer_face;d->portal_face=face_index;c->portal_face=new_face;
-        }else{fail(error,error_size,"Knife cut produced mismatched portal faces");goto done;}
+    int drop=0;if(fabs(normal[1])>fabs(normal[drop]))drop=1;if(fabs(normal[2])>fabs(normal[drop]))drop=2;
+    const int u=(drop+1)%3,v=(drop+2)%3;
+    cuts=malloc(next.sectors[sector].num_faces*sizeof(*cuts));if(!cuts){fail(error,error_size,"Out of memory cutting faces");goto done;}
+    size_t count=0;bool start_cut=false,end_cut=false;
+    for(size_t f=0;f<next.sectors[sector].num_faces;++f){
+        editor_sector_face_t *face=&next.sectors[sector].faces[f];
+        if(face->portal_sector!=EDITOR_SECTOR_NO_PORTAL||!face_uses_plane(&next,face,origin,normal))continue;
+        double a[3],b[3];int chord=knife_face_chord(&next,face,u,v,start,end,a,b);
+        if(chord<0){fail(error,error_size,"Knife cut enters a face more than once");goto done;}
+        if(!chord)continue;
+        cuts[count].face=f;memcpy(cuts[count].start,a,sizeof(a));memcpy(cuts[count].end,b,sizeof(b));
+        if(f==face_index)start_cut=true;
+        for(int k=0;k<2;++k){double d[3];sub3(end,k?b:a,d);if(dot3(d,d)<KNIFE_WELD*KNIFE_WELD)end_cut=true;}
+        ++count;
     }
+    if(!start_cut||!count){fail(error,error_size,"Knife cut must cross the starting face");goto done;}
+    if(!end_cut){fail(error,error_size,"Knife endpoint must be on the surface boundary");goto done;}
+    for(size_t i=0;i<count;++i)
+        if(!cut_face_once(&next,sector,cuts[i].face,cuts[i].start,cuts[i].end,error,error_size))goto done;
     if(!EditorSector_Validate(&next,error,error_size))goto done;
     EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));ok=true;
-done:EditorSector_Free(&next);return ok;
+done:
+    free(cuts);EditorSector_Free(&next);return ok;
 }
 bool EditorSector_AddBoxOfType(editor_sector_map_t *map,const double mins[3],const double maxs[3],const char *material,editor_sector_prop_type_t type,size_t *out_sector,char *error,size_t error_size)
 {
     if(!map||!mins||!maxs||!valid_material(material))return fail(error,error_size,"Invalid box or material");
+    const char *name;
     if(type<EDITOR_SECTOR_WORLD||type>EDITOR_SECTOR_PROP_MOVABLE)return fail(error,error_size,"Invalid sector type");
+    if(type==EDITOR_SECTOR_WORLD&&material_is_liquid(material))
+        return fail(error,error_size,"A liquid needs a prop sector; a world sector would leak");
     for(int i=0;i<3;++i)if(!isfinite(mins[i])||!isfinite(maxs[i])||maxs[i]-mins[i]<1e-6)return fail(error,error_size,"Box must have finite positive dimensions");
     if(map->num_sectors>=SECTOR_MAX_SECTORS)return fail(error,error_size,"Too many sectors");
     editor_sector_map_t next={0};if(!EditorSector_Clone(&next,map))return fail(error,error_size,"Unable to copy sector map");
+    if(!(name=EditorSector_Material(&next,material)))goto bad;
     static const unsigned corners[6][4]={{0,4,6,2},{1,3,7,5},{0,1,5,4},{2,6,7,3},{0,2,3,1},{4,5,7,6}};
     size_t vertex[8];for(int i=0;i<8;++i){double p[3];for(int a=0;a<3;++a)p[a]=(i&(1<<a))?maxs[a]:mins[a];
         if(!(type==EDITOR_SECTOR_WORLD?add_vertex(&next,p,&vertex[i]):add_vertex_unique(&next,p,&vertex[i])))goto bad;}
@@ -596,7 +821,7 @@ bool EditorSector_AddBoxOfType(editor_sector_map_t *map,const double mins[3],con
     s->faces=calloc(6,sizeof(*s->faces));if(!s->faces)goto bad;s->num_faces=6;
     for(int f=0;f<6;++f){editor_sector_face_t *face=&s->faces[f];face->vertices=malloc(4*sizeof(size_t));if(!face->vertices)goto bad;
         face->num_vertices=4;face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;
-        memcpy(face->material,material,strlen(material)+1);for(int v=0;v<4;++v)face->vertices[v]=vertex[corners[f][v]];}
+        face->material=name;for(int v=0;v<4;++v)face->vertices[v]=vertex[corners[f][v]];}
     if(!EditorSector_Validate(&next,error,error_size)){EditorSector_Free(&next);return false;}
     if(out_sector)*out_sector=next.num_sectors-1;
     EditorSector_Free(map);*map=next;return true;
@@ -672,6 +897,8 @@ bool EditorSector_DuplicateProp(editor_sector_map_t *map,size_t sector,const dou
     for(size_t f=0;f<source->num_faces;++f){const editor_sector_face_t *old=&source->faces[f];editor_sector_face_t *face=&dest->faces[f];
         if(old->portal_sector!=EDITOR_SECTOR_NO_PORTAL){fail(error,error_size,"Unlink prop portals before duplicating");goto bad;}
         *face=*old;face->vertices=NULL;face->vertices=malloc(old->num_vertices*sizeof(*face->vertices));if(!face->vertices)goto memory;
+        /* The source face belongs to the map being replaced: the copy needs the new map's own name. */
+        if(!(face->material=EditorSector_Material(&next,old->material)))goto memory;
         for(size_t i=0;i<old->num_vertices;++i){size_t id=old->vertices[i];
             if(remap[id]==SIZE_MAX){double p[3];for(int k=0;k<3;++k){p[k]=map->vertices[id].position[k]+offset[k];
                     if(!isfinite(p[k])||fabs(p[k])>EDITOR_SECTOR_COORD_LIMIT){fail(error,error_size,"Duplicated prop exceeds the editor coordinate range");goto bad;}}
@@ -879,23 +1106,16 @@ static bool merge_vertex_is_manifold(const editor_sector_map_t *map,size_t verte
     }
     return true;
 }
-/* Weld explicitly rather than on ordinary grid snaps. All edits are made to a
- * clone so an invalid shell or mismatched portal never changes the document. */
-static bool merge_vertices(editor_sector_map_t *map,size_t source,size_t target,bool all_coincident,char *error,size_t error_size)
+/* Weld the marked vertices into target, moving target to position when any of
+ * them is elsewhere. All edits are made to a clone so an invalid shell or
+ * mismatched portal never changes the document. */
+static bool merge_marked_vertices(editor_sector_map_t *map,const bool *marked,size_t target,const double position[3],char *error,size_t error_size)
 {
-    if(!map||!EditorSector_Validate(map,error,error_size))return false;
-    if(source>=map->num_vertices||target>=map->num_vertices)return fail(error,error_size,"Invalid merge vertex");
-    size_t source_prop=prop_vertex_owner(map,source),target_prop=prop_vertex_owner(map,target);
-    if(source_prop!=target_prop)return fail(error,error_size,"Cannot weld a prop to another sector");
-    if(source==target)return true;
-    bool *marked=calloc(map->num_vertices,sizeof(*marked));
-    editor_sector_map_t next={0};size_t **remap=NULL;size_t remap_count=0;bool ok=false;
-    if(!marked)return fail(error,error_size,"Out of memory merging vertices");
-    if(all_coincident)mark_coincident_vertices(map,source,marked);else marked[source]=true;
-    extend_portal_vertices(map,marked);
-    bool moved=!same_point(map->vertices[source].position,map->vertices[target].position);
+    editor_sector_map_t next={0};size_t **remap=NULL;size_t remap_count=0;bool ok=false,moved=false;
+    for(size_t v=0;v<map->num_vertices&&!moved;++v)if(marked[v]&&!same_point(map->vertices[v].position,position))moved=true;
     if(!EditorSector_Clone(&next,map)){fail(error,error_size,"Out of memory merging vertices");goto done;}
     if(moved&&!triangulate_marked_faces(&next,marked,error,error_size))goto done;
+    if(moved)for(int k=0;k<3;++k)next.vertices[target].position[k]=position[k];
     /* Replacing indices moves the marked portal-connected vertices exactly to
      * the destination and gives subsequent edits a single shared identity. */
     remap_count=next.num_sectors;remap=calloc(remap_count,sizeof(*remap));if(remap_count&&!remap){fail(error,error_size,"Out of memory merging vertices");goto done;}
@@ -928,7 +1148,23 @@ static bool merge_vertices(editor_sector_map_t *map,size_t source,size_t target,
     EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));ok=true;
 done:
     if(remap){for(size_t s=0;s<remap_count;++s)free(remap[s]);free(remap);}
-    EditorSector_Free(&next);free(marked);return ok;
+    EditorSector_Free(&next);return ok;
+}
+/* Weld explicitly rather than on ordinary grid snaps. */
+static bool merge_vertices(editor_sector_map_t *map,size_t source,size_t target,bool all_coincident,char *error,size_t error_size)
+{
+    if(!map||!EditorSector_Validate(map,error,error_size))return false;
+    if(source>=map->num_vertices||target>=map->num_vertices)return fail(error,error_size,"Invalid merge vertex");
+    size_t source_prop=prop_vertex_owner(map,source),target_prop=prop_vertex_owner(map,target);
+    if(source_prop!=target_prop)return fail(error,error_size,"Cannot weld a prop to another sector");
+    if(source==target)return true;
+    bool *marked=calloc(map->num_vertices,sizeof(*marked));
+    if(!marked)return fail(error,error_size,"Out of memory merging vertices");
+    if(all_coincident)mark_coincident_vertices(map,source,marked);else marked[source]=true;
+    extend_portal_vertices(map,marked);
+    double position[3];memcpy(position,map->vertices[target].position,sizeof(position));
+    bool ok=merge_marked_vertices(map,marked,target,position,error,error_size);
+    free(marked);return ok;
 }
 bool EditorSector_MergeVertices(editor_sector_map_t *map,size_t source,size_t target,char *error,size_t error_size)
 { return merge_vertices(map,source,target,true,error,error_size); }
@@ -936,6 +1172,80 @@ bool EditorSector_MergeVertices(editor_sector_map_t *map,size_t source,size_t ta
  * coincident rooms should not have their topology changed by cleanup. */
 bool EditorSector_MergePortalVertices(editor_sector_map_t *map,size_t source,size_t target,char *error,size_t error_size)
 { return merge_vertices(map,source,target,false,error,error_size); }
+/* Weld a chosen set into one vertex at position. Coincident vertices of the
+ * same owner join the set, and linked portal copies follow it. */
+bool EditorSector_MergeVerticesAt(editor_sector_map_t *map,const size_t *vertices,size_t count,const double position[3],char *error,size_t error_size)
+{
+    if(!map||!vertices||count<2||!position||!EditorSector_Validate(map,error,error_size))
+        return fail(error,error_size,"Invalid merge vertices");
+    for(int k=0;k<3;++k)if(!isfinite(position[k]))return fail(error,error_size,"Invalid merge position");
+    if(vertices[0]>=map->num_vertices)return fail(error,error_size,"Invalid merge vertex");
+    const size_t owner=prop_vertex_owner(map,vertices[0]);
+    bool *selected=calloc(map->num_vertices,sizeof(*selected)),*marked=calloc(map->num_vertices,sizeof(*marked));
+    if(!selected||!marked){free(selected);free(marked);return fail(error,error_size,"Out of memory merging vertices");}
+    size_t target=SIZE_MAX;double best=INFINITY;bool ok=false;
+    for(size_t i=0;i<count;++i){size_t v=vertices[i];
+        if(v>=map->num_vertices){fail(error,error_size,"Invalid merge vertex");goto done;}
+        if(prop_vertex_owner(map,v)!=owner){fail(error,error_size,"Cannot weld vertices from different props");goto done;}
+        if(selected[v])continue;
+        selected[v]=true;
+        double d=0;for(int k=0;k<3;++k){double x=map->vertices[v].position[k]-position[k];d+=x*x;}
+        if(d<best){best=d;target=v;}
+    }
+    if(target==SIZE_MAX){fail(error,error_size,"Choose at least two vertices");goto done;}
+    for(size_t v=0;v<map->num_vertices;++v){
+        if(selected[v])mark_coincident_vertices(map,v,marked);
+    }
+    extend_portal_vertices(map,marked);
+    ok=merge_marked_vertices(map,marked,target,position,error,error_size);
+done:free(selected);free(marked);return ok;
+}
+/* Try the selected vertices' centre first. If that position cannot close the
+ * shells, keep the vertex nearest the centre in place and try each selected
+ * vertex's own position, nearest first. The map is unchanged on failure. */
+bool EditorSector_MergeVerticesBest(editor_sector_map_t *map,const size_t *vertices,size_t count,char *error,size_t error_size)
+{
+    if(!map||!vertices||count<2||!EditorSector_Validate(map,error,error_size))
+        return fail(error,error_size,"Invalid merge vertices");
+    size_t *unique=malloc(count*sizeof(*unique));bool *seen=calloc(map->num_vertices,sizeof(*seen));
+    if(!unique||!seen){free(unique);free(seen);return fail(error,error_size,"Out of memory merging vertices");}
+    size_t n=0;double center[3]={0,0,0};
+    for(size_t i=0;i<count;++i){size_t v=vertices[i];
+        if(v>=map->num_vertices){free(unique);free(seen);return fail(error,error_size,"Invalid merge vertex");}
+        if(seen[v])continue;
+        seen[v]=true;unique[n++]=v;
+        for(int k=0;k<3;++k)center[k]+=map->vertices[v].position[k];
+    }
+    free(seen);
+    if(n<2){free(unique);return fail(error,error_size,"Choose at least two vertices");}
+    for(int k=0;k<3;++k)center[k]/=n;
+    char first_error[256]={0};
+    if(EditorSector_MergeVerticesAt(map,unique,n,center,error,error_size)){free(unique);return true;}
+    if(error&&error_size){
+        size_t n=strlen(error);if(n>=sizeof(first_error))n=sizeof(first_error)-1;
+        memcpy(first_error,error,n);first_error[n]=0;
+    }
+    bool *tried=calloc(n,sizeof(*tried));if(!tried){free(unique);return fail(error,error_size,"Out of memory merging vertices");}
+    bool ok=false;
+    for(size_t done=0;done<n&&!ok;++done){
+        size_t pick=SIZE_MAX;double best=INFINITY;
+        for(size_t i=0;i<n;++i){
+            if(tried[i])continue;
+            double d=0;for(int k=0;k<3;++k){double x=map->vertices[unique[i]].position[k]-center[k];d+=x*x;}
+            if(d<best){best=d;pick=i;}
+        }
+        if(pick==SIZE_MAX)break;
+        tried[pick]=true;
+        double position[3];memcpy(position,map->vertices[unique[pick]].position,sizeof(position));
+        if(EditorSector_MergeVerticesAt(map,unique,n,position,error,error_size)){ok=true;break;}
+    }
+    free(tried);free(unique);
+    if(!ok&&first_error[0]&&error&&error_size){
+        size_t n=strlen(first_error);if(n>=error_size)n=error_size-1;
+        memcpy(error,first_error,n);error[n]=0;
+    }
+    return ok;
+}
 bool EditorSector_MoveFace(editor_sector_map_t *map,size_t sector,size_t face,const double delta[3],char *error,size_t error_size)
 {
     if(!delta||!EditorSector_Validate(map,error,error_size))return false;
@@ -944,15 +1254,119 @@ bool EditorSector_MoveFace(editor_sector_map_t *map,size_t sector,size_t face,co
     editor_sector_face_t *f=&map->sectors[sector].faces[face];for(size_t i=0;i<f->num_vertices;++i)marked[f->vertices[i]]=true;
     bool ok=move_marked(map,marked,delta,error,error_size);free(marked);return ok;
 }
-bool EditorSector_Translate(editor_sector_map_t *map,size_t sector,const double delta[3],char *error,size_t error_size)
+bool EditorSector_MoveVertices(editor_sector_map_t *map,const size_t *vertices,size_t count,const double delta[3],bool triangulate,char *error,size_t error_size)
+{
+    if(!delta||(count&&!vertices)||!EditorSector_Validate(map,error,error_size))return false;
+    if(!count)return true;
+    bool *marked=calloc(map->num_vertices,sizeof(*marked));if(!marked)return fail(error,error_size,"Out of memory moving vertices");
+    for(size_t i=0;i<count;++i){if(vertices[i]>=map->num_vertices){free(marked);return fail(error,error_size,"Invalid vertex");}marked[vertices[i]]=true;}
+    bool ok=(!triangulate||triangulate_marked_faces(map,marked,error,error_size))&&move_marked(map,marked,delta,error,error_size);
+    free(marked);return ok;
+}
+bool EditorSector_MoveEdge(editor_sector_map_t *map,size_t sector,size_t face,size_t edge,const double delta[3],char *error,size_t error_size)
 {
     if(!delta||!EditorSector_Validate(map,error,error_size))return false;
-    if(sector>=map->num_sectors)return fail(error,error_size,"Invalid sector");
+    if(sector>=map->num_sectors||face>=map->sectors[sector].num_faces)return fail(error,error_size,"Invalid face");
+    editor_sector_face_t *f=&map->sectors[sector].faces[face];
+    if(edge>=f->num_vertices||f->num_vertices<2)return fail(error,error_size,"Invalid edge");
+    bool *marked=calloc(map->num_vertices,sizeof(*marked));if(!marked)return fail(error,error_size,"Out of memory moving edge");
+    marked[f->vertices[edge]]=true;marked[f->vertices[(edge+1)%f->num_vertices]]=true;
+    bool ok=triangulate_marked_faces(map,marked,error,error_size)&&move_marked(map,marked,delta,error,error_size);
+    free(marked);return ok;
+}
+bool EditorSector_TranslateMany(editor_sector_map_t *map,const size_t *sectors,size_t count,const double delta[3],char *error,size_t error_size)
+{
+    if(!delta||(count&&!sectors)||!EditorSector_Validate(map,error,error_size))return false;
+    for(size_t n=0;n<count;++n)if(sectors[n]>=map->num_sectors)return fail(error,error_size,"Invalid sector");
+    if(!count)return true;
     bool *marked=calloc(map->num_vertices,sizeof(*marked));if(!marked)return fail(error,error_size,"Out of memory moving sector");
-    editor_sector_t *s=&map->sectors[sector];for(size_t f=0;f<s->num_faces;++f)for(size_t i=0;i<s->faces[f].num_vertices;++i)marked[s->faces[f].vertices[i]]=true;
+    for(size_t n=0;n<count;++n){
+        const editor_sector_t *s=&map->sectors[sectors[n]];
+        for(size_t f=0;f<s->num_faces;++f)for(size_t i=0;i<s->faces[f].num_vertices;++i)marked[s->faces[f].vertices[i]]=true;
+    }
     bool ok=move_marked(map,marked,delta,error,error_size);free(marked);return ok;
 }
+bool EditorSector_Translate(editor_sector_map_t *map,size_t sector,const double delta[3],char *error,size_t error_size)
+{ return EditorSector_TranslateMany(map,&sector,1,delta,error,error_size); }
+bool EditorSector_RemoveMany(editor_sector_map_t *map,const size_t *sectors,size_t count,char *error,size_t error_size)
+{
+    if(!map||(count&&!sectors))return fail(error,error_size,"Invalid sector");
+    for(size_t n=0;n<count;++n)if(sectors[n]>=map->num_sectors)return fail(error,error_size,"Invalid sector");
+    if(!count)return true;
+    bool *doomed=calloc(map->num_sectors,sizeof(*doomed));if(!doomed)return fail(error,error_size,"Out of memory removing sectors");
+    for(size_t n=0;n<count;++n)doomed[sectors[n]]=true;
+    /* From the highest index down, so the lower ones keep their numbers. */
+    bool ok=true;
+    for(size_t s=map->num_sectors;ok&&s-->0;)if(doomed[s])ok=EditorSector_Remove(map,s,error,error_size);
+    free(doomed);return ok;
+}
 
+static size_t merge_root(size_t *parent,size_t v){while(parent[v]!=v){parent[v]=parent[parent[v]];v=parent[v];}return v;}
+bool EditorSector_MergeRooms(editor_sector_map_t *map,const size_t *sectors,size_t count,size_t *out_sector,char *error,size_t error_size)
+{
+    if(!map||(count&&!sectors))return fail(error,error_size,"Invalid sector");
+    if(!EditorSector_Validate(map,error,error_size))return false;
+    for(size_t n=0;n<count;++n)if(sectors[n]>=map->num_sectors)return fail(error,error_size,"Invalid sector");
+    editor_sector_map_t next={0};editor_sector_face_t *faces=NULL;size_t *parent=NULL,members=0,target=SIZE_MAX,total=0;bool ok=false;
+    /* member marks the rooms to join; joined marks those reached from the
+     * first of them through openings between members. */
+    bool *member=calloc(map->num_sectors+1,sizeof(*member)),*joined=calloc(map->num_sectors+1,sizeof(*joined));
+    if(!member||!joined){fail(error,error_size,"Out of memory merging rooms");goto done;}
+    for(size_t n=0;n<count;++n)if(!member[sectors[n]]){member[sectors[n]]=true;++members;if(sectors[n]<target)target=sectors[n];}
+    if(members<2){fail(error,error_size,"Select at least two rooms to merge");goto done;}
+    for(size_t s=0;s<map->num_sectors;++s)if(member[s]&&map->sectors[s].prop_type!=EDITOR_SECTOR_WORLD){
+        fail(error,error_size,"Only rooms can be merged; sector %zu is a prop",s);goto done;}
+    joined[target]=true;
+    for(bool grew=true;grew;){grew=false;
+        for(size_t s=0;s<map->num_sectors;++s)if(joined[s])for(size_t f=0;f<map->sectors[s].num_faces;++f){
+            size_t peer=map->sectors[s].faces[f].portal_sector;
+            if(peer!=EDITOR_SECTOR_NO_PORTAL&&member[peer]&&!joined[peer]){joined[peer]=true;grew=true;}}}
+    for(size_t s=0;s<map->num_sectors;++s)if(member[s]){
+        if(!joined[s]){fail(error,error_size,"Rooms must be joined by portals to merge; link sector %zu first",s);goto done;}
+        for(size_t f=0;f<map->sectors[s].num_faces;++f){size_t peer=map->sectors[s].faces[f].portal_sector;
+            if(peer==EDITOR_SECTOR_NO_PORTAL||!member[peer])++total;}}
+    if(total>SECTOR_MAX_FACES){fail(error,error_size,"The merged room would have too many faces");goto done;}
+    if(!EditorSector_Clone(&next,map)){fail(error,error_size,"Out of memory merging rooms");goto done;}
+    faces=calloc(total?total:1,sizeof(*faces));parent=malloc((next.num_vertices?next.num_vertices:1)*sizeof(*parent));
+    if(!faces||!parent){fail(error,error_size,"Out of memory merging rooms");goto done;}
+    /* The two sides of an opening may number the same points differently.
+     * The shell that remains must share them, so pair them up first. */
+    for(size_t v=0;v<next.num_vertices;++v)parent[v]=v;
+    for(size_t s=0;s<next.num_sectors;++s)if(member[s])for(size_t f=0;f<next.sectors[s].num_faces;++f){
+        const editor_sector_face_t *face=&next.sectors[s].faces[f];
+        if(face->portal_sector==EDITOR_SECTOR_NO_PORTAL||!member[face->portal_sector])continue;
+        const editor_sector_face_t *peer=&next.sectors[face->portal_sector].faces[face->portal_face];
+        for(size_t i=0;i<face->num_vertices;++i)for(size_t j=0;j<peer->num_vertices;++j)
+            if(same_point(next.vertices[face->vertices[i]].position,next.vertices[peer->vertices[j]].position)){
+                size_t a=merge_root(parent,face->vertices[i]),b=merge_root(parent,peer->vertices[j]);
+                if(a<b)parent[b]=a;else parent[a]=b;}}
+    /* Gather every face that is not an opening between members, lowest
+     * sector first: that sector becomes the merged room. Face groups are
+     * numbered within a sector, so each sector's are moved clear of the rest. */
+    size_t n=0,group_base=0;
+    for(size_t s=0;s<next.num_sectors;++s)if(member[s]){
+        editor_sector_t *sector=&next.sectors[s];size_t highest=0;
+        for(size_t f=0;f<sector->num_faces;++f){
+            editor_sector_face_t *face=&sector->faces[f];
+            if(face->source_group>highest)highest=face->source_group;
+            if(face->portal_sector!=EDITOR_SECTOR_NO_PORTAL&&member[face->portal_sector]){free(face->vertices);face->vertices=NULL;continue;}
+            faces[n]=*face;face->vertices=NULL;
+            if(faces[n].source_group)faces[n].source_group+=group_base;
+            for(size_t i=0;i<faces[n].num_vertices;++i)faces[n].vertices[i]=merge_root(parent,faces[n].vertices[i]);
+            if(faces[n].portal_sector!=EDITOR_SECTOR_NO_PORTAL){
+                editor_sector_face_t *peer=&next.sectors[faces[n].portal_sector].faces[faces[n].portal_face];
+                peer->portal_sector=target;peer->portal_face=n;}
+            ++n;
+        }
+        free(sector->faces);sector->faces=NULL;sector->num_faces=0;group_base+=highest;
+    }
+    next.sectors[target].faces=faces;next.sectors[target].num_faces=n;faces=NULL;
+    /* From the highest index down, so the merged room keeps its number. */
+    for(size_t s=next.num_sectors;s-->0;)if(member[s]&&s!=target&&!EditorSector_Remove(&next,s,error,error_size))goto done;
+    if(!EditorSector_Validate(&next,error,error_size))goto done;
+    EditorSector_Free(map);*map=next;memset(&next,0,sizeof(next));if(out_sector)*out_sector=target;ok=true;
+done:free(member);free(joined);free(parent);free(faces);EditorSector_Free(&next);return ok;
+}
 typedef struct { char *data; size_t length, capacity; } sector_buffer_t;
 static bool append_bytes(sector_buffer_t *b,const char *data,size_t length)
 {
@@ -989,6 +1403,8 @@ bool EditorSector_Serialize(const editor_sector_map_t *map,char **out,size_t *le
     for(size_t s=0;s<map->num_sectors;++s){for(size_t f=0;f<map->sectors[s].num_faces;++f){
         if(!appendf(&b,"%zu ",map->sectors[s].faces[f].source_group))goto bad;}
         if(!appendf(&b,"\n"))goto bad;}
+    if(map->num_sharp_edges){if(!appendf(&b,"SHARP_EDGES %zu\n",map->num_sharp_edges))goto bad;
+        for(size_t i=0;i<map->num_sharp_edges;++i)if(!appendf(&b,"%zu %zu\n",map->sharp_edges[i].a,map->sharp_edges[i].b))goto bad;}
     bool has_props=false;
     for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_type!=EDITOR_SECTOR_WORLD||
         map->sectors[s].prop_velocity[0]!=0||map->sectors[s].prop_velocity[1]!=0||map->sectors[s].prop_velocity[2]!=0){has_props=true;break;}
@@ -999,6 +1415,13 @@ bool EditorSector_Serialize(const editor_sector_map_t *map,char **out,size_t *le
     for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_no_collision){has_no_collision=true;break;}
     if(has_no_collision){if(!appendf(&b,"SECTOR_COLLISION\n"))goto bad;
         for(size_t s=0;s<map->num_sectors;++s)if(!appendf(&b,"%d\n",map->sectors[s].prop_no_collision?0:1))goto bad;}
+    /* Only the faces that have been aligned, each by its sector and number. */
+    size_t aligned=0;
+    for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f)if(EditorSector_FaceAlignment(&map->sectors[s].faces[f],NULL))++aligned;
+    if(aligned){if(!appendf(&b,"FACE_ALIGNMENT %zu\n",aligned))goto bad;
+        for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f){editor_sector_alignment_t a;
+            if(!EditorSector_FaceAlignment(&map->sectors[s].faces[f],&a))continue;
+            if(!appendf(&b,"%zu %zu %.17g %.17g %.17g %.17g %.17g\n",s,f,a.shift[0],a.shift[1],a.scale[0],a.scale[1],a.rotation))goto bad;}}
     if(!appendf(&b,"ENTITIES %zu\n",entity_len)||!append_bytes(&b,entities,entity_len))goto bad;
     free(entities);*out=b.data;*length=b.length;return true;
 bad:free(entities);free(b.data);return false;
@@ -1072,9 +1495,10 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
     if(count){next.sectors=calloc(count,sizeof(*next.sectors));if(!next.sectors)goto memory;}next.num_sectors=count;
     for(size_t s=0;s<count;++s){size_t faces;if(!tok_eq(&r,"SECTOR")||!tok_size(&r,&faces,false)||faces>SECTOR_MAX_FACES)goto malformed;
         editor_sector_t *sector=&next.sectors[s];if(faces){sector->faces=calloc(faces,sizeof(*sector->faces));if(!sector->faces)goto memory;}sector->num_faces=faces;
-        for(size_t f=0;f<faces;++f){editor_sector_face_t *face=&sector->faces[f];size_t n;
+        for(size_t f=0;f<faces;++f){editor_sector_face_t *face=&sector->faces[f];size_t n;char material[EDITOR_SECTOR_MATERIAL_MAX];
             if(!tok_eq(&r,"FACE")||!tok_size(&r,&n,false)||n>SECTOR_MAX_FACE_VERTICES||!tok_size(&r,&face->portal_sector,true)||
-                !tok_size(&r,&face->portal_face,true)||!token(&r,face->material,sizeof(face->material)))goto malformed;
+                !tok_size(&r,&face->portal_face,true)||!token(&r,material,sizeof(material))||!valid_material(material))goto malformed;
+            if(!(face->material=EditorSector_Material(&next,material)))goto memory;
             if(n){face->vertices=calloc(n,sizeof(*face->vertices));if(!face->vertices)goto memory;}face->num_vertices=n;
             for(size_t i=0;i<n;++i)if(!tok_size(&r,&face->vertices[i],false))goto malformed;
         }
@@ -1084,6 +1508,14 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
     if(has_groups){
         for(size_t s=0;s<next.num_sectors;++s)for(size_t f=0;f<next.sectors[s].num_faces;++f)
             if(!tok_size(&r,&next.sectors[s].faces[f].source_group,false))goto malformed;
+        if(!token(&r,section,sizeof(section)))goto malformed;
+    }
+    if(!strcmp(section,"SHARP_EDGES")){
+        size_t sharp;if(!tok_size(&r,&sharp,false)||sharp>SECTOR_MAX_VERTICES)goto malformed;
+        if(sharp){next.sharp_edges=malloc(sharp*sizeof(*next.sharp_edges));if(!next.sharp_edges)goto memory;}
+        next.num_sharp_edges=sharp;
+        for(size_t i=0;i<sharp;++i){size_t a,b;if(!tok_size(&r,&a,false)||!tok_size(&r,&b,false)||a>=next.num_vertices||b>=next.num_vertices||a==b)goto malformed;
+            next.sharp_edges[i]=(editor_sector_edge_t){a<b?a:b,a<b?b:a};}
         if(!token(&r,section,sizeof(section)))goto malformed;
     }
     if(!strcmp(section,"SECTOR_PROPS")){
@@ -1098,6 +1530,18 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
         for(size_t s=0;s<next.num_sectors;++s){size_t enabled;
             if(!tok_size(&r,&enabled,false)||enabled>1)goto malformed;
             next.sectors[s].prop_no_collision=!enabled;
+        }
+        if(!token(&r,section,sizeof(section)))goto malformed;
+    }
+    if(!strcmp(section,"FACE_ALIGNMENT")){size_t aligned;
+        if(!tok_size(&r,&aligned,false))goto malformed;
+        for(size_t i=0;i<aligned;++i){size_t s,f;editor_sector_alignment_t a;
+            if(!tok_size(&r,&s,false)||!tok_size(&r,&f,false)||s>=next.num_sectors||f>=next.sectors[s].num_faces)goto malformed;
+            if(!tok_double(&r,&a.shift[0])||!tok_double(&r,&a.shift[1])||!tok_double(&r,&a.scale[0])||!tok_double(&r,&a.scale[1])||!tok_double(&r,&a.rotation))goto malformed;
+            /* Each face once, and none that says nothing; the values are checked with the rest of the document. */
+            if(EditorSector_FaceAlignment(&next.sectors[s].faces[f],NULL))goto malformed;
+            next.sectors[s].faces[f].alignment=a;
+            if(!EditorSector_FaceAlignment(&next.sectors[s].faces[f],NULL))goto malformed;
         }
         if(!token(&r,section,sizeof(section)))goto malformed;
     }
@@ -1117,110 +1561,61 @@ static void free_brush(editor_map_brush_t *b)
     for(size_t i=0;i<b->num_faces;++i)free(b->faces[i].mapping);
     free(b->faces);memset(b,0,sizeof(*b));
 }
-static bool add_prism(editor_map_entity_t *world,const double a[3],const double b[3],const double c[3],const double normal[3],const char *material)
-{
-    double p[6][3];
-    for(int k=0;k<3;++k){p[0][k]=a[k];p[1][k]=b[k];p[2][k]=c[k];for(int i=0;i<3;++i)p[i+3][k]=p[i][k]+normal[k]*SECTOR_SHELL_DEPTH;}
-    static const int indices[5][3]={{0,1,2},{3,5,4},{0,3,1},{1,4,2},{2,5,0}};
-    editor_map_brush_t brush={0};brush.faces=calloc(5,sizeof(*brush.faces));if(!brush.faces)return false;brush.num_faces=5;
-    size_t len=strlen(material), n=len+sizeof(" 0 0 0 1 1");
-    for(size_t f=0;f<5;++f){editor_map_face_t *face=&brush.faces[f];face->mapping=malloc(n);if(!face->mapping){free_brush(&brush);return false;}
-        snprintf(face->mapping,n,"%s 0 0 0 1 1",material);for(int i=0;i<3;++i)memcpy(face->points[i],p[indices[f][i]],sizeof(p[0]));}
-    double mins[3],maxs[3];if(!EditorMap_BrushBounds(&brush,mins,maxs)){free_brush(&brush);return false;}
-    if(world->num_brushes==SIZE_MAX/sizeof(*world->brushes)){free_brush(&brush);return false;}
-    void *grown=realloc(world->brushes,(world->num_brushes+1)*sizeof(*world->brushes));if(!grown){free_brush(&brush);return false;}
-    world->brushes=grown;world->brushes[world->num_brushes++]=brush;return true;
-}
+/* The solid world is compiled from the sector boundaries themselves by
+ * editor_sector_solid.h. There is no per-face box or wall shell anymore: the
+ * world's solid volume is partitioned around the authored sector air, and a
+ * brush face takes a material only where it lies on that face. */
 #include "editor_sector_clip.h"
-#define SECTOR_SEPARATOR_DEPTH 0.25
-
-/* Partition the wall prism on the planes of intersecting sector boundaries.
- * Every resulting convex cell is wholly inside or outside each closed sector,
- * including concave sectors. Discard the interior cells. */
-static bool add_clipped_prism(const editor_sector_map_t *map,const shell_mesh_t *meshes,editor_map_entity_t *world,
-    const double a[3],const double b[3],const double c[3],const double normal[3],const char *material)
-{
-    double lo[3],hi[3];for(int k=0;k<3;++k){lo[k]=fmin(fmin(a[k],b[k]),c[k]);hi[k]=fmax(fmax(a[k],b[k]),c[k]);
-        lo[k]=fmin(lo[k],lo[k]+normal[k]*SECTOR_SHELL_DEPTH);hi[k]=fmax(hi[k],hi[k]+normal[k]*SECTOR_SHELL_DEPTH);}
-    bool *candidates=calloc(map->num_sectors,sizeof(*candidates)),*separator=calloc(map->num_sectors,sizeof(*separator));sector_clip_plane_t *planes=NULL;size_t nplanes=0;
-    sector_clip_list_t list={0};size_t work=0;bool ok=false,split_any=false;
-    if(map->num_sectors&&(!candidates||!separator))goto done;
-    for(size_t s=0;s<map->num_sectors;++s){bool overlaps=true;
-        if(map->sectors[s].prop_type!=EDITOR_SECTOR_WORLD)continue;
-        for(int k=0;k<3;++k)if(hi[k]<=meshes[s].mins[k]+SECTOR_CLIP_EPS||lo[k]>=meshes[s].maxs[k]-SECTOR_CLIP_EPS)overlaps=false;
-        if(!overlaps)continue;
-        candidates[s]=true;
-        for(size_t f=0;f<map->sectors[s].num_faces;++f){const editor_sector_face_t *face=&map->sectors[s].faces[f];sector_clip_plane_t plane;
-            if(!face_normal(map,face,plane.n))goto done;
-            plane.d=dot3(plane.n,map->vertices[face->vertices[0]].position);
-            if(face->portal_sector==EDITOR_SECTOR_NO_PORTAL&&sector_clip_opposite_normals(plane.n,normal)&&fabs(plane.d+dot3(normal,a))<1e-7)separator[s]=true;
-            if(!sector_clip_plane_add_if_crossing(&planes,&nplanes,&plane,lo,hi))goto done;
-        }
-    }
-    for(size_t s=0;s<map->num_sectors;++s)if(separator[s]){
-        sector_clip_plane_t plane;memcpy(plane.n,normal,sizeof(plane.n));plane.d=dot3(normal,a)+SECTOR_SEPARATOR_DEPTH;
-        if(!sector_clip_plane_add_if_crossing(&planes,&nplanes,&plane,lo,hi))goto done;
-        /* Polygon edges partition the coincident plane into portal and wall
-         * regions, so a separator can never spread across an opening. */
-        for(size_t f=0;f<map->sectors[s].num_faces;++f){const editor_sector_face_t *face=&map->sectors[s].faces[f];double fn[3];
-            if(face->portal_sector!=EDITOR_SECTOR_NO_PORTAL||!face_normal(map,face,fn)||!sector_clip_opposite_normals(fn,normal)||
-               fabs(dot3(fn,map->vertices[face->vertices[0]].position)+dot3(normal,a))>1e-7)continue;
-            for(size_t v=0;v<face->num_vertices;++v){const double *p=map->vertices[face->vertices[v]].position,*q=map->vertices[face->vertices[(v+1)%face->num_vertices]].position;double edge[3];
-                sub3(q,p,edge);cross3(normal,edge,plane.n);double length=sqrt(dot3(plane.n,plane.n));if(length<1e-10)goto done;
-                for(int k=0;k<3;++k)plane.n[k]/=length;
-                plane.d=dot3(plane.n,p);
-                if(!sector_clip_plane_add_if_crossing(&planes,&nplanes,&plane,lo,hi))goto done;}
-        }
-    }
-    sector_clip_poly_t prism={0};if(!sector_clip_prism(&prism,a,b,c,normal)||!sector_clip_append(&list,&prism)){sector_clip_free(&prism);goto done;}
-    for(size_t p=0;p<nplanes;++p){size_t count=list.n;
-        for(size_t i=0;i<count;++i){if(++work>SECTOR_CLIP_WORK_LIMIT)goto done;sector_clip_poly_t *cell=&list.p[i];double min=INFINITY,max=-INFINITY;
-            for(size_t f=0;f<cell->n;++f)for(size_t v=0;v<cell->faces[f].n;++v){double d=dot3(planes[p].n,cell->faces[f].p[v])-planes[p].d;min=fmin(min,d);max=fmax(max,d);}
-            if(min>=-SECTOR_CLIP_EPS||max<=SECTOR_CLIP_EPS)continue;
-            sector_clip_poly_t plus={0},minus={0};if(!sector_clip_split(cell,&planes[p],&plus,&minus)){sector_clip_free(&plus);sector_clip_free(&minus);goto done;}
-            sector_clip_free(cell);list.p[i]=plus;if(!sector_clip_append(&list,&minus)){sector_clip_free(&minus);goto done;}split_any=true;
-        }
-    }
-    for(size_t i=0;i<list.n;++i){sector_clip_poly_t *cell=&list.p[i];double center[3]={0};size_t points=0;
-        for(size_t f=0;f<cell->n;++f)for(size_t v=0;v<cell->faces[f].n;++v){for(int k=0;k<3;++k)center[k]+=cell->faces[f].p[v][k];++points;}
-        if(!points)goto done;
-        for(int k=0;k<3;++k)center[k]/=points;
-        bool inside=false;for(size_t s=0;s<map->num_sectors;++s)if(candidates[s]){int where=point_in_shell(map,&meshes[s],center);if(!where)goto done;if(where>0){
-            bool keep=false;double distance=dot3(normal,center)-dot3(normal,a);
-            if(separator[s]&&distance>=-SECTOR_CLIP_EPS&&distance<SECTOR_SEPARATOR_DEPTH){double projected[3];for(int k=0;k<3;++k)projected[k]=center[k]-normal[k]*distance;
-                for(size_t t=0;t<meshes[s].count;++t){const shell_triangle_t *triangle=&meshes[s].triangles[t];const editor_sector_face_t *face=&map->sectors[s].faces[triangle->face];
-                    if(face->portal_sector==EDITOR_SECTOR_NO_PORTAL&&sector_clip_opposite_normals(normal,triangle->normal)&&point_on_triangle(map,triangle,projected,false)){keep=true;break;}}}
-            if(!keep){inside=true;break;}
-        }}
-        if(!inside){if(!split_any){if(!add_prism(world,a,b,c,normal,material))goto done;}else if(!sector_clip_export(world,cell,material))goto done;}
-    }
-    ok=true;
-done:free(candidates);free(separator);free(planes);sector_clip_list_free(&list);return ok;
-}
 #include "editor_sector_prop.h"
+#include "editor_sector_solid.h"
+/* QBSP rebuilds every brush plane from the first three points of its face and
+ * refuses a face shorter than its normal epsilon. Guard the generated map so a
+ * numerically degenerate wall becomes an editor error naming the spot, not an
+ * opaque "CheckFace: coordinate out of range" from the clip hulls. */
+static bool compiled_brushes_valid(const editor_map_t *map,char *error,size_t error_size)
+{
+    for(size_t e=0;e<map->num_entities;++e)for(size_t b=0;b<map->entities[e].num_brushes;++b)
+        for(size_t f=0;f<map->entities[e].brushes[b].num_faces;++f){
+            const editor_map_face_t *face=&map->entities[e].brushes[b].faces[f];double a[3],c[3],cross[3];
+            sub3(face->points[1],face->points[0],a);sub3(face->points[2],face->points[0],c);cross3(a,c,cross);
+            if(!isfinite(cross[0])||!isfinite(cross[1])||!isfinite(cross[2])||dot3(cross,cross)<=4e-12)
+                return fail(error,error_size,"A compiled brush face near (%.1f %.1f %.1f) is too small for QBSP; move that face's vertices further apart and build again",
+                    face->points[0][0],face->points[0][1],face->points[0][2]);
+        }
+    return true;
+}
 bool EditorSector_Compile(const editor_sector_map_t *map,editor_map_t *out,char *error,size_t error_size)
 {
     if(!out||!map||out==&map->entities)return fail(error,error_size,"Invalid sector compile destination");
     if(!EditorSector_Validate(map,error,error_size))return false;
     /* Embedded QBSP constructs finite-size base windings. Leave room for
-     * generated wall shells, collision hulls and headnode expansion. */
+     * generated solid cells, collision hulls and headnode expansion. */
     for(size_t i=0;i<map->num_vertices;++i)for(int k=0;k<3;++k)
         if(fabs(map->vertices[i].position[k])>EDITOR_SECTOR_QBSP_COORD_LIMIT)
             return fail(error,error_size,"Vertex %zu exceeds the embedded QBSP winding range",i);
     editor_map_t next={0};if(!EditorMap_Clone(&next,&map->entities))return fail(error,error_size,"Out of memory copying entities");
     shell_mesh_t *meshes=calloc(map->num_sectors,sizeof(*meshes));if(map->num_sectors&&!meshes){EditorMap_Free(&next);return fail(error,error_size,"Out of memory preparing sector shells");}
-    for(size_t s=0;s<map->num_sectors;++s)if(!shell_mesh_create(map,s,&meshes[s])){for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Could not prepare sector shell %zu",s);}
-    for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD)for(size_t f=0;f<map->sectors[s].num_faces;++f){
-        const editor_sector_face_t *face=&map->sectors[s].faces[f];
-        if(face->portal_sector!=EDITOR_SECTOR_NO_PORTAL)continue;
-        double normal[3];size_t tris[3*(SECTOR_MAX_FACE_VERTICES-2)];size_t count=triangulate(map,face,tris);
-        if(!count||!face_normal(map,face,normal)){for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Unable to triangulate sector %zu face %zu",s,f);}
-        for(size_t t=0;t<count;++t){const double *a=map->vertices[face->vertices[tris[3*t]]].position,*b=map->vertices[face->vertices[tris[3*t+1]]].position,*c=map->vertices[face->vertices[tris[3*t+2]]].position;
-            if(!add_clipped_prism(map,meshes,&next.entities[0],a,b,c,normal,face->material)){for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Could not clip wall for sector %zu face %zu; geometry is too complex or numerically ambiguous",s,f);}}
+    for(size_t s=0;s<map->num_sectors;++s)if(!shell_mesh_create(map,s,&meshes[s])){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Could not prepare sector shell %zu",s);}
+    editor_map_entity_t solid={0};char solid_error[256]="";
+    if(!sector_solid_compile(map,meshes,&solid,solid_error,sizeof(solid_error))){
+        free(solid.brushes);
+        for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);
+        return fail(error,error_size,"Could not build the solid world: %s",*solid_error?solid_error:"unknown geometry error");
     }
-    for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_type!=EDITOR_SECTOR_WORLD)
-        if(!sector_prop_export(map,s,&meshes[s],&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);free(meshes);EditorMap_Free(&next);return false;}
+    editor_map_entity_t *world=&next.entities[0];
+    if(!solid.num_brushes){free(solid.brushes);for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return fail(error,error_size,"The world has no solid geometry");}
+    if(world->num_brushes>SIZE_MAX/sizeof(*world->brushes)-solid.num_brushes){free(solid.brushes);for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Out of memory adding solid world brushes");}
+    void *grown=realloc(world->brushes,(world->num_brushes+solid.num_brushes)*sizeof(*world->brushes));
+    if(!grown){free(solid.brushes);for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return fail(error,error_size,"Out of memory adding solid world brushes");}
+    world->brushes=grown;
+    memcpy(&world->brushes[world->num_brushes],solid.brushes,solid.num_brushes*sizeof(*solid.brushes));
+    world->num_brushes+=solid.num_brushes;free(solid.brushes);
+    for(size_t s=0;s<map->num_sectors;++s){
+        if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD)continue;
+        if(!sector_prop_export(map,s,&meshes[s],&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
+    }
     for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);
     free(meshes);
+    if(!compiled_brushes_valid(&next,error,error_size)){EditorMap_Free(&next);return false;}
     EditorMap_Free(out);*out=next;return true;
 }

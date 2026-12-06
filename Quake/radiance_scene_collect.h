@@ -13,6 +13,13 @@ typedef struct {
     rc_scene_runtime_t runtime;
     radiance_quake_materials_t materials;
     radiance_material_atlas_t atlas;
+    /* Bindless material texture views, one per material id. */
+    VkImageView *bindless_albedo, *bindless_emission;
+    size_t bindless_capacity, bindless_count;
+    /* Bindless material records and their average emission, without an atlas. */
+    radiance_material_t *bindless_materials;
+    double (*emissive_colors)[3];
+    size_t bindless_material_capacity, bindless_material_count;
     rc_scene_vk_t scene_gpu;
     rc_scene_rt_t rt;
     radiance_gpu_inputs_t inputs;
@@ -22,7 +29,7 @@ typedef struct {
     uint8_t *surface_material_mask;
     uint64_t surface_mask_revision;
     VkDevice device;
-    uint32_t frames, max_dimension, max_layers;
+    uint32_t frames, max_dimension, max_layers[RC_ATLAS_PAGES];
     size_t max_atlas_bytes, compacted_material_count;
     /* atlas_revision follows active material selection; atlas_upload_generation
      * follows packed pixels so animation does not upload unchanged images. */

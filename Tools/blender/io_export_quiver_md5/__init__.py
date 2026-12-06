@@ -4,7 +4,7 @@
 bl_info = {
     "name": "Quiver / vkQuake MD5 Exporter",
     "author": "Quiver contributors",
-    "version": (0, 5, 0),
+    "version": (0, 6, 0),
     "blender": (4, 2, 0),
     "location": "File > Export > Quiver / vkQuake MD5",
     "description": "Export MD5 meshes, PNG skins, and bind skeletons for vkQuake",
@@ -43,6 +43,12 @@ class QuiverMD5Material(bpy.types.PropertyGroup):
                                     description="Bake this material at exactly this size; 0 uses the export settings")
     skins: CollectionProperty(type=QuiverMD5Skin)
     active_skin: IntProperty(default=0, min=0)
+    casts_shadow: BoolProperty(name="Casts Shadow", default=True,
+                               description="Turn off for decals and other overlays lying on a surface: light then "
+                                           "passes them as if they were not there. Written to the .openpbr material")
+    exclude: BoolProperty(name="Leave Out of Export", default=False,
+                          description="Do not export the faces that use this material. For effect cards such as "
+                                      "painted light shafts, which the engine would treat as real light sources")
 
 
 class QUIVER_UL_md5_skins(bpy.types.UIList):
@@ -112,6 +118,8 @@ class QUIVER_PT_md5_material(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         settings = context.material.quiver_md5
+        layout.prop(settings, "exclude")
+        layout.prop(settings, "casts_shadow")
         layout.prop(settings, "shader_name")
         layout.prop(settings, "bake_size_override")
         row = layout.row()
@@ -148,14 +156,21 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
                             description="Export rest skeleton and vertex weights; animation clips are not yet exported")
     apply_modifiers: BoolProperty(name="Apply Modifiers", default=True,
                                  description="Evaluate modifiers; armature deformation is excluded in bind pose mode")
+    export_normals: BoolProperty(name="Export Normals", default=True,
+                                 description="Write each vertex's normal, so hard edges, flat faces and custom normals "
+                                             "are shaded as authored. Quiver reads them; turn this off for engines "
+                                             "that accept only the rerelease's MD5, which make normals up from the shape")
     texture_prefix: StringProperty(name="Game Model Directory", default="progs",
                                   description="Game-relative directory where this model and its PNG skins will be installed")
     copy_textures: BoolProperty(name="Export PNG Skins", default=True,
                                description="Write diffuse and fullbright PNG images next to the MD5 files")
-    bake_mode: EnumProperty(name="Material Baking", default='AUTO', items=[
-        ('AUTO', "Automatic", "Bake node materials when their colors, mapping, or opacity cannot be copied directly"),
-        ('ALWAYS', "Always Bake", "Bake all node materials except explicit MD5 skin lists"),
-        ('OFF', "Off", "Only export directly supported image textures and constant colors"),
+    export_materials: BoolProperty(name="Export OpenPBR Materials", default=True,
+                                   description="Write each Principled BSDF as a .openpbr material with its normal and "
+                                               "roughness/metalness maps, for r_openpbr")
+    bake_mode: EnumProperty(name="Material Baking", default='OFF', items=[
+        ('OFF', "Off", "Export source images with the mesh's own UVs, repeats included"),
+        ('AUTO', "Procedural Only (Legacy)", "Bake materials without a usable source image onto generated UVs"),
+        ('ALWAYS', "Always Bake (Legacy)", "Bake all node materials except explicit MD5 skin lists"),
     ])
     bake_size_mode: EnumProperty(name="Bake Size", default='AUTO', items=[
         ('AUTO', "From Surface Area", "Size each bake from its area to keep texel density consistent"),
@@ -190,9 +205,11 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
         layout.label(text="Z stays up; world origin is the model origin.")
         layout.prop(self, "apply_modifiers")
         layout.prop(self, "export_rig")
+        layout.prop(self, "export_normals")
         layout.prop(self, "copy_textures")
         bake = layout.column()
         bake.enabled = self.copy_textures
+        bake.prop(self, "export_materials")
         bake.prop(self, "bake_mode")
         if self.bake_mode != 'OFF':
             bake.prop(self, "bake_uv_mode")
@@ -224,7 +241,8 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
                 bake_uv_mode=self.bake_uv_mode, bake_size_mode=self.bake_size_mode,
                 bake_texel_density=self.bake_texel_density, bake_min_size=self.bake_min_size,
                 bake_max_size=self.bake_max_size, force_rebake=self.force_rebake,
-                bake_cache_dir=self.bake_cache_dir,
+                bake_cache_dir=self.bake_cache_dir, export_materials=self.export_materials,
+                export_normals=self.export_normals,
             )
         except (ExportError, OSError, RuntimeError) as exc:
             self.report({'ERROR'}, str(exc))

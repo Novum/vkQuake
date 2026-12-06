@@ -388,7 +388,8 @@ static size_t RCEmit_MergeDynamicLines(radiance_light_t *lights,const rc_emit_ke
 
 bool Radiance_BuildEmissiveLightsCachedFiltered(radiance_emissive_cache_t *cache, rc_scene_t *scene,
 	uint32_t static_count, const radiance_material_atlas_t *atlas, uint64_t revision,
-	bool scene_rebuilt, bool dynamic_changed, const uint8_t *represented_materials, const float camera[3], radiance_light_t *out,
+	bool scene_rebuilt, bool dynamic_changed, const uint8_t *represented_materials,
+	const double (*precomputed_colors)[3], const float camera[3], radiance_light_t *out,
 	size_t capacity, radiance_emissive_stats_t *stats, bool *changed)
 {
 	if(stats) memset(stats,0,sizeof(*stats));
@@ -406,7 +407,9 @@ bool Radiance_BuildEmissiveLightsCachedFiltered(radiance_emissive_cache_t *cache
 		uint8_t *represented=calloc(atlas->material_count ? atlas->material_count : 1,1); if(!represented) {free(colors);return false;}
 		for(size_t i=0;i<atlas->material_count;++i) {
 			represented[i]=represented_materials && represented_materials[i] ? 1u : 0u;
-			if(!RCEmit_Material(atlas,i,colors[i])) {free(colors);free(represented);return false;}
+			if(precomputed_colors) {
+				for(int c=0;c<3;++c) colors[i][c]=precomputed_colors[i][c];
+			} else if(!RCEmit_Material(atlas,i,colors[i])) {free(colors);free(represented);return false;}
 			if(represented[i]) memset(colors[i],0,sizeof(colors[i]));
 		}
 		part_colors_changed[0]=!cache->colors_valid || RCEmit_PartColorsChanged(&cache->static_part,
@@ -505,5 +508,5 @@ bool Radiance_BuildEmissiveLightsCached(radiance_emissive_cache_t *cache, rc_sce
 	size_t capacity, radiance_emissive_stats_t *stats, bool *changed)
 {
 	return Radiance_BuildEmissiveLightsCachedFiltered(cache,scene,static_count,atlas,revision,scene_rebuilt,
-		dynamic_changed,NULL,camera,out,capacity,stats,changed);
+		dynamic_changed,NULL,NULL,camera,out,capacity,stats,changed);
 }

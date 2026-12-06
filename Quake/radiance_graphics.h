@@ -41,5 +41,8 @@ bool RCGraphics_SetFrame (const rc_graphics_t *graphics, VkDescriptorSet descrip
 bool RCGraphics_Active (void);
 const rc_graphics_t *RCGraphics_Frame (void);
 bool RCGraphics_BindFrame (cb_context_t *context);
+/* With r_openpbr active, the OpenPBR material set of the texture about to be
+ * drawn (OpenPBR_TextureSet). RCGraphics_BindFrame binds the default one. */
+bool RCGraphics_BindMaterial (cb_context_t *context, VkDescriptorSet material);
 
 #endif

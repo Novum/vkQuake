@@ -53,6 +53,8 @@ void RCCollect_Destroy(rc_scene_collect_t *c)
 {
     if (!c) return;
     free(c->surface_material_mask);
+    free(c->bindless_albedo); free(c->bindless_emission);
+    free(c->bindless_materials); free(c->emissive_colors);
     Radiance_EmissiveCacheDestroy(c->emissive_cache);
     RadianceInputs_Destroy(&c->inputs);
     RCSceneVk_Destroy(&c->scene_gpu);
@@ -71,7 +73,8 @@ bool RCCollect_Create(rc_scene_collect_t *c, VkPhysicalDevice physical, VkDevice
     memset(c, 0, sizeof(*c));
     if (!physical || !device || !memory || !limits || !frames || frames > 2 || !max_atlas_bytes) return false;
     c->device=device; c->frames=frames; c->max_dimension=limits->maxImageDimension2D;
-    c->max_layers=limits->maxImageArrayLayers; c->max_atlas_bytes=max_atlas_bytes;
+    for (uint32_t level = 0; level < RC_CASCADE_COUNT; ++level) c->max_layers[level] = limits->maxImageArrayLayers;
+    c->max_atlas_bytes=max_atlas_bytes;
     RCSceneRuntime_Init(&c->runtime); RadianceQuakeMaterials_Init(&c->materials);
     c->rt_available=hardware_supported && RCSceneRT_Create(&c->rt, physical, device, frames);
     if (!(c->emissive_cache=Radiance_EmissiveCacheCreate()) ||
@@ -194,45 +197,35 @@ bool RCCollect_PrepareScene(rc_scene_collect_t *c, entity_t *const *candidates, 
     c->base_content_generation=base_content;
     if (c->stats.base_content_changed) Radiance_EmissiveCacheReset(c->emissive_cache);
     uint64_t material_revision=RadianceQuakeMaterials_Revision(&c->materials);
-    bool pixels_changed=false;
-    /* The inventory check includes inactive animation frames and reloads.
-     * Logical frame selection can update only material rectangles; preserve
-     * the GPU pixel identity when its packed inventory is unchanged. */
-    if (c->atlas_failed && c->atlas_failed_revision==material_revision) { c->last_error="material atlas build failed"; return false; }
-    const double atlas_start=Sys_DoubleTime();
-    bool atlas_ready=RadianceQuakeMaterials_UpdateAtlas(&c->materials, &c->atlas, c->max_dimension, c->max_layers,
-        c->max_atlas_bytes, &pixels_changed);
-    /* Pins are an optimization: an inventory they overflow must still render. */
-    if (!atlas_ready && RadianceQuakeMaterials_ClearPins(&c->materials)) {
-        Con_Printf("Radiance: material atlas could not include precached skins; first use may hitch\n");
-        bool compacted=false;
-        if (RCSceneRuntime_CompactMaterials(&c->runtime,&c->materials,&compacted)) {
-            c->compacted_material_count=c->materials.count;
-            if (compacted && ++c->generation == 0) { c->generation=1; memset(c->slot_generation,0,sizeof(c->slot_generation)); }
-            material_revision=RadianceQuakeMaterials_Revision(&c->materials);
-            atlas_ready=RadianceQuakeMaterials_UpdateAtlas(&c->materials, &c->atlas, c->max_dimension, c->max_layers,
-                c->max_atlas_bytes, &pixels_changed);
+    /* Bindless path: material records and average emission, no atlas. Emission
+     * sources are decoded only when the material revision changes. */
+    if (!c->atlas_valid || c->material_source_revision != material_revision) {
+        size_t material_count=c->materials.count;
+        if (material_count > RC_BINDLESS_MATERIALS) { c->last_error="too many materials for bindless radiance"; return false; }
+        if (c->bindless_material_capacity < material_count) {
+            const size_t want=material_count ? material_count : 1;
+            radiance_material_t *records=realloc(c->bindless_materials,want*sizeof(*records));
+            if (!records) { c->last_error="material record allocation failed"; return false; }
+            c->bindless_materials=records;
+            double (*colors)[3]=realloc(c->emissive_colors,want*sizeof(*colors));
+            if (!colors) { c->last_error="emissive color allocation failed"; return false; }
+            c->emissive_colors=colors;
+            c->bindless_material_capacity=want;
         }
-    }
-    if (!atlas_ready) {
-        Con_Printf("Radiance: material atlas build failed for %zu materials\n",c->materials.count);
-        c->atlas_failed=true; c->atlas_failed_revision=material_revision;
-        c->last_error="material atlas build failed"; return false;
-    }
-    c->atlas_failed=false;
-    if (pixels_changed) { ++c->atlas_repacks; c->atlas_repack_ms=(Sys_DoubleTime()-atlas_start)*1000.0; }
-    if (!c->atlas_valid || pixels_changed) {
-        if (++c->atlas_upload_generation == 0) {
-            c->atlas_upload_generation=1;
-            for (uint32_t i=0; i<c->frames; ++i) c->inputs.frame[i].atlas_revision=0;
+        const double prepare_start=Sys_DoubleTime();
+        if (!RadianceQuakeMaterials_PrepareBindless(&c->materials,c->bindless_materials,c->bindless_material_capacity,
+            c->emissive_colors,c->bindless_material_capacity,c->max_dimension,c->max_atlas_bytes,&material_count)) {
+            c->last_error="bindless material preparation failed"; return false;
         }
-    }
-    /* A repacked inventory also invalidates material/emitter interpretations
-     * even when the current source signatures happen to remain unchanged. */
-    if (!c->atlas_valid || pixels_changed || c->material_source_revision != material_revision)
+        c->bindless_material_count=material_count;
+        ++c->atlas_repacks; c->atlas_repack_ms=(Sys_DoubleTime()-prepare_start)*1000.0;
         if (++c->atlas_revision == 0) c->atlas_revision=1;
-    c->material_source_revision=material_revision; c->atlas_valid=true;
-    if (c->atlas.material_count > UINT32_MAX) { c->last_error="material count overflow"; return false; }
+        if (++c->atlas_upload_generation == 0) c->atlas_upload_generation=1;
+        c->material_source_revision=material_revision;
+        c->atlas_valid=true;
+    }
+    const size_t material_count=c->bindless_material_count;
+    if (material_count > UINT32_MAX) { c->last_error="material count overflow"; return false; }
     if (c->surface_template_count && (!c->surface_material_mask || c->surface_mask_count != c->materials.count ||
         c->surface_mask_revision != c->atlas_revision)) {
         uint8_t *mask=calloc(c->materials.count ? c->materials.count : 1,1);
@@ -247,14 +240,43 @@ bool RCCollect_PrepareScene(rc_scene_collect_t *c, entity_t *const *candidates, 
         c->surface_mask_count=c->materials.count; c->surface_mask_revision=c->atlas_revision;
     }
     bool flags_changed=false;
+    radiance_material_atlas_t material_view={.materials=c->bindless_materials,.material_count=material_count};
     if (!Radiance_BuildEmissiveLightsCachedFiltered(c->emissive_cache,&c->runtime.scene,RCSceneRuntime_BaseTriangleCount(&c->runtime),
-        &c->atlas,c->atlas_revision,c->stats.base_content_changed,stats.rebuilt || stats.refit,
-        c->surface_material_mask,camera,emitters,emitter_capacity,&c->emissive_stats,&flags_changed)) {
+        &material_view,c->atlas_revision,c->stats.base_content_changed,stats.rebuilt || stats.refit,
+        c->surface_material_mask,c->emissive_colors,camera,emitters,emitter_capacity,&c->emissive_stats,&flags_changed)) {
         c->last_error="emissive surface extraction failed"; return false;
     }
     if (flags_changed && ++c->generation == 0) { c->generation=1; memset(c->slot_generation,0,sizeof(c->slot_generation)); }
     if (emissive_stats) *emissive_stats=c->emissive_stats;
     c->scene_prepared=true; return true;
+}
+
+/* One bindless texture slot per material id, taken from the texture manager's
+ * current streamed image. Materials whose image is not resident fall back to
+ * the engine's notexture so the descriptor array is always fully bound. */
+static bool RCCollect_Bindless (rc_scene_collect_t *c)
+{
+    const size_t count=c->materials.count;
+    if (!count) { c->bindless_count=0; return true; }
+    if (count > RC_BINDLESS_MATERIALS) return false;
+    if (c->bindless_capacity < count) {
+        VkImageView *albedo=realloc(c->bindless_albedo,count*sizeof(*albedo));
+        if (!albedo) return false;
+        c->bindless_albedo=albedo;
+        VkImageView *emission=realloc(c->bindless_emission,count*sizeof(*emission));
+        if (!emission) return false;
+        c->bindless_emission=emission;
+        c->bindless_capacity=count;
+    }
+    const VkImageView fallback=notexture ? notexture->image_view : VK_NULL_HANDLE;
+    for (size_t i=0;i<count;++i) {
+        const gltexture_t *albedo=NULL, *emission=NULL;
+        RadianceQuakeMaterials_Views(&c->materials.entries[i],&albedo,&emission);
+        c->bindless_albedo[i]=(albedo && albedo->image_view) ? albedo->image_view : fallback;
+        c->bindless_emission[i]=(emission && emission->image_view) ? emission->image_view : fallback;
+    }
+    c->bindless_count=count;
+    return true;
 }
 
 bool RCCollect_RecordPreparedBatch(rc_scene_collect_t *c, uint32_t frame, VkFence fence, VkCommandBuffer command,
@@ -276,12 +298,20 @@ bool RCCollect_RecordPreparedBatch(rc_scene_collect_t *c, uint32_t frame, VkFenc
     uint64_t committed_geometry=c->slot_geometry_generation[frame];
     c->slot_generation[frame]=0; c->ready[frame]=false;
     radiance_input_snapshot_t snapshot=*lighting;
-    snapshot.materials=c->atlas.materials; snapshot.material_count=c->atlas.material_count;
-    snapshot.atlas_rgba=c->atlas.rgba; snapshot.atlas_width=c->atlas.width;
-    snapshot.atlas_height=c->atlas.height; snapshot.atlas_layers=c->atlas.layers;
-    snapshot.atlas_revision=c->atlas_upload_generation;
-    snapshot.parameters.counts[1]=(uint32_t)c->atlas.material_count;
-    snapshot.parameters.counts[2]=c->atlas.layers;
+    snapshot.materials=c->bindless_materials; snapshot.material_count=c->bindless_material_count;
+    /* The atlas is no longer built or sampled: a tiny immutable placeholder
+     * keeps the legacy descriptor valid while bindless textures do the work. */
+    static const uint8_t bindless_dummy_atlas[64] = {0};
+    snapshot.atlas_rgba=bindless_dummy_atlas; snapshot.atlas_width=4; snapshot.atlas_height=4;
+    snapshot.atlas_layers=1;
+    for (uint32_t p=0; p<RC_ATLAS_PAGES; ++p) snapshot.atlas_page_layers[p]= p==0 ? 1u : 0u;
+    snapshot.atlas_compressed=false;
+    snapshot.atlas_revision=1;
+    if (!RCCollect_Bindless(c)) { c->last_error="bindless material views unavailable"; return false; }
+    snapshot.bindless_albedo=c->bindless_albedo; snapshot.bindless_emission=c->bindless_emission;
+    snapshot.bindless_count=c->bindless_count;
+    snapshot.parameters.counts[1]=(uint32_t)c->bindless_material_count;
+    snapshot.parameters.counts[2]=1;
     if (!RadianceInputs_Update(&c->inputs, frame, &snapshot)) { c->last_error="lighting input upload preparation failed"; return false; }
     bool changed=committed_generation != c->generation;
     c->scene_gpu.last_upload_bytes[frame]=0;
@@ -322,7 +352,7 @@ bool RCCollect_RecordPreparedBatch(rc_scene_collect_t *c, uint32_t frame, VkFenc
     c->pending[frame]=true; c->pending_generation[frame]=c->generation;
     c->pending_geometry_generation[frame]=use_rt ? c->geometry_generation : 0; c->used_rt[frame]=use_rt;
     *result=(rc_scene_collect_result_t){.scene=scene, .lighting=inputs, .hardware=use_rt, .stats=c->stats,
-        .triangles=c->runtime.scene.triangle_count, .nodes=c->runtime.scene.node_count, .materials=(uint32_t)c->atlas.material_count,
+        .triangles=c->runtime.scene.triangle_count, .nodes=c->runtime.scene.node_count, .materials=(uint32_t)c->bindless_material_count,
         .ecs_shadow_count=use_rt && batch_recorded ? batch->count : 0};
     return true;
 }

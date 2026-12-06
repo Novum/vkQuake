@@ -9,7 +9,9 @@ UVs and indices. Positions use the renderer's packed, normalized joint weights
 and frame-zero matrices, including nonidentity joints. They are not decoded
 from the bind-position prefix or quantized to MD3 coordinates. Every surface
 must be supported and have valid material data before the model is accepted;
-failure rolls back its complete append. Animated MD5 remains unsupported.
+failure rolls back its complete append. An MD5 that moves is retained
+another way, before any pose, and skinned when the scene is made: see
+[the status](radiance-status.md).
 
 The actual Sponza export has one frame, one root joint, 26 surfaces, 434,364
 vertices and 262,266 triangles. Production extraction preserves every position

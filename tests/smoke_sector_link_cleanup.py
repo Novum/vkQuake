@@ -110,7 +110,7 @@ def main():
     parser.add_argument('--basedir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=45)
     parser.add_argument('--validation', action='store_true')
-    args = parser.parse_args(); args.width, args.height = 1280, 720
+    args = parser.parse_args(); args.width, args.height = smoke.EDITOR_WINDOW
     args.binary = args.binary.resolve(); source = args.basedir.resolve()
     if (source / 'id1').is_dir(): source /= 'id1'
     paks = sorted(p for p in source.iterdir() if re.fullmatch(r'pak\d+\.pak', p.name.lower()))

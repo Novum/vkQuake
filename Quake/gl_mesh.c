@@ -303,6 +303,12 @@ void GLMesh_DeleteMeshBuffers (aliashdr_t *mainhdr)
 	for (aliashdr_t *hdr = mainhdr; hdr != NULL; hdr = hdr->nextsurface)
 	{
 		RCScene_DetachAliasHeader (hdr);
+		/* The skeleton goes with the buffers: both are remade when the model is
+		 * loaded again, and a server with no screen has only this to free. A
+		 * model's surfaces share one, which is the first's. */
+		if (hdr == mainhdr) SAFE_FREE (hdr->skeleton);
+		else
+			hdr->skeleton = NULL;
 		if (hdr->vertex_buffer == VK_NULL_HANDLE)
 			continue; /* Other MD3/MD5 surfaces may still own resources. */
 
@@ -621,6 +627,17 @@ void GLMesh_UploadBuffers (
 				(uint32_t)hdr->numjoints, joints[0].mat, indexes);
 			if (!hdr->radiance_mesh)
 				Con_DPrintf ("Radiance: could not retain static MD5 geometry for %s\n", mod->name);
+		}
+		/* One that moves is kept as it is before any pose, and skinned to the
+		 * pose it is in when the scene is made: a monster casts a shadow. */
+		else if (hdr->numjoints > 0)
+		{
+			const bool eight_weights = hdr->poseverttype == PV_MD5_8;
+			hdr->radiance_mesh = RCAlias_CreateSkinned ((uint32_t)hdr->numverts_vbo, (uint32_t)hdr->numindexes, vertexes,
+				eight_weights ? sizeof (md5vert8_t) : sizeof (md5vert_t), eight_weights ? NUM_JOINT_INFLUENCES_8_WEIGHT : NUM_JOINT_INFLUENCES_4_WEIGHT,
+				(uint32_t)hdr->numjoints, indexes);
+			if (!hdr->radiance_mesh)
+				Con_DPrintf ("Radiance: could not retain MD5 geometry for %s\n", mod->name);
 		}
 	}
 
@@ -1061,12 +1078,29 @@ void R_UpdateAnimatedBLASes (cb_context_t *cbx)
 			if (hdr->poseverttype == PV_MD5 || hdr->poseverttype == PV_MD5_8)
 			{
 				// MD5 skinning
+				/* A ragdoll's joints are its body's, not a pose of the animation. */
+				VkDeviceAddress	   joints_address = hdr->joints_buffer_address;
+				uint32_t		   joints_first[2] = {(uint32_t)(pose1 * hdr->numjoints), (uint32_t)(pose2 * hdr->numjoints)};
+				const jointpose_t *body = CL_RagdollPose (e, hdr->numjoints);
+				if (body)
+				{
+					VkDescriptorSet unused;
+					VkDeviceAddress address = 0;
+					uint32_t		first = 0;
+					jointpose_t	   *joints = R_JointsAllocate (hdr->numjoints, &unused, &first, &address);
+					if (joints && address)
+					{
+						memcpy (joints, body, sizeof (*joints) * (size_t)hdr->numjoints);
+						joints_address = address;
+						joints_first[0] = joints_first[1] = 0;
+					}
+				}
 				skinning_push_constants_t pc = {
 					.input_address = hdr->vertex_buffer_address,
-					.joints_address = hdr->joints_buffer_address,
+					.joints_address = joints_address,
 					.output_address = vertex_output_address,
-					.joints_offset0 = pose1 * hdr->numjoints,
-					.joints_offset1 = pose2 * hdr->numjoints,
+					.joints_offset0 = joints_first[0],
+					.joints_offset1 = joints_first[1],
 					.output_offset = 0, // output starts at output_address
 					.num_verts = hdr->numverts_vbo,
 					.blend_factor = blend,

@@ -34,6 +34,7 @@ class Weight:
 class Vertex:
     uv: tuple[float, float]
     weights: tuple[Weight, ...]
+    normal: tuple[float, float, float] | None = None  # Unit length, in the bind pose's model space.
 
 
 @dataclass(frozen=True)
@@ -134,8 +135,14 @@ def validate_model(model):
             raise ExportError(f"Surface {surface.name} must contain 1 to 65535 vertices; split larger meshes.")
         if not surface.triangles:
             raise ExportError(f"Surface {surface.name} contains no triangles.")
+        if len({vertex.normal is None for vertex in surface.vertices}) > 1:
+            raise ExportError(f"Surface {surface.name} must give a normal for every vertex or for none.")
         for i, vertex in enumerate(surface.vertices):
             _vector(vertex.uv, 2, f"Surface {surface.name}, vertex {i} UV")
+            if vertex.normal is not None:
+                _vector(vertex.normal, 3, f"Surface {surface.name}, vertex {i} normal")
+                if abs(sum(v * v for v in vertex.normal) - 1.0) > 1e-3:
+                    raise ExportError(f"Surface {surface.name}, vertex {i} normal must have unit length.")
             if not 1 <= len(vertex.weights) <= 4:
                 raise ExportError(f"Surface {surface.name}, vertex {i} must have 1 to 4 weights.")
             total = 0.0

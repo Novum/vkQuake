@@ -9,10 +9,34 @@ static bool RCScene_AliasHeaderSupported (const aliashdr_t *hdr)
 {
 	if (!hdr || !hdr->radiance_mesh) return false;
 	if (hdr->poseverttype == PV_QUAKE1 || hdr->poseverttype == PV_QUAKE3) return true;
-	/* Skeletal aliases retain their exact skinned frame only when immutable.
-	 * Animated MD5 models need pose-aware extraction before they can cast. */
-	return (hdr->poseverttype == PV_MD5 || hdr->poseverttype == PV_MD5_8) &&
-		hdr->numframes == 1 && hdr->numposes == 1 && hdr->numjoints > 0;
+	if ((hdr->poseverttype != PV_MD5 && hdr->poseverttype != PV_MD5_8) || hdr->numjoints <= 0) return false;
+	/* A skeletal alias that moves is retained as it is before any pose, and
+	 * is skinned to the pose it is in when the scene is made. One that does
+	 * not move retains its one skinned frame. */
+	if (RCAlias_IsSkinned (hdr->radiance_mesh)) return true;
+	return hdr->numframes == 1 && hdr->numposes == 1;
+}
+
+/* The joints a skeletal alias that moves is to be skinned with: its body's,
+ * if it is a ragdoll, which are in the world already; or two poses of its
+ * animation. False if it has no skeleton to take them from, or a pose that
+ * is not there. */
+static bool RCScene_AliasJoints (const entity_t *entity, const aliashdr_t *mainhdr, uint32_t pose1, uint32_t pose2,
+	const float **joints1, const float **joints2, bool *in_world)
+{
+	const alias_skeleton_t *skeleton = mainhdr ? mainhdr->skeleton : NULL;
+	if (!skeleton || !skeleton->poses || skeleton->numjoints <= 0) return false;
+	const jointpose_t *body = CL_RagdollPose (entity, skeleton->numjoints);
+	*in_world = body != NULL;
+	if (body)
+	{
+		*joints1 = *joints2 = body->mat;
+		return true;
+	}
+	if (pose1 >= (uint32_t)skeleton->numposes || pose2 >= (uint32_t)skeleton->numposes) return false;
+	*joints1 = skeleton->poses[(size_t)pose1 * skeleton->numjoints].mat;
+	*joints2 = skeleton->poses[(size_t)pose2 * skeleton->numjoints].mat;
+	return true;
 }
 
 static uint64_t RCScene_AliasHash (uint64_t hash, const void *data, size_t size)
@@ -40,6 +64,12 @@ uint64_t RCScene_AliasRevision (const entity_t *entity)
 	hash = RCScene_AliasHash (hash, &pose.blend, sizeof (pose.blend));
 	hash = RCScene_AliasHash (hash, pose.origin, sizeof (pose.origin));
 	hash = RCScene_AliasHash (hash, pose.angles, sizeof (pose.angles));
+	/* A ragdoll is where its body's joints are, whatever frame the entity says. */
+	if (model->skeleton && model->skeleton->numjoints > 0)
+	{
+		const jointpose_t *body = CL_RagdollPose (entity, model->skeleton->numjoints);
+		if (body) hash = RCScene_AliasHash (hash, body, (size_t)model->skeleton->numjoints * sizeof (*body));
+	}
 	const unsigned animation = entity->compiled_instance ? 0 : (unsigned)((int)(cl.time * 10) & (MAX_FRAMEGROUPS - 1));
 	for (const aliashdr_t *surface = model; surface; surface = surface->nextsurface)
 	{
@@ -81,9 +111,13 @@ bool RCScene_AliasSupported (const entity_t *entity)
 	aliashdr_t *hdr = entity->compiled_instance ? Mod_Extradata_Exact (entity->model, entity->skinnum) : Mod_Extradata_CheckSkin (entity->model, entity->skinnum);
 	if (!hdr) return false;
 	unsigned animation = entity->compiled_instance ? 0 : (unsigned)((int)(cl.time * 10) & 3);
+	const aliashdr_t *mainhdr = hdr;
 	for (; hdr; hdr = hdr->nextsurface)
 	{
 		if (!RCScene_AliasHeaderSupported (hdr) || hdr->numskins < 1) return false;
+		/* One that moves is skinned with the skeleton the model keeps: without it there is nothing to skin with. */
+		if (RCAlias_IsSkinned (hdr->radiance_mesh) &&
+			(!mainhdr->skeleton || !mainhdr->skeleton->poses || mainhdr->skeleton->numjoints != hdr->numjoints)) return false;
 		int skin = entity->skinnum;
 		if (skin < 0 || skin >= hdr->numskins) skin = 0;
 		const gltexture_t *base = hdr->gltextures[skin][animation];
@@ -188,7 +222,20 @@ bool RCScene_AppendAlias (rc_scene_t *scene, const entity_t *entity, const float
 		uint32_t flags = RC_SCENE_DYNAMIC;
 		if ((entity->model->flags & MF_HOLEY) || (texture && (texture->flags & TEXPREF_ALPHAPIXELS))) flags |= RC_SCENE_CUTOUT;
 		if (fullbright) flags |= RC_SCENE_EMISSIVE;
-		if (!RCAlias_Append (scene, hdr->radiance_mesh, pose1, pose2, blend, matrix, material_id, flags, surface, instance)) goto failed;
+		if (texture && rc_scene_texture_transmits && rc_scene_texture_transmits (texture)) flags |= RC_SCENE_TRANSMISSIVE;
+		if (texture && rc_scene_texture_shadowless && rc_scene_texture_shadowless (texture)) flags |= RC_SCENE_NO_SHADOW;
+		if (RCAlias_IsSkinned (hdr->radiance_mesh))
+		{
+			const float *joints1, *joints2;
+			bool		 in_world;
+			if (!RCScene_AliasJoints (entity, mainhdr, pose1, pose2, &joints1, &joints2, &in_world) || mainhdr->skeleton->numjoints != hdr->numjoints) goto failed;
+			/* A ragdoll's joints are in the world already: its model is not turned or moved to where the entity is. */
+			float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+			if (!RCAlias_AppendSkinned (scene, hdr->radiance_mesh, joints1, joints2, (uint32_t)hdr->numjoints, blend, in_world ? world : matrix, material_id, flags, surface,
+					instance))
+				goto failed;
+		}
+		else if (!RCAlias_Append (scene, hdr->radiance_mesh, pose1, pose2, blend, matrix, material_id, flags, surface, instance)) goto failed;
 	}
 	return true;
 failed:
@@ -208,6 +255,8 @@ bool RCScene_AppendAliasLerped (rc_scene_t *scene, const entity_t *entity, uint3
 	if (lerp.pose1 < 0 || lerp.pose2 < 0) return false;
 	float matrix[16]; IdentityMatrix (matrix);
 	R_RotateForEntityScale (matrix, lerp.origin, lerp.angles, R_EntityModelScale (entity));
+	float stretch[3];
+	if (R_EntityStretch (entity, stretch)) R_StretchMatrix (matrix, stretch, lerp.origin);
 	return RCScene_AppendAlias (scene, entity, matrix, (uint32_t)lerp.pose1, (uint32_t)lerp.pose2,
 		lerp.blend, (unsigned)((int)(cl.time * 10) & 3), instance, material, user);
 }
@@ -231,6 +280,7 @@ void RCScene_ECSBatchClear (rc_scene_ecs_batch_t *batch)
     if (!batch) return;
     RCScene_Clear (&batch->mesh);
     free (batch->origins);
+    free (batch->stretches);
     memset (batch, 0, sizeof (*batch));
 }
 
@@ -253,8 +303,11 @@ bool RCScene_ECSBatchPrepare (rc_scene_ecs_batch_t *batch, const entity_t *entit
     aliashdr_t *hdr = Mod_Extradata_CheckSkin ((qmodel_t *)model, 0);
     if (!hdr || hdr->poseverttype != PV_QUAKE1 || hdr->numposes != 1 || hdr->numframes != 1 ||
         hdr->nextsurface || hdr->numskins < 1 || !hdr->radiance_mesh) return false;
+    /* Batch instances block light outright: no cutouts, nothing transmissive. */
     for (unsigned i = 0; i < MAX_FRAMEGROUPS; ++i)
-        if (hdr->gltextures[0][i] && (hdr->gltextures[0][i]->flags & TEXPREF_ALPHAPIXELS)) return false;
+        if (hdr->gltextures[0][i] && ((hdr->gltextures[0][i]->flags & TEXPREF_ALPHAPIXELS) ||
+            (rc_scene_texture_transmits && rc_scene_texture_transmits (hdr->gltextures[0][i])) ||
+            (rc_scene_texture_shadowless && rc_scene_texture_shadowless (hdr->gltextures[0][i])))) return false;
     /* An instance that cannot share the mesh stays with the bounded selection,
      * so one rotated or translucent entity never disables the whole batch. */
     const entity_t *first = NULL;
@@ -276,14 +329,23 @@ bool RCScene_ECSBatchPrepare (rc_scene_ecs_batch_t *batch, const entity_t *entit
     {
         if ((uint64_t)count * sizeof (*batch->origins) > SIZE_MAX) return false;
         void *storage = realloc (batch->origins, (size_t)count * sizeof (*batch->origins));
-        if (!storage) return false;
-        batch->origins = storage; batch->capacity = count;
+        if (storage) batch->origins = storage;
+        void *stretches = realloc (batch->stretches, (size_t)count * sizeof (*batch->stretches));
+        if (stretches) batch->stretches = stretches;
+        if (!storage || !stretches) return false;
+        batch->capacity = count;
     }
     uint32_t eligible = 0;
+    bool stretched = false;
     for (uint32_t i = 0; i < count; ++i)
         if (RCScene_ECSBatchEligible (&entities[i], model))
-            memcpy (batch->origins[eligible++], entities[i].origin, sizeof (batch->origins[0]));
+        {
+            memcpy (batch->origins[eligible], entities[i].origin, sizeof (batch->origins[0]));
+            stretched |= R_EntityStretch (&entities[i], batch->stretches[eligible]) != false;
+            ++eligible;
+        }
     *snapshot = (rc_scene_rt_batch_t){batch->mesh.triangles, batch->mesh.triangle_count,
-        (const float (*)[3])batch->origins, eligible, batch->mesh_revision};
+        (const float (*)[3])batch->origins, eligible, batch->mesh_revision,
+        stretched ? (const float (*)[3])batch->stretches : NULL};
     return true;
 }

@@ -31,7 +31,7 @@ prefix = r'''
 #include <stdint.h>
 #include <stddef.h>
 enum { PV_QUAKE1, PV_QUAKE3, PV_MD5, PV_MD5_8 };
-enum { TEXPREF_ALPHAPIXELS=1, MODEL_PIPELINE_ALPHA_BLEND_BIT=2,
+enum { TEXPREF_ALPHAPIXELS=1, TEXPREF_ALPHACUTOUT=8, MODEL_PIPELINE_ALPHA_BLEND_BIT=2,
  MODEL_PIPELINE_ALPHA_TEST_BIT=1, MODEL_PIPELINE_SHOWTRIS=4,
  MODEL_PIPELINE_SHOWTRIS_DEPTH_TEST=5 };
 typedef struct { unsigned flags; } gltexture_t;
@@ -41,7 +41,8 @@ typedef struct { int player; } entity_t;
 static struct { entity_t viewent; } cl;
 static bool r_fullbright_cheatsafe,r_lightmap_cheatsafe;
 static struct { float value; } r_fullbright;
-static bool R_IsClientPlayerEntity(const entity_t *entity) { return entity->player; }
+static struct { float value; } r_viewmodel_minlight;
+static bool R_EntityHasLeastLight(const entity_t *entity) { return entity->player; }
 '''
 body = '\n'.join(types)
 for name, block in zip(('aliasubo_t', 'md5ubo_t'), blocks):
@@ -85,16 +86,19 @@ int main(void) {
   aliashdr_t header={kind,7,4}; entity_t ordinary={player}; cl.viewent.player=player;
   entity_t *entity=viewmodel?&cl.viewent:&ordinary;
   float alpha=entity_alpha?.5f:1.f;
+  for(unsigned floor=0;floor<2;++floor) {
+  r_viewmodel_minlight.value=(float)floor;
   r_fullbright_cheatsafe=debug==1; r_lightmap_cheatsafe=debug==2; r_fullbright.value=1;
   uint32_t actual=kind<=PV_QUAKE3?
    flags_aliasubo_t(&header,entity,texture_alpha,alpha,editor,showtris,emission,lit,cutout):
    flags_md5ubo_t(&header,entity,texture_alpha,alpha,editor,showtris,emission,lit,cutout);
   uint32_t expected=emission | ((texture_alpha||entity_alpha)&&!editor&&!showtris?0x20:0)
-   | (lit&&viewmodel?8:0) | (lit&&player?16:0) | (!editor&&debug?2:0)
+   | (lit&&viewmodel&&floor?8:0) | (lit&&player?16:0) | (!editor&&debug?2:0)
    | (kind==PV_QUAKE3?4:0);
   assert(actual==expected); ++cases;
+  }
  }
- assert(cases==9216);
+ assert(cases==18432);
  return 0;
 }
 '''
@@ -107,4 +111,4 @@ with tempfile.TemporaryDirectory(prefix='rc-alias-alpha-flags-') as directory:
     subprocess.run([*compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', *flags,
                     str(code), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print('alias/MD3/MD5/MD5_8 host alpha flag: 9,216 cases passed')
+print('alias/MD3/MD5/MD5_8 host alpha flag: 18,432 cases passed')

@@ -84,6 +84,7 @@ static bool Sky_NeedStencil(void) { return false; }
 static void Sys_Error(const char *format, ...) { (void)format; abort(); }
 static void R_SubmitContexts(VkCommandBuffer cb, int first, int last) { (void)cb; (void)first; (void)last; ++classic_world; }
 static void R_ScreenEffects(cb_context_t *cb, bool enabled, end_rendering_parms_t *p) { (void)cb; (void)enabled; (void)p; abort(); }
+static void R_Post_RecordTent(cb_context_t *cb) { (void)cb; abort(); }
 static void MarkRecorded(cb_context_t *cb) { assert(cb == &vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]); ++recorded; }
 static unsigned scene_barriers;
 static bool expect_unanchored_transition;

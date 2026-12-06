@@ -11,14 +11,27 @@ see the entity count, tick and update totals, verification failures, and mean
 component-update time. The workload pauses with the game.
 
 With the separate `quiver_ripple` game package, the same entities also receive
-visual components and a QuiverScript-authored QuakeC callback moves them in a
-Z-axis ripple. Build and launch the package as described in
+visual components (`RippleMarker`) and a QuiverScript [system](ecs.md#systems)
+moves them in a Z-axis ripple. Build and launch the package as described in
 [QuiverScript](quiverscript.md). This visual workload is local-only: a
 host-thread snapshot feeds the local renderer without transmitting the
 positions over the game protocol. `ecs_visual_stats` reports the client visual
-count, and `ecs_visual_stats <index>` shows one position; `ecs_stress_stats`
-also reports the mean script-system time. The original boolean-flip workload
-and its counters remain active.
+count, and `ecs_visual_stats <index>` shows one position and size;
+`ecs_stress_stats` also reports the mean script-system time. The original
+boolean-flip workload and its counters remain active.
+
+A marker is drawn where its entity is, as the marker model: a cube 2 units
+wide. Game code that gives the entity a box with `setsize` has the marker
+drawn as that box instead: at the box's middle and stretched to its size,
+along each axis by its own amount. The stretch goes with each marker through
+the one instanced draw, its culling on the processor or the graphics card,
+and the shadows it casts with ray queries; `ecs_visual_stats <index>` shows
+the size as zeroes for a marker without a box.
+
+`map ecschase` is a third level, with 8,192 markers that the `quiver_chase`
+game package sends after the player through a hall of pillars and walls: see
+[navigation](navigation.md#the-showcase-level). Its markers answer to the
+component name `Marker` as well as `RippleMarker`.
 
 The 1,024-entity variant is a 32×32 grid covering the same arena footprint;
 the 32,768-entity variant uses its original denser grid. Both use the same
@@ -126,6 +139,67 @@ still loads and reports that the stress workload is inactive. Raise the
 setting and reload the map. The playable workload is separate from the
 automated benchmark below; its reported mean includes the per-entity checks
 performed while flipping the values.
+
+## Script systems without a window
+
+`-ecs-ripple-headless` gives a dedicated server the ripple markers too, so
+that the script systems can be run and timed with no window or GPU:
+
+```sh
+python3 tests/smoke_ecs_systems.py --binary build/vkquake --basedir /path/to/quake \
+    --quiverscript build/quiverscript --qcc build/fteqcc --qc-source build/id1-quakec
+```
+
+The test builds the packaged ripple script and a script of its own
+(`tests/ecs_systems_test.qs`), runs each on the 1,024-marker level on a
+private port, and reads the results back from the server console: the
+markers' heights against the ripple's formula at the tick's time, the order
+systems run in, a system whose query matches nothing, one that waits for a
+component nobody provides, and the parameters and `self`, `other` and `time`
+of each call. A third script (`tests/ecs_components_test.qs`) declares
+components and checks their values after a known number of ticks, queries
+over them, entities spawned and removed inside a system, and that a saved
+game puts every component back exactly; a fourth checks the error for using
+a component an entity does not have.
+
+Where the script's time goes was measured the same way on the 32,768-marker
+level, by timing variants of the ripple script that leave parts of it out
+(AMD Ryzen 9 7900X, release build, three runs each, milliseconds per tick;
+before the batched system runner):
+
+| Script body | ms per tick | Adds, per entity |
+| --- | ---: | --- |
+| Empty | 0.60 | 18 ns to enter and leave the interpreter |
+| The arithmetic, without `sqrt` and `sin` | 1.25 | 20 ns for about fifteen statements |
+| With two calls of a trivial builtin instead | 1.57 | 5 ns for each builtin call |
+| With `sqrt` and `sin` | 2.05 | 15 ns for the two functions themselves |
+| All of it, with `setorigin` | 2.43 | 11 ns to move and relink the entity |
+
+No one part dominates. Running all of a system's calls in one run of the
+interpreter brought the empty body from 0.60 to 0.34 ms per tick and the
+whole ripple from 2.43 to 2.12 ms, with the game code unchanged.
+
+The instructions themselves were then looked at. A script's instructions
+cost about 2 ns each, and that is not the interpreter's dispatch: a version
+of the loop with threaded dispatch (a jump from each instruction straight to
+the next one's code) and the VM's pointers held in locals ran the ripple's
+arithmetic at most 8% faster in isolation (`pr_exec_test --bench`), and no
+faster in the engine, so it was not kept. QuakeC keeps every value in memory,
+so each instruction waits for the one before it to store its result and load
+it back; the time follows the number of instructions. The script compiler
+was emitting more of them than it needed to: QuiverScript ran FTEQCC with
+every optimisation off. It now turns on the four that FTEQCC has on by
+default and that remove instructions without removing names (see
+[QuiverScript](quiverscript.md)), which takes the ripple from 20
+instructions to 16 and from about 2.15 to 1.93 ms per tick. From the first
+measurement that is 2.43 to 1.93 ms, a fifth less, for the same script.
+
+What is left is mostly not the interpreter's to save: of about 59 ns for
+each marker, `sin` and `sqrt` take 15, moving the entity 11, the two builtin
+calls 10, entering the function 10 and the remaining arithmetic the rest.
+Making it much faster means running fewer instructions for each entity, by
+keeping in a component what does not change from tick to tick, or not
+interpreting them at all.
 
 ## Automated measurements
 

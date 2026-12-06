@@ -25,8 +25,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // on the same machine.
 
 #include "quakedef.h"
+#include "box_world.h"
 #include "radiance_scene_alias.h"
 #include "bsp_vertex_weld.h"
+#include "texture_names.h"
 #include <limits.h>
 
 static void		 Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
@@ -55,6 +57,7 @@ cvar_t r_allow_replacement_md5models = {"r_allow_replacement_md5models", "1", CV
 cvar_t r_allow_replacement_md3models = {"r_allow_replacement_md3models", "1", CVAR_NONE};
 
 cvar_t r_enhancedmodels = {"r_enhancedmodels", "1", CVAR_ARCHIVE_GAME}; // controlled in Menu with Models: enhanced (1) / classic (0)
+void R_LoadWorldSharpEdges (const void *bsp, size_t bytes);
 
 static byte *mod_novis;
 static int	 mod_novis_capacity;
@@ -153,6 +156,30 @@ static void Mod_EnhancedModels_f (cvar_t *var)
 	Mod_RefreshSkins_f (var);
 	R_RebuildAllEfrags ();
 	InvalidateTraceLineCache ();
+}
+
+/* A model whose file has been written again is read again where it is, so that whatever has it shows the new one.
+ * One that was never loaded is left to be loaded when it is first asked for. Models of triangles only: false for any
+ * other kind, and for one that would not load again. Call it between frames, on the main thread. */
+qboolean Mod_Reload (const char *name)
+{
+	for (int i = 0; i < mod_numknown; ++i)
+	{
+		qmodel_t *mod = &mod_known[i];
+		if (strcmp (mod->name, name)) continue;
+		if (mod->needload) return true;
+		if (mod->type != mod_alias || Mod_IsCompiledAsset (mod)) return false;
+		R_FreeAllEntityBLASes ();
+		for (int j = 0; j < PV_SIZE; ++j)
+			GLMesh_DeleteMeshBuffers ((aliashdr_t *)mod->extradata[j]);
+		Mod_FreeModelMemory (mod);
+		mod->needload = true;
+		Mod_LoadModel (mod, false);
+		R_RebuildAllEfrags ();
+		InvalidateTraceLineCache ();
+		return !mod->needload && mod->type == mod_alias;
+	}
+	return true;
 }
 
 /*
@@ -454,6 +481,9 @@ Mod_FreeModelMemory
 */
 static void Mod_FreeModelMemory (qmodel_t *mod)
 {
+	BoxWorld_Free (mod->box_world);
+	mod->box_world = NULL;
+	mod->box_world_tried = false;
 	if (mod->name[0] != '*')
 	{
 		/* Compiled/editor-only aliases need not be in the network precache.
@@ -1017,6 +1047,52 @@ static textype_t Mod_TextureTypeFromName (const char *texname)
 
 /*
 =================
+Mod_SetTextureMaterial
+
+A texture's files are looked for under its own name, unless the map's
+Q_TEXTURE_NAMES lump (texture_names.h) says the name is a stand-in for a
+longer one. The lump came with the map, so a name in it that could lead out
+of the game's folders is refused.
+=================
+*/
+static void Mod_SetTextureMaterial (qmodel_t *mod, texture_t *tx, const void *names, size_t names_bytes)
+{
+	char compiled[sizeof (tx->name) + 1], full[sizeof (tx->material)];
+
+	q_snprintf (compiled, sizeof (compiled), "%.*s", (int)sizeof (tx->name), tx->name);
+	q_strlcpy (tx->material, compiled, sizeof (tx->material));
+	if (!names || !QTN_Lookup (names, names_bytes, compiled, full, sizeof (full)))
+		return;
+	if (!QTN_SafePath (full))
+	{
+		Con_Warning ("%s: texture %s has an unusable full name, using the short one\n", mod->name, compiled);
+		return;
+	}
+	q_strlcpy (tx->material, full, sizeof (tx->material));
+}
+
+/*
+=================
+Mod_MaterialFileName
+
+The name of a material's image under "textures/": the material's name, with
+the '*' or '!' that marks a liquid at the start of its last part replaced by
+'#', since neither can be in a file name everywhere.
+=================
+*/
+static void Mod_MaterialFileName (const texture_t *tx, char *out, size_t size)
+{
+	char *leaf;
+
+	q_strlcpy (out, tx->material, size);
+	leaf = strrchr (out, '/');
+	leaf = leaf ? leaf + 1 : out;
+	if (*leaf == '*' || *leaf == '!')
+		*leaf = '#';
+}
+
+/*
+=================
 Mod_LoadTextureTask
 =================
 */
@@ -1028,11 +1104,16 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 		return;
 
 	int	  pixels = tx->width * tx->height / 64 * 85;
-	char  texturename[64];
+	char  texturename[TEXMGR_NAME_MAX];
 	int	  fwidth, fheight;
-	char  filename[MAX_OSPATH], mapname[MAX_OSPATH];
+	char  filename[MAX_OSPATH], mapname[MAX_OSPATH], material[sizeof (tx->material)];
 	byte *data = NULL;
 	bool  fbright;
+	// A texture with a full name is known to the texture manager as "<model>:<full name>" whichever
+	// file it came from: that name says which part is the map's folder and which the material's own.
+	const bool named = strcmp (tx->material, tx->name) != 0;
+
+	Mod_MaterialFileName (tx, material, sizeof (material));
 
 	// Only filter out external textures for static models, not the level:
 	const unsigned int effective_min_path_id = (mod->is_worldmodel ? 0 : mod->path_id);
@@ -1052,24 +1133,27 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 	{
 		// external textures -- first look in "textures/mapname/" then look in "textures/"
 		COM_StripExtension (mod->name + 5, mapname, sizeof (mapname));
-		q_snprintf (filename, sizeof (filename), "textures/%s/#%s", mapname, tx->name + 1); // this also replaces the '*' with a '#'
+		q_snprintf (filename, sizeof (filename), "textures/%s/%s", mapname, material); // the file name has a '#' for the '*'
 		enum srcformat fmt = SRC_RGBA;
 		data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
 		if (!data)
 		{
-			q_snprintf (filename, sizeof (filename), "textures/#%s", tx->name + 1);
+			q_snprintf (filename, sizeof (filename), "textures/%s", material);
 			data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
 		}
 
 		// now load whatever we found
 		if (data) // load external image
 		{
-			q_strlcpy (texturename, filename, sizeof (texturename));
+			if (named)
+				q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->material);
+			else
+				q_strlcpy (texturename, filename, sizeof (texturename));
 			tx->gltexture = TexMgr_LoadImage (mod, texturename, fwidth, fheight, fmt, data, filename, 0, TEXPREF_NONE);
 		}
 		else // use the texture from the bsp file
 		{
-			q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->name);
+			q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->material);
 			fmt = SRC_INDEXED;
 			if (tx->palette)
 				fmt = SRC_INDEXED_PALETTE;
@@ -1093,21 +1177,29 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 
 		// external textures -- first look in "textures/mapname/" then look in "textures/"
 		COM_StripExtension (mod->name + 5, mapname, sizeof (mapname));
-		q_snprintf (filename, sizeof (filename), "textures/%s/%s", mapname, tx->name);
+		q_snprintf (filename, sizeof (filename), "textures/%s/%s", mapname, material);
 		enum srcformat fmt = SRC_RGBA;
-		data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
-		if (!data)
+		// An image file is loaded as a texture that shares its image on the GPU and is streamed; anything else as it always was
+		gltexture_t *shared = NULL;
+		for (int place = 0; place < 2 && !shared && !data; place++)
 		{
-			q_snprintf (filename, sizeof (filename), "textures/%s", tx->name);
-			data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
+			if (place == 1)
+				q_snprintf (filename, sizeof (filename), "textures/%s", material);
+			if (named)
+				q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->material);
+			else
+				q_strlcpy (texturename, filename, sizeof (texturename));
+			shared = TexMgr_LoadImageFile (mod, texturename, filename, effective_min_path_id, TEXPREF_MIPMAP | extraflags);
+			if (!shared)
+				data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
 		}
 
 		// now load whatever we found
-		if (data) // load external image
+		if (data || shared) // load external image
 		{
 			char filename2[MAX_OSPATH];
 
-			tx->gltexture = TexMgr_LoadImage (mod, filename, fwidth, fheight, fmt, data, filename, 0, TEXPREF_MIPMAP | extraflags);
+			tx->gltexture = shared ? shared : TexMgr_LoadImage (mod, texturename, fwidth, fheight, fmt, data, filename, 0, TEXPREF_MIPMAP | extraflags);
 			Mem_Free (data);
 
 			// now try to load glow/luma image from the same place
@@ -1120,11 +1212,17 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 			}
 
 			if (data)
-				tx->fullbright = TexMgr_LoadImage (mod, filename2, fwidth, fheight, fmt, data, filename2, 0, TEXPREF_MIPMAP | extraflags);
+			{
+				if (named)
+					q_snprintf (texturename, sizeof (texturename), "%s:%s_glow", mod->name, tx->material);
+				else
+					q_strlcpy (texturename, filename2, sizeof (texturename));
+				tx->fullbright = TexMgr_LoadImage (mod, texturename, fwidth, fheight, fmt, data, filename2, 0, TEXPREF_MIPMAP | extraflags);
+			}
 		}
 		else // use the texture from the bsp file
 		{
-			q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->name);
+			q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->material);
 			if (tx->palette)
 			{
 				fmt = SRC_INDEXED_PALETTE;
@@ -1140,7 +1238,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 				tx->gltexture = TexMgr_LoadImage (
 					mod, texturename, tx->width, tx->height, fmt, (byte *)(tx + 1), tx->source_file, tx->source_offset,
 					TEXPREF_MIPMAP | TEXPREF_NOBRIGHT | extraflags);
-				q_snprintf (texturename, sizeof (texturename), "%s:%s_glow", mod->name, tx->name);
+				q_snprintf (texturename, sizeof (texturename), "%s:%s_glow", mod->name, tx->material);
 				tx->fullbright = TexMgr_LoadImage (
 					mod, texturename, tx->width, tx->height, fmt, (byte *)(tx + 1), tx->source_file, tx->source_offset,
 					TEXPREF_MIPMAP | TEXPREF_FULLBRIGHT | extraflags);
@@ -1160,7 +1258,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 Mod_LoadTextures
 =================
 */
-static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l)
+static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l, const void *names, size_t names_bytes)
 {
 	int		   i, j, pixels, num, maxanim, altmax;
 	miptex_t   mt;
@@ -1301,6 +1399,10 @@ static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l)
 
 	// we no longer need the wads after this point
 	W_FreeWadList (wads);
+
+	for (i = 0; i < nummiptex; i++)
+		if (mod->textures[i])
+			Mod_SetTextureMaterial (mod, mod->textures[i], names, names_bytes);
 
 	if (!isDedicated)
 	{
@@ -3266,9 +3368,20 @@ static void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 			Host_Error ("Could not load compiled static models in %s: %s", mod->name, static_error);
 		}
 	}
+	/* The full names of textures whose compiled names are stand-ins. A map
+	 * with a damaged list still loads, with the short names. */
+	const void *texture_names = NULL;
+	size_t texture_names_bytes = 0;
+	if (QSM_FindNamedBSPXLump (buffer, (size_t)com_filesize, QTN_LUMP_NAME, &texture_names, &texture_names_bytes, static_error, sizeof (static_error)) &&
+		texture_names && !QTN_Validate (texture_names, texture_names_bytes, NULL))
+	{
+		Con_Warning ("%s: damaged %s lump, using short texture names\n", mod->name, QTN_LUMP_NAME);
+		texture_names = NULL;
+	}
 
 	mod->type = mod_brush;
 	mod->is_worldmodel = (sv.modelname[0] && !q_strcasecmp (loadname, sv.name));
+	if (loadname[0] != '*') R_LoadWorldSharpEdges (buffer, (size_t)com_filesize);
 
 	header = (dheader_t *)buffer;
 
@@ -3309,7 +3422,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 	Mod_LoadEdges (mod, mod_base, &header->lumps[LUMP_EDGES], bsp2);
 	Mod_LoadSurfedges (mod, mod_base, &header->lumps[LUMP_SURFEDGES]);
 	Mod_LoadEntities (mod, mod_base, &header->lumps[LUMP_ENTITIES]);
-	Mod_LoadTextures (mod, mod_base, &header->lumps[LUMP_TEXTURES]);
+	Mod_LoadTextures (mod, mod_base, &header->lumps[LUMP_TEXTURES], texture_names, texture_names_bytes);
 	Mod_LoadLighting (mod, mod_base, &header->lumps[LUMP_LIGHTING]);
 	Mod_LoadPlanes (mod, mod_base, &header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (mod, mod_base, &header->lumps[LUMP_TEXINFO]);
@@ -4956,6 +5069,30 @@ static qboolean MD5_BakeInfluences (
 MD5_ComputeNormals
 ================
 */
+/*
+================
+MD5_UVDensity -- how much of a texture's side one unit of the surface covers, all its triangles taken together:
+what says which mips a texture needs at the size the surface is drawn (TexMgr_Want)
+================
+*/
+static float MD5_UVDensity (const byte *vertexes, size_t vertex_size, const unsigned short *indexes, size_t numindexes)
+{
+	double area = 0, uv_area = 0;
+	for (size_t t = 0; t + 2 < numindexes; t += 3)
+	{
+		const md5vert_t *a = (const md5vert_t *)(vertexes + indexes[t + 0] * vertex_size);
+		const md5vert_t *b = (const md5vert_t *)(vertexes + indexes[t + 1] * vertex_size);
+		const md5vert_t *c = (const md5vert_t *)(vertexes + indexes[t + 2] * vertex_size);
+		vec3_t			 d1, d2, cross;
+		VectorSubtract (b->xyz, a->xyz, d1);
+		VectorSubtract (c->xyz, a->xyz, d2);
+		CrossProduct (d1, d2, cross);
+		area += 0.5 * VectorLength (cross);
+		uv_area += 0.5 * fabs ((double)(b->st[0] - a->st[0]) * (c->st[1] - a->st[1]) - (double)(c->st[0] - a->st[0]) * (b->st[1] - a->st[1]));
+	}
+	return area > 0 && uv_area > 0 ? (float)sqrt (uv_area / area) : 0;
+}
+
 static void MD5_ComputeNormals (byte *vertexes, size_t vertex_size, size_t numverts, unsigned short *indexes, size_t numindexes)
 {
 	hash_map_t *pos_to_normal_map = HashMap_Create (vec3_t, vec3_t, &HashVec3, NULL);
@@ -5369,23 +5506,28 @@ static void Mod_LoadMDXSkinTask (int i, load_skin_MDX_task_args_t *args)
 
 	enum srcformat fmt = SRC_RGBA;
 
-	data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
-
-	if (!data)
+	// Beside the model, then in progs/, then in textures/. An image file is loaded as a texture that is one image on
+	// the GPU for every name its contents are loaded under, and is streamed; what is no such file, as it always was.
+	static const char *const places[3] = {"%s", "progs/%s", "textures/%s"};
+	gltexture_t				*shared = NULL;
+	data = NULL;
+	for (int place = 0; place < 3 && !shared && !data; place++)
 	{
-		q_snprintf (texname, sizeof (texname), "progs/%s", basic_texname);
-		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
+		q_snprintf (texname, sizeof (texname), places[place], basic_texname);
+		shared = TexMgr_LoadImageFile (mod, texname, texname, mod->path_id, TEXPREF_ALPHA | TEXPREF_NOBRIGHT | TEXPREF_MIPMAP);
+		if (!shared)
+			data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
 	}
-	if (!data)
+	if (shared)
 	{
-		q_snprintf (texname, sizeof (texname), "textures/%s", basic_texname);
-		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
+		fwidth = shared->width;
+		fheight = shared->height;
 	}
 
-	if (data) // load external image
+	if (data || shared) // load external image
 	{
 		surf->gltextures[skin_index][f] =
-			TexMgr_LoadImage (mod, texname, fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA | TEXPREF_NOBRIGHT | TEXPREF_MIPMAP);
+			shared ? shared : TexMgr_LoadImage (mod, texname, fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA | TEXPREF_NOBRIGHT | TEXPREF_MIPMAP);
 
 		// no fullbrights by default.
 		assert (surf->fbtextures[skin_index][f] == NULL);
@@ -5572,6 +5714,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 	TEMP_ALLOC_DECL (unsigned short, poutindexes);
 	TEMP_ALLOC_DECL (unsigned short, skeleton_indexes);
 	TEMP_ALLOC_DECL (md5weightinfo_t, weight);
+	TEMP_ALLOC_DECL (float, normals);
 
 	if (!MD5Anim_Begin (&anim, fname))
 		return false;
@@ -5677,6 +5820,31 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 	for (size_t joint_index = 0; joint_index < numjoints; ++joint_index)
 		memcpy (skinning_joints[anim.numposes * numjoints + joint_index].mat, joint_infos[joint_index].inverse.mat, sizeof (jointpose_t));
 
+	// The skeleton is kept for what moves the joints besides animation; the
+	// meshes below say which joints carry any of them.
+	if (numjoints <= 32767 && anim.numposes <= INT_MAX / (numjoints ? numjoints : 1))
+	{
+		const size_t   posebytes = sizeof (jointpose_t) * numjoints * anim.numposes, jointbytes = sizeof (jointpose_t) * numjoints;
+		alias_skeleton_t *skeleton = (alias_skeleton_t *)Mem_Alloc (sizeof (*skeleton) + jointbytes * 2 + posebytes + numjoints * (sizeof (short) + 1 + sizeof (skeleton->names[0])));
+		skeleton->numjoints = (int)numjoints;
+		skeleton->numposes = (int)anim.numposes;
+		skeleton->bind = (jointpose_t *)(skeleton + 1);
+		skeleton->inverse_bind = skeleton->bind + numjoints;
+		skeleton->poses = skeleton->inverse_bind + numjoints;
+		skeleton->parents = (short *)(skeleton->poses + numjoints * anim.numposes);
+		skeleton->skinned = (byte *)(skeleton->parents + numjoints);
+		skeleton->names = (char (*)[32])(skeleton->skinned + numjoints);
+		memcpy (skeleton->poses, skinning_joints, posebytes);
+		for (size_t joint_index = 0; joint_index < numjoints; ++joint_index)
+		{
+			memcpy (skeleton->bind[joint_index].mat, joint_poses[joint_index].mat, sizeof (jointpose_t));
+			memcpy (skeleton->inverse_bind[joint_index].mat, joint_infos[joint_index].inverse.mat, sizeof (jointpose_t));
+			skeleton->parents[joint_index] = (short)joint_infos[joint_index].parent;
+			q_strlcpy (skeleton->names[joint_index], joint_infos[joint_index].name, sizeof (skeleton->names[joint_index]));
+		}
+		outhdr->skeleton = skeleton;
+	}
+
 	// 3. each mesh has its own aliashdr_t : load vertices, triangles, textures...etc. and upload to GPU each surface:
 
 	for (int m = 0; m < nummeshes; m++)
@@ -5698,6 +5866,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 		}
 
 		surf->numjoints = numjoints;
+		surf->skeleton = outhdr->skeleton; // every surface may ask for it; the first owns it
 
 		if (anim.numposes)
 		{
@@ -5723,7 +5892,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 		MD5EXPECT ("numverts");
 		surf->numverts_vbo = surf->numverts = MD5UINT ();
 
-		TEMP_ALLOC_ASSIGN_ZEROED (vinfo, surf->numverts);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (vinfo, surf->numverts);
 		unsigned int max_mesh_influences = 0;
 
 		while (MD5CHECK ("vert"))
@@ -5742,7 +5911,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 
 		surf->poseverttype = (max_mesh_influences > NUM_JOINT_INFLUENCES_4_WEIGHT) ? PV_MD5_8 : PV_MD5;
 		const size_t md5_vertex_size = (surf->poseverttype == PV_MD5_8) ? sizeof (md5vert8_t) : sizeof (md5vert_t);
-		TEMP_ALLOC_ASSIGN_ZEROED (poutvertexes, surf->numverts * md5_vertex_size);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutvertexes, surf->numverts * md5_vertex_size);
 
 		// MD5 violation: the skin is a single material. adding prefixes/postfixes here is the wrong thing to do.
 		// but we do so anyway, because rerelease compat.
@@ -5754,7 +5923,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 		MD5EXPECT ("numtris");
 		surf->numtris = MD5UINT ();
 		surf->numindexes = surf->numtris * 3;
-		TEMP_ALLOC_ASSIGN_ZEROED (poutindexes, surf->numindexes);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutindexes, surf->numindexes);
 
 		while (MD5CHECK ("tri"))
 		{
@@ -5774,7 +5943,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 		// md5 is a gpu-unfriendly interchange format. :(
 		MD5EXPECT ("numweights");
 		size_t numweights = MD5UINT ();
-		TEMP_ALLOC_ASSIGN_ZEROED (weight, numweights);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (weight, numweights);
 
 		while (MD5CHECK ("weight"))
 		{
@@ -5785,12 +5954,35 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 			weight[idx].joint_index = MD5UINT ();
 			if (weight[idx].joint_index >= numjoints)
 				MD5ERROR ("%s: joint index out of bounds\n", fname);
+			if (outhdr->skeleton)
+				outhdr->skeleton->skinned[weight[idx].joint_index] = 1;
 			weight[idx].pos[3] = MD5FLOAT ();
 			MD5EXPECT ("(");
 			weight[idx].pos[0] = MD5FLOAT () * weight[idx].pos[3];
 			weight[idx].pos[1] = MD5FLOAT () * weight[idx].pos[3];
 			weight[idx].pos[2] = MD5FLOAT () * weight[idx].pos[3];
 			MD5EXPECT (")");
+		}
+
+		// Not in the rerelease's format: a normal for each vertex, in the bind pose's model space, from a
+		// tool that knows them. A mesh's shading cannot always be made up from its shape: flat walls that
+		// meet at a hard edge share the corner's position and would be smoothed into each other.
+		if (MD5CHECK ("numnormals"))
+		{
+			if (MD5UINT () != (size_t)surf->numverts)
+				MD5ERROR ("%s: a mesh that gives normals gives one for each vertex\n", fname);
+			TEMP_ALLOC_ASSIGN_HEAP_ZEROED (normals, (size_t)surf->numverts * 3);
+			while (MD5CHECK ("normal"))
+			{
+				size_t idx = MD5UINT ();
+				if (idx >= (size_t)surf->numverts)
+					MD5ERROR ("%s: normal index out of bounds\n", fname);
+				MD5EXPECT ("(");
+				normals[idx * 3 + 0] = MD5FLOAT ();
+				normals[idx * 3 + 1] = MD5FLOAT ();
+				normals[idx * 3 + 2] = MD5FLOAT ();
+				MD5EXPECT (")");
+			}
 		}
 
 		MD5EXPECT ("}");
@@ -5801,6 +5993,24 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 		// and now make up the normals that the format lacks. we'll still probably have issues from seams, but then so did qme, so at least its faithful...
 		// :P
 		MD5_ComputeNormals (poutvertexes, md5_vertex_size, surf->numverts, poutindexes, surf->numindexes);
+		// the file's own normals, where it has them; one it leaves at zero keeps the made-up one
+		for (size_t j = 0; normals && j < (size_t)surf->numverts; j++)
+		{
+			vec3_t given = {normals[j * 3 + 0], normals[j * 3 + 1], normals[j * 3 + 2]};
+			if (VectorNormalize (given) > 0.0f)
+				VectorCopy (given, ((md5vert_t *)(poutvertexes + j * md5_vertex_size))->norm);
+		}
+		surf->uv_density = MD5_UVDensity (poutvertexes, md5_vertex_size, poutindexes, surf->numindexes);
+		// The model's own bounds are of every surface in every pose; a surface is told how near it is drawn by where it is itself
+		for (size_t j = 0; j < (size_t)surf->numverts; j++)
+			for (int k = 0; k < 3; k++)
+				surf->uv_center[k] += ((const md5vert_t *)(poutvertexes + j * md5_vertex_size))->xyz[k] / (float)surf->numverts;
+		for (size_t j = 0; j < (size_t)surf->numverts; j++)
+		{
+			vec3_t from_center;
+			VectorSubtract (((const md5vert_t *)(poutvertexes + j * md5_vertex_size))->xyz, surf->uv_center, from_center);
+			surf->uv_radius = q_max (surf->uv_radius, VectorLength (from_center));
+		}
 
 		for (size_t j = 0; j < (size_t)surf->numverts; j++)
 		{
@@ -5820,6 +6030,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 
 		TEMP_FREE (weight);
 		TEMP_FREE (vinfo);
+		TEMP_FREE (normals);
 
 		// Upload to GPU that surface/mesh m:
 		GLMesh_UploadBuffers (
@@ -5859,6 +6070,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer, siz
 error:
 	// Recoverable replacement-model failures fall back to the MDL, so release
 	// any partial MD5 state that Sys_Error used to abandon by terminating.
+	TEMP_FREE (normals);
 	TEMP_FREE (weight);
 	TEMP_FREE (vinfo);
 	TEMP_FREE (poutvertexes);
@@ -5874,6 +6086,7 @@ error:
 				SAFE_FREE (hdr->texels[skin_index]);
 		}
 		GLMesh_DeleteMeshBuffers (outhdr);
+		SAFE_FREE (outhdr->skeleton); // on a server with no screen the call above keeps nothing to free
 		Mem_Free (outhdr);
 	}
 	TEMP_FREE (concat_joints);

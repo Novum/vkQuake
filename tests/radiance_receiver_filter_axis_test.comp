@@ -7,7 +7,7 @@ layout(local_size_x=416) in;
 layout(std430,set=0,binding=0) buffer Results { uint result[16]; };
 #include "radiance_receiver_scale.glsl"
 struct Viewport { ivec4 viewport; vec4 normalThreshold; } rcReceiver;
-struct Lighting { vec4 receiver_filter; } rcLighting;
+struct Lighting { vec4 receiver_filter; uvec4 counts; vec4 split_parameters; } rcLighting;
 struct Cascade { vec4 origin_spacing; } rcLevels[1];
 int target,obstruction,barrierKind,lightMode;
 float worldStep;
@@ -86,13 +86,13 @@ vec3 evaluate(out bool valid) {
     RC_TextureAxisLoad(base,line,verticalInput,activeExtent());
     ivec2 p=RC_AxisPixel(target,line,verticalInput);
     vec3 value;
-    valid=RC_TextureFilterAxis(p,activeExtent(),base,line,verticalInput,value);
+    valid=RC_TextureFilterAxis(p,activeExtent(),base,line,verticalInput,rcLevels[0].origin_spacing.w,rcLighting.receiver_filter.x,value);
     /* No lane may start the next cache load until every reader is done. */
     barrier();
     /* Every fixture also proves the per-tile reach matches a full-storage load bit for bit. */
     RC_TextureAxisLoadFields(base,line,verticalInput,activeExtent(),2u,3.0e38,0.0);
     vec3 full;
-    bool fullValid=RC_TextureFilterAxis(p,activeExtent(),base,line,verticalInput,full);
+    bool fullValid=RC_TextureFilterAxis(p,activeExtent(),base,line,verticalInput,rcLevels[0].origin_spacing.w,rcLighting.receiver_filter.x,full);
     barrier();
     if(valid!=fullValid || any(notEqual(floatBitsToUint(value),floatBitsToUint(full)))) ++badFetch;
     return value;

@@ -93,6 +93,16 @@ static bool CreateAS(rc_scene_rt_t *rt, rc_scene_rt_buffer_t *buffer, VkDeviceSi
     return rt->create_as(rt->device, &ci, NULL, as) == VK_SUCCESS;
 }
 
+/* Shadow rays multiply the colour of every transmissive triangle they cross,
+ * so such geometry must offer each triangle as a candidate once. Geometry
+ * without them keeps the flags it always had. */
+static VkGeometryFlagsKHR GeometryFlags(const rc_scene_triangle_t *triangles, uint32_t count)
+{
+    for (uint32_t i=0; i<count; ++i)
+        if (triangles[i].metadata[1] & RC_SCENE_TRANSMISSIVE) return VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
+    return 0;
+}
+
 bool RCSceneRT_Build(rc_scene_rt_t *rt, uint32_t frame, const rc_scene_t *scene, VkCommandBuffer command)
 {
     if (!rt || !rt->device || frame >= rt->frames || !scene || !command) return false;
@@ -124,7 +134,8 @@ bool RCSceneRT_Build(rc_scene_rt_t *rt, uint32_t frame, const rc_scene_t *scene,
         .vertexFormat=VK_FORMAT_R32G32B32_SFLOAT, .vertexData.deviceAddress=f->vertices.address,
         .vertexStride=3*sizeof(float), .maxVertex=n*3-1, .indexType=VK_INDEX_TYPE_NONE_KHR};
     VkAccelerationStructureGeometryKHR blas_geometry = {.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR, .geometry.triangles=tri};
+        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags=GeometryFlags(scene->triangles,scene->triangle_count),
+        .geometry.triangles=tri};
     VkAccelerationStructureBuildGeometryInfoKHR blas_info = {.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
         .type=VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, .flags=VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
         .mode=VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR, .geometryCount=1, .pGeometries=&blas_geometry};
@@ -223,7 +234,7 @@ static bool SplitBLAS(rc_scene_rt_t *rt, rc_split_build_t *build,
     if (!ok) return false;
     memset(build,0,sizeof(*build));
     build->geometry=(VkAccelerationStructureGeometryKHR){.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags=GeometryFlags(triangles,count),
         .geometry.triangles={.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
             .vertexFormat=VK_FORMAT_R32G32B32_SFLOAT, .vertexData.deviceAddress=vertices->address,
             .vertexStride=3*sizeof(float), .maxVertex=count*3-1, .indexType=VK_INDEX_TYPE_NONE_KHR}};
@@ -300,11 +311,15 @@ static bool SplitRefit(rc_scene_rt_t *rt, rc_scene_rt_frame_t *f,
         if (vkMapMemory(rt->device,f->instance.memory,0,size,0,&mapped)!=VK_SUCCESS) return false;
         VkAccelerationStructureInstanceKHR *instances=mapped;
         for (uint32_t i=0;i<batch->count;++i)
-            for (unsigned a=0;a<3;++a) instances[f->scene_instance_count+i].transform.matrix[a][3]=batch->origins[i][a];
+            for (unsigned a=0;a<3;++a) {
+                instances[f->scene_instance_count+i].transform.matrix[a][3]=batch->origins[i][a];
+                instances[f->scene_instance_count+i].transform.matrix[a][a]=batch->stretches ? batch->stretches[i][a] : 1;
+            }
         vkUnmapMemory(rt->device,f->instance.memory);
     }
+    /* An update describes the geometry as its build did. */
     VkAccelerationStructureGeometryKHR bg={.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+        .geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR, .flags=f->dynamic_flags,
         .geometry.triangles={.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
             .vertexFormat=VK_FORMAT_R32G32B32_SFLOAT,.vertexData.deviceAddress=f->vertices.address,
             .vertexStride=3*sizeof(float),.maxVertex=count ? count*3-1 : 0,.indexType=VK_INDEX_TYPE_NONE_KHR}};
@@ -353,9 +368,11 @@ bool RCSceneRT_BuildSplitBatch(rc_scene_rt_t *rt, uint32_t frame, const rc_scene
         if (!batch->triangles || !batch->triangle_count || !batch->origins || !batch->mesh_revision ||
             (uint64_t)batch_count+2u>UINT32_MAX || (uint64_t)batch_count+2u>rt->properties.maxInstanceCount) return false;
         for (uint32_t i=0;i<batch->triangle_count;++i)
-            if (batch->triangles[i].metadata[1] & (RC_SCENE_CUTOUT|RC_SCENE_LIQUID|RC_SCENE_SKY)) return false;
+            if (batch->triangles[i].metadata[1] & (RC_SCENE_CUTOUT|RC_SCENE_LIQUID|RC_SCENE_SKY|RC_SCENE_TRANSMISSIVE|RC_SCENE_NO_SHADOW)) return false;
         for (uint32_t i=0;i<batch_count;++i)
-            for (unsigned a=0;a<3;++a) if (!isfinite(batch->origins[i][a])) return false;
+            for (unsigned a=0;a<3;++a)
+                if (!isfinite(batch->origins[i][a]) ||
+                    (batch->stretches && !(batch->stretches[i][a]>0 && isfinite(batch->stretches[i][a])))) return false;
     }
     rc_scene_rt_frame_t *f=&rt->frame[frame];
     f->static_upload_bytes=f->dynamic_upload_bytes=0;
@@ -401,8 +418,10 @@ bool RCSceneRT_BuildSplitBatch(rc_scene_rt_t *rt, uint32_t frame, const rc_scene
         if (!address) goto fail;
         for (uint32_t i=0;i<batch_count;++i) {
             VkAccelerationStructureInstanceKHR *inst=&instances[instance_count++];
-            inst->transform.matrix[0][0]=inst->transform.matrix[1][1]=inst->transform.matrix[2][2]=1;
-            for (unsigned a=0;a<3;++a) inst->transform.matrix[a][3]=batch->origins[i][a];
+            for (unsigned a=0;a<3;++a) {
+                inst->transform.matrix[a][a]=batch->stretches ? batch->stretches[i][a] : 1;
+                inst->transform.matrix[a][3]=batch->origins[i][a];
+            }
             inst->mask=2; inst->instanceCustomIndex=0xffffffu;
             inst->accelerationStructureReference=address;
         }
@@ -462,6 +481,7 @@ bool RCSceneRT_BuildSplitBatch(rc_scene_rt_t *rt, uint32_t frame, const rc_scene
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&ready,0,NULL,0,NULL);
     f->tlas_builds=1;
     f->geometry_epoch=world_epoch; f->static_triangles=static_count; f->dynamic_triangles=dynamic_count;
+    f->dynamic_flags=dynamic_count ? GeometryFlags(scene->triangles+static_count,dynamic_count) : 0;
     f->instance_count=instance_count; f->scene_instance_count=scene_instances; f->batch_count=batch_count;
     f->aligned_scratch=scratch; f->geometry_recorded=true; f->recorded_refit=false;
     return true;

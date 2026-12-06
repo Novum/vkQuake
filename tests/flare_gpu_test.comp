@@ -1,0 +1,48 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+// Shaders/flare.inc, for every point of a picture: the squares a flare is
+// laid out in, each drawn as the game's shader draws it and added up.
+#include "flare.inc"
+
+layout (local_size_x = 8, local_size_y = 8) in;
+
+struct Part
+{
+	vec4 box;  // its middle on the screen, and half its width and height
+	vec4 tint; // its colour, as bright as it is
+	vec4 kind; // x: which part, with its seed after the point
+};
+
+layout (set = 0, binding = 0) buffer Picture
+{
+	vec4 points[];
+}
+picture;
+
+layout (set = 1, binding = 0) readonly buffer Parts
+{
+	Part parts[];
+}
+flare;
+
+layout (push_constant) uniform Push
+{
+	ivec2 size;
+	int	  count;
+}
+push;
+
+void main ()
+{
+	const ivec2 at = ivec2 (gl_GlobalInvocationID.xy);
+	if (any (greaterThanEqual (at, push.size))) return;
+	const vec2 screen = (vec2 (at) + 0.5) / vec2 (push.size) * 2.0 - 1.0;
+	// A dark room to see it against: a wall, and a floor below the middle.
+	vec3 light = screen.y > 0.15 ? vec3 (0.035, 0.03, 0.028) * (1.0 + screen.y) : vec3 (0.02, 0.022, 0.03);
+	for (int i = 0; i < push.count; ++i)
+	{
+		const vec2 uv = (screen - flare.parts[i].box.xy) / flare.parts[i].box.zw;
+		if (abs (uv.x) < 1.0 && abs (uv.y) < 1.0) light += flare_shape (int (flare.parts[i].kind.x), uv, flare.parts[i].tint.rgb, fract (flare.parts[i].kind.x) * 6.2831853);
+	}
+	picture.points[at.y * push.size.x + at.x] = vec4 (light, 1.0);
+}

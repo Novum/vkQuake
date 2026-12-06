@@ -1398,6 +1398,18 @@ void Con_LinkPrintf (const char *addr, const char *fmt, ...)
 	char	   msg[MAXPRINTMSG];
 	char	  *text;
 
+	/* A dedicated server has no console text for a link to be in: its
+	 * console is the terminal, which gets the words alone. Saving a game
+	 * prints a link, and divided by this zero. */
+	if (!con_totallines)
+	{
+		va_start (argptr, fmt);
+		q_vsnprintf (msg, sizeof (msg), fmt, argptr);
+		va_end (argptr);
+		Con_SafePrintf ("\x02%s", msg);
+		return;
+	}
+
 	len = strlen (addr);
 	link = (conlink_t *)Mem_Alloc (sizeof (conlink_t) + len + 1);
 

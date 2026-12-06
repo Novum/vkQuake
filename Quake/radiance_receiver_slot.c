@@ -55,6 +55,15 @@ static void optional_soft_shadows(rc_receiver_slot_t *slot,const rc_receiver_slo
 	slot->soft_shadow_attempted=true;
 	(void)RCReceiverShaders_CreateSoftPipeline(&slot->resources.soft_shadows,c->device,c->cache,slot->resources.layouts.direct,c->hardware);
 }
+/* r_radiance 2 pipelines are optional and attempted once per slot resource
+ * bundle; without them the slot still serves r_radiance 1. */
+static void optional_split(rc_receiver_slot_t *slot,const rc_receiver_slot_config_t *c)
+{
+	if(!c->split || slot->resources.split.layout || slot->split_attempted)return;
+	slot->split_attempted=true;
+	(void)RCSplit_CreatePipelines(&slot->resources.split,c->physical,c->device,c->cache,
+		slot->resources.descriptors.layouts[1],c->radiance,c->hardware);
+}
 bool RCReceiverSlot_Prepare(rc_receiver_slot_t *slot,const rc_receiver_slot_config_t *c)
 {
 	if(!slot || !c || !c->device || !c->physical || !c->revision || !c->geometry_enabled || (c->full_light && !c->texture_filter) ||
@@ -62,7 +71,7 @@ bool RCReceiverSlot_Prepare(rc_receiver_slot_t *slot,const rc_receiver_slot_conf
 	if(slot->ready && slot->revision==c->revision && slot->width==c->width && slot->height==c->height && slot->samples==c->samples && slot->hardware==c->hardware && slot->texture_filter==c->texture_filter && slot->full_light==c->full_light) {
 		RCReceiverAlternates_Destroy(&slot->alternates);
 		RCReceiverModelAlternates_Destroy(&slot->model_alternates);
-		slot->last_fence=VK_NULL_HANDLE; optional_soft_shadows(slot,c); return true;
+		slot->last_fence=VK_NULL_HANDLE; optional_soft_shadows(slot,c); optional_split(slot,c); return true;
 	}
 	rc_receiver_slot_t pending={.device=c->device,.revision=c->revision,.width=c->width,.height=c->height,.samples=c->samples,.hardware=c->hardware,.texture_filter=c->texture_filter,.full_light=c->full_light};
 	if(!RCReceiverShaders_Create(&pending.shaders,c->device,c->hardware,c->texture_filter,c->samples!=VK_SAMPLE_COUNT_1_BIT,c->full_light))goto fail;
@@ -104,7 +113,7 @@ bool RCReceiverSlot_Prepare(rc_receiver_slot_t *slot,const rc_receiver_slot_conf
 		pending.resources.layouts.classify,pending.resources.targets.resolve_pass))goto fail;
 	if(c->full_light && !RCReceiverLight_Create(&pending.resources.light,c->physical,c->device,c->memory,&pending.resources.targets,
 		pending.resources.descriptors.layouts[2],c->nearest,c->viewport_buffer,c->viewport_offset,c->viewport_range,c->radiance,c->cache,c->hardware))goto fail;
-	pending.ready=true; destroy(slot); *slot=pending; optional_soft_shadows(slot,c); return true;
+	pending.ready=true; destroy(slot); *slot=pending; optional_soft_shadows(slot,c); optional_split(slot,c); return true;
 fail:
 	destroy(&pending); return false;
 }

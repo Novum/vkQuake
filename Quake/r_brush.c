@@ -25,11 +25,42 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "radiance_graphics.h"
+#include "openpbr.h"
 #include "radiance_receiver_capture.h"
 #include "bsp_meshlet.h"
 #include "meshlet_hiz.h"
+#include "static_models.h"
 
 extern cvar_t gl_fullbrights, r_drawflat, r_gpulightmapupdate, r_rtshadows;
+cvar_t r_world_smooth_normals = {"r_world_smooth_normals", "1", CVAR_ARCHIVE};
+cvar_t r_world_smooth_angle = {"r_world_smooth_angle", "60", CVAR_ARCHIVE};
+static float *world_sharp_edges;
+static size_t world_sharp_edge_count;
+
+/* The BSPX Q_SHARP_EDGES lump: version 1, count, then count endpoint pairs
+ * in world space. A damaged or absent lump leaves only angle smoothing. */
+void R_LoadWorldSharpEdges (const void *bsp, size_t bytes)
+{
+	free (world_sharp_edges); world_sharp_edges = NULL; world_sharp_edge_count = 0;
+	if (!bsp || !bytes) return;
+	const void *lump = NULL; size_t lump_bytes = 0; char error[256] = "";
+	if (!QSM_FindNamedBSPXLump (bsp, bytes, "Q_SHARP_EDGES", &lump, &lump_bytes, error, sizeof (error)) || !lump) return;
+	if (lump_bytes < 8) { Con_Warning ("Q_SHARP_EDGES: truncated header\n"); return; }
+	const unsigned char *data = lump;
+	const uint32_t version = LittleLong (((const uint32_t *)data)[0]);
+	const uint32_t count = LittleLong (((const uint32_t *)data)[1]);
+	if (version != 1 || count > (lump_bytes - 8) / 24 || count > SIZE_MAX / (6 * sizeof (float)))
+	{ Con_Warning ("Q_SHARP_EDGES: ignored a damaged lump\n"); return; }
+	if (!count) return;
+	float *edges = malloc ((size_t)count * 6 * sizeof (*edges));
+	if (!edges) { Con_Warning ("Q_SHARP_EDGES: out of memory\n"); return; }
+	for (size_t i = 0; i < (size_t)count * 6; ++i)
+	{
+		float value; memcpy (&value, data + 8 + i * sizeof (float), sizeof (value));
+		edges[i] = LittleFloat (value);
+	}
+	world_sharp_edges = edges; world_sharp_edge_count = count;
+}
 
 int gl_lightmap_format;
 
@@ -1697,7 +1728,8 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 
 		if (!draw_sky)
 		{
-			const qboolean alpha_test = texture->type == TEXTYPE_CUTOUT;
+			const qboolean alpha_test = texture->type == TEXTYPE_CUTOUT ||
+				(texture->gltexture && (texture->gltexture->flags & TEXPREF_ALPHACUTOUT));
 			const qboolean alpha_blend = alpha < 1.0f;
 			int			   pipeline_index =
 				(fullbright_enabled ? 1 : 0) + (alpha_test ? 2 : 0) + (alpha_blend ? 4 : 0) + (vid_filter.value != 0 && vid_palettize.value != 0 ? 8 : 0);
@@ -1708,8 +1740,12 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 			if (radiance)
 				pipeline = RCGraphics_WorldPipeline (radiance, cbx->subpass_type, cbx->pipeline_variant, pipeline_index);
 			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			const VkDescriptorSet openpbr_set = OpenPBR_TextureSet ((draw_water || r_lightmap_cheatsafe) ? NULL : gl_texture);
 			if (radiance)
+			{
 				RCGraphics_BindFrame (cbx);
+				RCGraphics_BindMaterial (cbx, openpbr_set);
+			}
 			if (draw_water)
 			{
 				/* Lava keeps Quake's unlit warp appearance while still using
@@ -1773,6 +1809,7 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 				material.lightmap_set = lightmap_texture->descriptor_set;
 				material.fullbright_set = fullbright_enabled ? fullbright->descriptor_set : nulltexture->descriptor_set;
 				material.fullbright = fullbright_enabled;
+				material.openpbr_set = OpenPBR_Active () ? openpbr_set : VK_NULL_HANDLE;
 				float fog[4];
 				Fog_GetColor (fog);
 				for (int c = 0; c < 3; ++c)
@@ -3257,6 +3294,156 @@ void GL_DeleteBModelAccelerationStructures (void)
 	TEMP_FREE (buffers);
 }
 
+/* Smooth the per-vertex normals already written into the world vertex
+ * array. BSP vertices are not shared between faces, so faces that meet at a
+ * position are found by a position hash. The angle keeps creases hard: only
+ * faces within the threshold of the vertex's own face contribute. */
+static uint32_t normal_position_key (const float p[3], int axis)
+{
+	const int value = (int)lrintf (p[axis] * 16.0f);
+	return ((uint32_t)value) ^ 0x80000000u;
+}
+static void normal_edge_key (const float a[3], const float b[3], uint32_t keys[6])
+{
+	uint32_t first[3] = {normal_position_key (a, 0), normal_position_key (a, 1), normal_position_key (a, 2)};
+	uint32_t second[3] = {normal_position_key (b, 0), normal_position_key (b, 1), normal_position_key (b, 2)};
+	bool swap = false;
+	for (int i = 0; i < 3 && !swap; ++i)
+		if (first[i] != second[i]) swap = first[i] > second[i];
+	if (swap) for (int i = 0; i < 3; ++i) { uint32_t t = first[i]; first[i] = second[i]; second[i] = t; }
+	memcpy (keys, first, sizeof (first)); memcpy (keys + 3, second, sizeof (second));
+}
+static bool normal_point_on_segment (const float p[3], const float a[3], const float b[3])
+{
+	double ab[3], ap[3];
+	for (int i = 0; i < 3; ++i) { ab[i] = (double)b[i] - a[i]; ap[i] = (double)p[i] - a[i]; }
+	const double length2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+	if (length2 < 1e-12) return ap[0] * ap[0] + ap[1] * ap[1] + ap[2] * ap[2] < 1e-4;
+	const double t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length2;
+	if (t < -1e-4 || t > 1.0001) return false;
+	const double px = ap[0] - t * ab[0], py = ap[1] - t * ab[1], pz = ap[2] - t * ab[2];
+	return px * px + py * py + pz * pz <= 1e-4;
+}
+/* QBSP can split a stored edge at a T-junction. Treat any BSP edge lying
+ * wholly on a sharp segment as sharp too. */
+static bool normal_edge_on_sharp (const float a[3], const float b[3])
+{
+	for (size_t i = 0; i < world_sharp_edge_count; ++i)
+	{
+		const float *first = &world_sharp_edges[i * 6], *second = &world_sharp_edges[i * 6 + 3];
+		if (normal_point_on_segment (a, first, second) && normal_point_on_segment (b, first, second)) return true;
+	}
+	return false;
+}
+static size_t normal_edge_hash (const uint32_t keys[6], size_t mask)
+{
+	size_t hash = 1469598103934665603ull;
+	for (int i = 0; i < 6; ++i) { hash ^= keys[i]; hash *= 1099511628211ull; }
+	return hash & mask;
+}
+static void R_SmoothBModelNormals (float *varray, const uint32_t *neighbor0, const uint32_t *neighbor1)
+{
+	if (!varray || !bmodel_numverts || r_world_smooth_normals.value <= 0) return;
+	float angle = r_world_smooth_angle.value;
+	if (!isfinite (angle) || angle <= 0) return;
+	if (angle > 179.9f) angle = 179.9f;
+	const float cosine = cos (DEG2RAD (angle));
+	const size_t count = (size_t)bmodel_numverts;
+	uint32_t *next = malloc (count * sizeof (*next));
+	float *source = malloc (count * 3 * sizeof (*source));
+	if (!next || !source) { free (next); free (source); return; }
+	for (size_t i = 0; i < count; ++i)
+	{
+		const float *n = &varray[i * VERTEXSIZE + 7];
+		memcpy (&source[i * 3], n, 3 * sizeof (float));
+		next[i] = UINT32_MAX;
+	}
+	size_t hash_size = 1;
+	while (hash_size < count * 2) hash_size <<= 1;
+	typedef struct { uint32_t x, y, z; uint32_t first; } normal_bucket_t;
+	normal_bucket_t *buckets = malloc (hash_size * sizeof (*buckets));
+	if (!buckets) { free (next); free (source); return; }
+	for (size_t i = 0; i < hash_size; ++i) { buckets[i].first = UINT32_MAX; buckets[i].x = buckets[i].y = buckets[i].z = 0; }
+	for (size_t i = 0; i < count; ++i)
+	{
+		const float *p = &varray[i * VERTEXSIZE];
+		uint32_t x, y, z; memcpy (&x, &p[0], sizeof (x)); memcpy (&y, &p[1], sizeof (y)); memcpy (&z, &p[2], sizeof (z));
+		size_t at = ((size_t)x * 73856093u ^ (size_t)y * 19349663u ^ (size_t)z * 83492791u) & (hash_size - 1);
+		for (;;)
+		{
+			normal_bucket_t *b = &buckets[at];
+			if (b->first == UINT32_MAX) { b->x = x; b->y = y; b->z = z; b->first = (uint32_t)i; break; }
+			if (b->x == x && b->y == y && b->z == z) { next[i] = b->first; b->first = (uint32_t)i; break; }
+			at = (at + 1) & (hash_size - 1);
+		}
+	}
+	size_t sharp_size = 0;
+	uint32_t *sharp_keys = NULL;
+	unsigned char *sharp_used = NULL;
+	if (world_sharp_edge_count)
+	{
+		sharp_size = 1;
+		while (sharp_size < world_sharp_edge_count * 2) sharp_size <<= 1;
+		sharp_keys = calloc (sharp_size * 6, sizeof (*sharp_keys));
+		sharp_used = calloc (sharp_size, sizeof (*sharp_used));
+		if (sharp_keys && sharp_used)
+		{
+			for (size_t i = 0; i < world_sharp_edge_count; ++i)
+			{
+				uint32_t keys[6]; normal_edge_key (&world_sharp_edges[i * 6], &world_sharp_edges[i * 6 + 3], keys);
+				size_t at = normal_edge_hash (keys, sharp_size - 1);
+				while (sharp_used[at]) at = (at + 1) & (sharp_size - 1);
+				sharp_used[at] = 1; memcpy (sharp_keys + at * 6, keys, sizeof (keys));
+			}
+		}
+		else { free (sharp_keys); free (sharp_used); sharp_keys = NULL; sharp_used = NULL; sharp_size = 0; }
+	}
+	for (size_t i = 0; i < count; ++i)
+	{
+		const float *p = &varray[i * VERTEXSIZE];
+		uint32_t x, y, z; memcpy (&x, &p[0], sizeof (x)); memcpy (&y, &p[1], sizeof (y)); memcpy (&z, &p[2], sizeof (z));
+		size_t at = ((size_t)x * 73856093u ^ (size_t)y * 19349663u ^ (size_t)z * 83492791u) & (hash_size - 1);
+		while (buckets[at].x != x || buckets[at].y != y || buckets[at].z != z) at = (at + 1) & (hash_size - 1);
+		const float *own = &source[i * 3];
+		bool incident_sharp[2] = {false, false};
+		uint32_t incident_neighbor[2] = {UINT32_MAX, UINT32_MAX};
+		if (sharp_size && neighbor0 && neighbor1 && neighbor0[i] != UINT32_MAX && neighbor1[i] != UINT32_MAX)
+		{
+			incident_neighbor[0] = neighbor0[i]; incident_neighbor[1] = neighbor1[i];
+			for (int a = 0; a < 2; ++a)
+			{
+				uint32_t keys[6];
+				normal_edge_key (&varray[(size_t)i * VERTEXSIZE], &varray[(size_t)incident_neighbor[a] * VERTEXSIZE], keys);
+				size_t slot = normal_edge_hash (keys, sharp_size - 1);
+				while (sharp_used[slot]) { if (!memcmp (sharp_keys + slot * 6, keys, sizeof (keys))) { incident_sharp[a] = true; break; } slot = (slot + 1) & (sharp_size - 1); }
+				if (!incident_sharp[a]) incident_sharp[a] = normal_edge_on_sharp (&varray[(size_t)i * VERTEXSIZE], &varray[(size_t)incident_neighbor[a] * VERTEXSIZE]);
+			}
+		}
+		float sum[3] = {0, 0, 0};
+		for (uint32_t j = buckets[at].first; j != UINT32_MAX; j = next[j])
+		{
+			const float *other = &source[(size_t)j * 3];
+			if (own[0] * other[0] + own[1] * other[1] + own[2] * other[2] < cosine) continue;
+			bool sharp = false;
+			if ((incident_sharp[0] || incident_sharp[1]) && neighbor0 && neighbor1 && neighbor0[j] != UINT32_MAX && neighbor1[j] != UINT32_MAX)
+			{
+				const uint32_t nj[2] = {neighbor0[j], neighbor1[j]};
+				for (int a = 0; a < 2 && !sharp; ++a) if (incident_sharp[a])
+					for (int b = 0; b < 2 && !sharp; ++b)
+						sharp = !memcmp (&varray[(size_t)incident_neighbor[a] * VERTEXSIZE],
+							&varray[(size_t)nj[b] * VERTEXSIZE], 3 * sizeof (float));
+			}
+			if (sharp) continue;
+			sum[0] += other[0]; sum[1] += other[1]; sum[2] += other[2];
+		}
+		float length = sqrtf (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+		if (length < 1e-8f) { memcpy (&varray[i * VERTEXSIZE + 7], own, 3 * sizeof (float)); continue; }
+		varray[i * VERTEXSIZE + 7] = sum[0] / length;
+		varray[i * VERTEXSIZE + 8] = sum[1] / length;
+		varray[i * VERTEXSIZE + 9] = sum[2] / length;
+	}
+	free (buckets); free (next); free (source); free (sharp_keys); free (sharp_used);
+}
 /*
 ==================
 GL_BuildBModelVertexBuffer
@@ -3289,6 +3476,10 @@ void GL_BuildBModelVertexBuffer (void)
 	varray_bytes = VERTEXSIZE * sizeof (float) * bmodel_numverts;
 	TEMP_ALLOC_ZEROED (float, varray, varray_bytes / sizeof (float));
 	TEMP_ALLOC_ZEROED (uint32_t, vertex_submodels, bmodel_numverts);
+	uint32_t *neighbor0 = malloc ((size_t)(bmodel_numverts ? bmodel_numverts : 1) * sizeof (*neighbor0));
+	uint32_t *neighbor1 = malloc ((size_t)(bmodel_numverts ? bmodel_numverts : 1) * sizeof (*neighbor1));
+	if (neighbor0) for (int i = 0; i < bmodel_numverts; ++i) neighbor0[i] = UINT32_MAX;
+	if (neighbor1) for (int i = 0; i < bmodel_numverts; ++i) neighbor1[i] = UINT32_MAX;
 
 	int current_submodel = 0;
 	for (j = 1; j < MAX_MODELS; j++)
@@ -3301,6 +3492,19 @@ void GL_BuildBModelVertexBuffer (void)
 		{
 			msurface_t *s = &m->surfaces[i];
 			memcpy (&varray[VERTEXSIZE * s->vbo_firstvert], s->polys->verts, VERTEXSIZE * sizeof (float) * s->numedges);
+			float face[3]; VectorCopy (s->plane->normal, face);
+			if (s->flags & SURF_PLANEBACK) VectorSubtract (vec3_origin, face, face);
+			for (int v = 0; v < s->numedges; ++v)
+			{
+				const int index = s->vbo_firstvert + v;
+				float *normal = &varray[VERTEXSIZE * index + 7];
+				normal[0] = face[0]; normal[1] = face[1]; normal[2] = face[2];
+				if (neighbor0 && neighbor1)
+				{
+					neighbor0[index] = (uint32_t)(s->vbo_firstvert + (v + s->numedges - 1) % s->numedges);
+					neighbor1[index] = (uint32_t)(s->vbo_firstvert + (v + 1) % s->numedges);
+				}
+			}
 
 			uint32_t submodel = 0;
 			if (j == 1) // the worldmodel surface array also contains all movable submodel surfaces
@@ -3315,6 +3519,8 @@ void GL_BuildBModelVertexBuffer (void)
 		}
 	}
 
+	R_SmoothBModelNormals (varray, neighbor0, neighbor1);
+	free (neighbor0); free (neighbor1);
 	VkImageUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	if (vulkan_globals.ray_query)
 		usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
@@ -3414,7 +3620,7 @@ void GL_BuildBModelAccelerationStructures (void)
 		blas_geometry->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
 		blas_geometry->geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
 		blas_geometry->geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-		blas_geometry->geometry.triangles.vertexStride = 28;
+		blas_geometry->geometry.triangles.vertexStride = VERTEXSIZE * sizeof (float);
 		blas_geometry->geometry.triangles.maxVertex = bmodel_numverts;
 		blas_geometry->geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
 
@@ -3733,7 +3939,10 @@ void R_BuildTopLevelAccelerationStructure (void *unused)
 
 		float model_matrix[16];
 		IdentityMatrix (model_matrix);
-		if (e->model != cl.worldmodel)
+		/* A ragdoll's joints are in the world already. */
+		const qboolean ragdoll = is_alias && e->ragdoll_joints > 0 && e->model->type == mod_alias &&
+								 CL_RagdollPose (e, ((const aliashdr_t *)(e->compiled_instance ? Mod_Extradata_Exact (e->model, e->skinnum) : Mod_Extradata (e->model)))->numjoints);
+		if (e->model != cl.worldmodel && !ragdoll)
 			R_RotateForEntityScale (model_matrix, lerped_origin, lerped_angles, R_EntityModelScale (e));
 
 		// For alias models, apply scale_origin translation and scale

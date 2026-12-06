@@ -10,7 +10,8 @@ loop variables before a `for` loop. `bool` is represented by a QuakeC float.
 Vector members use QuakeC's `_x`, `_y`, `_z` spelling, such as `position_z`.
 `sin`, `sqrt`, and standard id1 QuakeC builtins such as `setorigin` are
 available. Arrays, structures, classes, and switch statements are not yet
-supported. The FTEQCC compilation step checks expression and function types;
+supported; [components](#components) are the way to keep a record for an
+entity. The FTEQCC compilation step checks expression and function types;
 its diagnostics point back to the `.qs` source.
 
 For maps with a `_quiver_script` property, `void quiver_map_start()` is called
@@ -18,10 +19,165 @@ once after a fresh map starts and `void quiver_map_tick(float tick_time)` runs
 once per server physics tick. Both callbacks are optional. Loading a save
 restores game state without running the start callback again.
 
-The ripple example is `Misc/scripts/ecs_ripple.qs`. Each server tick the
-engine calls `quiver_ripple_tick(entity target, float tick_time)` for each
-stress entity. The callback receives the actual authoritative entity, and
-`setorigin` updates it. The script must retain that signature for this demo.
+## Systems
+
+A script declares a *system* with the entity it is given, optionally the
+tick's time, and the components an entity must have for the system to be
+given it:
+
+```c
+system ripple(entity target, float tick_time) with RippleMarker {
+    vector position = target.origin;
+    position_z = 160.0 + 24.0 * sin(tick_time);
+    setorigin(target, position);
+}
+```
+
+The engine calls the body once each server physics tick for every entity
+that has all the components after `with` and none of those after `without`;
+both lists are optional, and are names divided by commas, at most eight each.
+`system name(entity e)` is the form without the time. Inside the body the
+entity is also `self` and the time is also `time`. A system is an ordinary
+function in the compiled game code, and the script may call it itself. The
+words `system`, `with` and `without` mean something only in a declaration at
+the top level of a script. Systems, the order they run in and what may be
+done inside one are described in [Entity-component system](ecs.md).
+
+## Components
+
+A script declares a *component*: a small record that some entities have,
+kept by the engine's ECS instead of in the entity's fields.
+
+```c
+component Spin {
+    float turns;
+    vector axis;
+    entity partner;
+    bool fast;
+}
+component Frozen { }        // no fields: a tag
+
+system setup(entity e) with RippleMarker without Spin {
+    ecs_add(e, Spin);       // every field starts at zero
+    e->Spin.axis = '0 0 1';
+    e->Spin.partner = e;
+}
+
+system spin(entity e, float t) with Spin without Frozen {
+    e->Spin.turns += 1;
+    e->Spin.axis_z = t;
+    if (e->Spin.turns > 100) { ecs_add(e, Frozen); }
+}
+```
+
+Fields are `float`, `bool`, `vector` or `entity`; there are no string
+fields. `e->Name.field` reads a field and, at the start of a statement,
+assigns one, with `=`, `+=`, `-=`, `*=` or `/=`. A vector field's parts are
+`field_x`, `field_y` and `field_z`, as for a vector variable. The entity
+before `->` is a single name (`e`, `self`, `other`), so for
+`self.enemy->Spin.turns` put the entity in a variable first; one field is
+assigned in a statement, and an assignment is a statement of its own, not
+part of a condition. `ecs_add(e, Name)`, `ecs_remove(e, Name)` and
+`ecs_has(e, Name)` give, take and test for a component. Using a field of a
+component the entity does not have stops the game with an error that says
+which entity and which component, so test with `ecs_has`, or let a system's
+`with` guarantee it.
+
+A component's name is a global variable in the compiled game code (it holds
+the component's number), so it must not be the name of anything else there:
+`touch`, `use` and `think`, for instance, are entity fields of the standard
+game code, and cannot be a component's or a system's name. Components are
+saved with the game. How they are stored and what they cost is in
+[Entity-component system](ecs.md).
+
+The ripple example is `Misc/scripts/ecs_ripple.qs`: one system, given every
+ripple marker of the stress levels. It receives the actual authoritative
+entity, and `setorigin` updates it. Game code built before systems existed,
+with a `quiver_ripple_tick(entity target, float tick_time)` function and no
+systems of its own, still works: the engine runs that function as a system
+over the ripple markers.
+
+## Story and events
+
+A name that begins with `$` is a number the [story](dialogue.md#the-story)
+remembers: it is kept across levels and in saved games, and the dialogue files
+read and change the same numbers. For a script's own variables of other kinds,
+see [Between levels](#between-levels).
+
+```c
+if ($trust >= 3) { $door_open = 1; }
+$visits += 1;
+```
+
+`$name` may be read anywhere in a function and set with `=`, `+=`, `-=`, `*=`
+and `/=` as a statement of its own. It cannot be used outside a function.
+
+`on name { ... }` is what happens when a dialogue reaches `@ name`, or, for
+`dialogue_start` and `dialogue_end`, when a talk begins and ends. In it `self`
+is the player and `other` is whom they talk with.
+
+```c
+on door_opens {
+    entity door = find(world, targetname, "bedroom_door");
+    if (door != world) { remove(door); }
+}
+```
+
+`dialogue_start`, `dialogue_active`, `dialogue_end`, `story_get` and
+`story_set` are described in [dialogue.md](dialogue.md#game-code), and
+`character_tell` and `character_name`, for people built from parts, in
+[characters.md](characters.md#in-a-game).
+
+## Between levels
+
+A level change (`changelevel`) loads the game code afresh, so an ordinary
+variable begins the next level as it was declared, and every entity of the
+old level is gone. What is marked `persist` goes along.
+
+```c
+persist float day = 1;          // 1 in a new game
+persist string came_from = "home";
+persist vector last_seen;
+persist bool told;
+
+persist component Purse { float coins; }
+
+void quiver_map_start() { day += 1; }
+```
+
+A `persist` variable is a `float`, `bool`, `vector` or `string`, declared on
+its own outside any function, with or without a value to begin a new game
+with. Code uses it like any other variable. In the next level it is what it
+was when the last one was left, from before the first entity of the new level
+is spawned. An `entity` cannot be `persist`: none of them come along.
+
+A `persist component` stays on a player: one who has it when a level is left
+has it in the next, with its fields as they were, before the game code is
+told the player has arrived. An `entity` field comes through as `world`. On
+anything but a player the component goes with its entity, like any other.
+
+What is carried, together with the [story's numbers](#story-and-events), is
+what the next level begins with, and it is kept while that level lasts, as
+Quake keeps a player's weapons and health:
+
+- `restart` (and dying, in a game with no saved game to go back to) begins
+  the level again as it was entered: `persist` variables, kept components and
+  the story are as they were on arrival, not as they were a moment ago.
+- A saved game holds the variables and components as they are, and also what
+  the level was entered with, so the same is true after a load.
+- `map`, which starts a new game, begins with nothing carried.
+
+`carried` in the console lists what the running level was entered with.
+
+Under this the engine has seven builtins that other QuakeC can use directly;
+`sv_carry.h` describes them. QuiverScript writes the calls: a function
+`quiver_persist_save` the engine runs as a level is left, which hands over
+each variable, and lines that take each back as the game code is loaded.
+
+Saved games hold every script variable, `persist` or not, including vectors
+and those declared with a value.
+
+## Building
 
 A normal Meson build produces `build/quiverscript`, `build/fteqcc`, a staged
 `build/id1-quakec` source directory, and `build/quiver_ripple/progs.dat`. GNU
@@ -34,6 +190,13 @@ build/quiverscript build --script "$PWD/Misc/scripts/ecs_ripple.qs" \
   --game-dir "$PWD/build/my_script_game" \
   --qcc "$PWD/build/fteqcc" --qc-source "$PWD/build/id1-quakec"
 ```
+
+The game code is compiled with FTEQCC's optimisations off except four that
+leave fewer instructions to run and that FTEQCC itself has on by default
+(`-O0 -Ot -Oi -Op -Oa`): an assignment in one instruction instead of two,
+`if (!x)` in one, a float parameter passed as one float, and arithmetic on
+constants done by the compiler. The ones that strip names from the compiled
+file stay off, so error messages and `edict` listings read as before.
 
 The generated `quiverscript/generated.qc` is retained in the package for
 inspection. A failed transpilation or QuakeC compile does not replace an

@@ -9,7 +9,7 @@
 int glwidth = 640, glheight = 480;
 double realtime;
 static int mouse_x, mouse_y, count, selected = -1, actions, spawns;
-static int polygons;
+static int polygons, selection_tints;
 static qboolean tetrahedron;
 static qboolean crossing_faces;
 static qboolean clipping_face;
@@ -27,6 +27,7 @@ static qboolean fail_portal;
 static uint64_t sector_revision = 1;
 static int face_moves, vertex_moves, portal_links, portal_unlinks, materials;
 static int vertex_merges, merge_sector, merge_vertex;
+static int aligned_faces, aligned_count, aligned_sectors[8], aligned_faces_ids[8];
 static int knife_cuts, knife_sector, knife_face;
 static int test_prop_type, created_prop_type, created_props;
 static qboolean reject_prop_type;
@@ -42,7 +43,7 @@ static int crossing_count, crossing_outlines, clipped_count, depth_clears;
 static qboolean check_face_highlight;
 static int highlight_opaque_count, highlight_fill_count;
 static float highlight_second_x;
-static float camera_x, camera_y;
+static float camera_x, camera_y, camera_z;
 static vec3_t brush_mins, brush_maxs, spawn;
 static vec3_t test_points[8];
 static int test_point_count, test_point_selected = -1, test_point_moves, test_point_duplicates, test_point_removals;
@@ -51,6 +52,8 @@ static qboolean test_is_model[8];
 static int test_model_updates,test_model_bounds_reads,test_model_labels;
 static double test_light_colors[8][3];
 static int test_light_changes, test_light_swatches;
+static int checked_button_fills;
+static float checked_button_x;
 static qboolean test_light_reject;
 void VectorMA (const vec3_t a, float scale, const vec3_t b, vec3_t out)
 { for (int i = 0; i < 3; ++i) out[i] = a[i] + scale * b[i]; }
@@ -60,12 +63,19 @@ void CrossProduct (const vec3_t a, const vec3_t b, vec3_t out)
 { out[0] = a[1] * b[2] - a[2] * b[1]; out[1] = a[2] * b[0] - a[0] * b[2]; out[2] = a[0] * b[1] - a[1] * b[0]; }
 void IN_GetMousePos (int *x, int *y) { *x = mouse_x; *y = mouse_y; }
 void GL_SetCanvas (cb_context_t *cbx, canvastype canvas) { (void)cbx; (void)canvas; }
+static int model_view_rect[4];
 qboolean EditorModelPreview_Perspective (editor_model_view_t *view, int width, int height,
-	int top, int bottom, const vec3_t camera, const vec3_t forward, const vec3_t right, const vec3_t up, float focal)
-{ (void)width;(void)height;(void)top;(void)bottom;(void)camera;(void)forward;(void)right;(void)up;(void)focal;memset(view,0,sizeof(*view));return true; }
+	int left, int top, int right_edge, int bottom, const vec3_t camera, const vec3_t forward, const vec3_t right, const vec3_t up, float focal)
+{
+	(void)width;(void)height;(void)camera;(void)forward;(void)right;(void)up;(void)focal;memset(view,0,sizeof(*view));
+	model_view_rect[0]=left;model_view_rect[1]=top;model_view_rect[2]=right_edge;model_view_rect[3]=bottom;return true;
+}
 qboolean EditorModelPreview_Ortho (editor_model_view_t *view, int width, int height,
-	int top, int bottom, const vec3_t center, int horizontal, int vertical, int depth, float zoom)
-{ (void)width;(void)height;(void)top;(void)bottom;(void)center;(void)horizontal;(void)vertical;(void)depth;(void)zoom;memset(view,0,sizeof(*view));return true; }
+	int left, int top, int right, int bottom, const vec3_t center, int horizontal, int vertical, int depth, float zoom)
+{
+	(void)width;(void)height;(void)center;(void)horizontal;(void)vertical;(void)depth;(void)zoom;memset(view,0,sizeof(*view));
+	model_view_rect[0]=left;model_view_rect[1]=top;model_view_rect[2]=right;model_view_rect[3]=bottom;return true;
+}
 qboolean EditorModelPreview_Draw (cb_context_t *cbx, const editor_map_model_t *placement, const editor_model_view_t *view)
 { (void)cbx;(void)placement;(void)view;return true; }
 void GL_SetCanvasColor (float r, float g, float b, float a) { (void)r; (void)g; (void)b; (void)a; }
@@ -74,21 +84,89 @@ void Draw_FillRGBA (cb_context_t *cbx, float x, float y, float w, float h, float
 {
     (void)cbx; (void)x; (void)y; (void)w; (void)a;
     if (h==18 && fabsf(r-1.0f/255)<1e-6f && fabsf(g-64.0f/255)<1e-6f && b==1) ++test_light_swatches;
+    /* The retained-control theme's colour for a checked button. */
+    if (fabsf(r-0.30f)<2e-3f && fabsf(g-0.42f)<2e-3f && fabsf(b-0.58f)<2e-3f) { ++checked_button_fills; checked_button_x = x; }
 }
 void R_BindGraphicsPipeline (cb_context_t *cbx, graphics_pipeline_t pipeline) { (void)cbx; (void)pipeline; }
+/* Extents of what the scene draws: fills other than full-width window bands
+ * (the clear, header and footer), and depth-written polygons. */
+static qboolean track_scene;
+static float scene_fill_min[2], scene_fill_max[2], scene_poly_min[2], scene_poly_max[2];
+static int scene_fills, scene_polys;
+/* Vertical grid lines in the 2D views, by strength, since the count was last reset. */
+static int grid_lines, grid_strong_lines;
 void Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, float a)
-{ (void)cbx; (void)x; (void)y; (void)w; (void)h; (void)c; (void)a; }
-void Draw_String (cb_context_t *cbx, float x, float y, const char *str)
 {
-	(void)cbx; (void)x;
-	if(!strncmp(str,"progs/",6))++test_model_labels;
-	if (!strncmp (str, "CAM ", 4)) sscanf (str + 4, "%f %f", &camera_x, &camera_y);
-	if (y == 465) snprintf (footer_status, sizeof (footer_status), "%s", str);
+	(void)cbx;
+	if (c == 15 && w == 1 && h > 100) { if (a > 0.4f) ++grid_strong_lines; else ++grid_lines; }
+	if (!track_scene || (x == 0 && w == glwidth)) return;
+	++scene_fills;
+	scene_fill_min[0] = fminf (scene_fill_min[0], x); scene_fill_max[0] = fmaxf (scene_fill_max[0], x + w);
+	scene_fill_min[1] = fminf (scene_fill_min[1], y); scene_fill_max[1] = fmaxf (scene_fill_max[1], y + h);
 }
+/* Viewport text and the control tree both draw through the UI font. The
+ * stub is a fixed-pitch font: 6 pixels per glyph at any size, 12 high. */
+static int ui_text_draws, ui_text_clipped;
+static char ui_tooltip_text[64];
+/* Every string drawn since the count was last reset, for the shell tests. */
+static char ui_texts[96][96];
+static int ui_text_seen;
+static float ui_text_last_size;
+void Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *str, const float *clip, float r, float g, float b, float a)
+{
+	(void)cbx; (void)x; (void)r; (void)g; (void)b; (void)a;
+	++ui_text_draws; ui_text_last_size = size; if (clip) ++ui_text_clipped;
+	if (strstr (str, " View (")) snprintf (ui_tooltip_text, sizeof (ui_tooltip_text), "%s", str);
+	if (ui_text_seen < 96) snprintf (ui_texts[ui_text_seen++], sizeof (ui_texts[0]), "%s", str);
+	(void)y;
+	if(!strncmp(str,"progs/",6))++test_model_labels;
+}
+float Draw_UITextWidth (const char *text, size_t length, float size)
+{
+	(void)size; size_t glyphs = 0;
+	for (size_t i = 0; i < length; ++i) if (((unsigned char)text[i] & 0xc0) != 0x80) ++glyphs;
+	return 6.0f * glyphs;
+}
+float Draw_UILineHeight (float size) { (void)size; return 12; }
+/* The shell's status bar shows the editor's message and info line. The tests
+ * read both through the queries the status bar uses, after each draw. */
+static void RefreshStatus (void)
+{
+	char info[256]; EditorUI_GetInfo (info, sizeof (info));
+	if (!strncmp (info, "CAM ", 4)) sscanf (info + 4, "%f %f %f", &camera_x, &camera_y, &camera_z);
+	snprintf (footer_status, sizeof (footer_status), "%s", EditorUI_GetStatus ());
+}
+#define EditorUI_Draw(cbx) do { (EditorUI_Draw) (cbx); RefreshStatus (); } while (0)
+/* These tests' pointer positions were worked out for a scene between a
+ * 48-unit band at the top and a 32-unit band at the bottom, with no tool
+ * strip and a floating inspector. Pin the shell to that geometry; the shell
+ * tests cover the default one. */
+static const editor_chrome_t legacy_chrome = {48, 32, 0, 224, 1e9f};
 void Draw_EditorClearDepth (cb_context_t *cbx) { (void)cbx; ++depth_clears; }
+void Draw_UITexture (cb_context_t *cbx, struct gltexture_s *texture, float x, float y, float w, float h, const float *clip)
+{ (void)cbx; (void)texture; (void)x; (void)y; (void)w; (void)h; (void)clip; }
+void Draw_EditorPolygonColor (cb_context_t *cbx, const float (*xyz)[3], int n, const float rgba[4], qboolean depth_write)
+{ (void)cbx; (void)xyz; (void)n; (void)rgba; (void)depth_write; }
+void Draw_EditorWorldBegin (cb_context_t *cbx, const float projection[16], const int rect[4]) { (void)cbx; (void)projection; (void)rect; }
+void Draw_EditorWorldPolygon (cb_context_t *cbx, struct gltexture_s *texture, const float (*xyz)[3], const float (*st)[2], int n, const float rgb[3])
+{ (void)cbx; (void)texture; (void)xyz; (void)st; (void)n; (void)rgb; }
+void Draw_EditorWorldEnd (cb_context_t *cbx) { (void)cbx; }
 void Draw_EditorPolygonDepth (cb_context_t *cbx, const float (*xyz)[3], int n, int color, float alpha, qboolean depth_write)
 {
-	(void)cbx; (void)color; (void)alpha; assert (n >= 3); polygons++;
+	(void)cbx; (void)color; assert (n >= 3);
+	/* The translucent wash over a selected volume's faces is neither a face
+	 * nor an outline; the counts below are of those. */
+	if (!depth_write && alpha < 1) { ++selection_tints; return; }
+	polygons++;
+	if (track_scene)
+	{
+		++scene_polys;
+		for (int i = 0; i < n; ++i) for (int axis = 0; axis < 2; ++axis)
+		{
+			scene_poly_min[axis] = fminf (scene_poly_min[axis], xyz[i][axis]);
+			scene_poly_max[axis] = fmaxf (scene_poly_max[axis], xyz[i][axis]);
+		}
+	}
 	if (outline_fixture) { if (depth_write) ++outline_fills; else ++outline_lines; }
 	if (coincident_preview_scene && depth_write && n == 3 && coincident_preview_fills < 3)
 		coincident_preview_x[coincident_preview_fills++] = xyz[0][0];
@@ -394,6 +472,19 @@ static qboolean CoincidentFaceVertex (void *ctx, int sector, int face, int corne
 	 * source vertex differs in double precision. */
 	return sector < 2 && corner == 0;
 }
+static qboolean FaceAlignment (void *ctx, int sector, int face, double alignment[5])
+{
+	(void)ctx; (void)sector; (void)face;
+	for (int i = 0; i < 5; ++i) alignment[i] = i == 2 || i == 3 ? 1 : 0;
+	return true;
+}
+static qboolean SetFacesAlignment (void *ctx, const int *sectors, const int *faces, int count, const double alignment[5])
+{
+	(void)ctx; (void)alignment;
+	++aligned_faces; aligned_count = count;
+	for (int i = 0; i < count && i < 8; ++i) { aligned_sectors[i] = sectors[i]; aligned_faces_ids[i] = faces[i]; }
+	return true;
+}
 static qboolean MergeVertex (void *ctx, int sector, int vertex, int target_sector, int target_vertex)
 {
 	(void)ctx; assert (sector == 0 && vertex == 0);
@@ -556,6 +647,22 @@ static void TestFaceCycling (void)
 	coincident_faces = false; sector_document = false; selected = -1;
 	realtime = saved_time;
 }
+static void TestFaceAlignmentMulti (void)
+{
+	const double alignment[5] = {2, -4, 3, 0.5, 30};
+	sector_document = true; coincident_faces = false; crossing_faces = false;
+	clipping_face = false; outline_fixture = 2; snap_scene = false; coincident_preview_scene = false; count = 2;
+	EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE);
+	ResetFaceCycling ();
+	FaceClick (320, 260);
+	Click (K_CTRL, true); FaceClick (320, 220); Click (K_CTRL, false);
+	assert (EditorUI_CanAlignFace ());
+	aligned_faces = aligned_count = 0;
+	assert (EditorUI_SetFaceAlignment (alignment) && aligned_faces == 1 && aligned_count == 2);
+	assert (aligned_faces_ids[0] >= 0 && aligned_faces_ids[1] >= 0 && aligned_faces_ids[0] != aligned_faces_ids[1]);
+	EditorUI_SetActive (false); EditorUI_SetActive (true);
+	outline_fixture = 0; sector_document = false; selected = -1; aligned_count = 0;
+}
 static float DepthAt (const float p[3][3], float x, float y)
 {
 	float det = (p[1][1] - p[2][1]) * (p[0][0] - p[2][0]) + (p[2][0] - p[1][0]) * (p[0][1] - p[2][1]);
@@ -608,6 +715,21 @@ static void TestPerspectiveHandedness (void)
 	Mouse (360, 248); Click (K_MOUSE2, false); Click ('w', true);
 	realtime += 0.1; EditorUI_Update (); Click ('w', false); EditorUI_Draw (NULL);
 	assert (camera_x > 0 && camera_y < 0);
+	/* Forward and back follow the view direction, pitch included. Dragging the
+	 * mouse down by 100 pixels pitches the view down by half a radian. */
+	EditorUI_SetActive (false); EditorUI_Focus (origin); EditorUI_SetActive (true);
+	EditorUI_Draw (NULL); float start_x = camera_x, start_z = camera_z;
+	Mouse (320, 248); Click (K_MOUSE2, true); Mouse (320, 348); Click (K_MOUSE2, false);
+	Click ('w', true); realtime += 0.1; EditorUI_Update (); Click ('w', false); EditorUI_Draw (NULL);
+	/* 32 units along (cos 0.5, 0, -sin 0.5); the footer prints whole units. */
+	assert (fabsf (camera_x - start_x - 28) <= 1 && fabsf (camera_z - start_z + 15) <= 1 && fabsf (camera_y) <= 1);
+	Click ('s', true); realtime += 0.1; EditorUI_Update (); Click ('s', false); EditorUI_Draw (NULL);
+	assert (fabsf (camera_x - start_x) <= 1 && fabsf (camera_z - start_z) <= 1);
+	/* Strafing stays level, and Q/E move straight along world Z. */
+	Click ('d', true); realtime += 0.1; EditorUI_Update (); Click ('d', false); EditorUI_Draw (NULL);
+	assert (fabsf (camera_z - start_z) <= 1 && camera_y < -30);
+	Click ('e', true); realtime += 0.1; EditorUI_Update (); Click ('e', false); EditorUI_Draw (NULL);
+	assert (fabsf (camera_z - start_z - 32) <= 1 && fabsf (camera_x - start_x) <= 1);
 	EditorUI_SetActive (false); EditorUI_Focus (origin); EditorUI_SetActive (true);
 	realtime = old_time;
 }
@@ -776,7 +898,7 @@ static void TestPointEntities (editor_ui_adapter_t *base)
 	Mouse (320,248); Click ('h', true); Click ('h', false);
 	assert (test_point_count == 1 && test_point_selected == 0 && selected == -1);
 	assert (test_points[0][0] == 112 && test_points[0][1] == 0 && test_points[0][2] == 80);
-	Click (']', true); Click (']', false); assert (test_points[0][2] == 96 && test_point_moves == 1);
+	Click (K_PGUP, true); Click (K_PGUP, false); assert (test_points[0][2] == 96 && test_point_moves == 1);
 	/* The visible marker is selectable and drags in the 3D view plane. */
 	PointSelect (NULL, -1); Mouse (320,211); Click (K_MOUSE1, true); assert (test_point_selected == 0);
 	Mouse (357,211); Click (K_MOUSE1, false); assert (test_point_moves == 2 && test_points[0][1] == -16);
@@ -903,6 +1025,7 @@ static void TestModelProperties(editor_ui_adapter_t *base)
 }
 int main (void)
 {
+	EditorControls_SetChrome (&legacy_chrome);
 	editor_ui_adapter_t api = {0};
 	api.brush_count = BrushCount; api.brush_bounds = Bounds; api.selected = Selected; api.select = Select;
 	api.brush_face_count = FaceCount; api.brush_face_vertices = FaceVertices;
@@ -912,6 +1035,8 @@ int main (void)
 	api.sector_move_face = MoveFace; api.sector_vertex_count = SectorVertexCount; api.sector_vertex = SectorVertex;
 	api.sector_set_vertex = SetVertex; api.sector_link_portal = LinkPortal; api.sector_unlink_portal = UnlinkPortal;
 	api.sector_merge_vertex = MergeVertex;
+	api.sector_face_alignment = FaceAlignment;
+	api.sector_set_faces_alignment = SetFacesAlignment;
 	api.sector_same_vertex = SameVertex;
 	api.sector_source_face_vertices = SourceFaceVertices; api.sector_knife = KnifeCut;
 	api.sector_apply_material = ApplyMaterial;
@@ -921,6 +1046,7 @@ int main (void)
 	crossing_faces = true; crossing_count = crossing_outlines = 0; count = 2; selected = 0;
 	EditorUI_Draw (NULL);
 	assert (crossing_count == 2 && crossing_outlines == 3 && depth_clears == 1);
+	assert (selection_tints == 1); /* the selected one of the two faces */
 	/* At yaw zero the point with negative Y must project to screen right. */
 	assert (crossing_polygons[0][0][0] > glwidth * 0.5f);
 	assert (DepthAt (crossing_polygons[0], 270, 300) < DepthAt (crossing_polygons[1], 270, 300));
@@ -955,6 +1081,7 @@ int main (void)
 	assert (vertex_moves == 1 && moved_vertex[1] != -25);
 	Click ('v', true); Click ('v', false); sector_document = false;
 	TestFaceCycling ();
+	TestFaceAlignmentMulti ();
 	TestVertexSnapping ();
 	TestKnife ();
 	TestPerspectiveHandedness ();
@@ -1041,7 +1168,7 @@ int main (void)
 		assert (brush_mins[0] == 16 && brush_maxs[0] == 48 && brush_mins[1] == 3);
 		VectorCopy (saved_mins, brush_mins); VectorCopy (saved_maxs, brush_maxs);
 	}
-	Click (K_SHIFT, true); Click (']', true); Click (K_SHIFT, false);
+	Click (K_SHIFT, true); Click (K_PGUP, true); Click (K_SHIFT, false);
 	assert (brush_maxs[2] == 80 && brush_mins[2] == -64);
 	Mouse (320, 248); Click ('p', true); assert (spawns == 1 && spawn[2] == 32);
 	Click (K_CTRL, true); Click ('s', true); Click ('p', true); Click (K_CTRL, false);

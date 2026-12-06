@@ -67,21 +67,26 @@ void main() {
     }
     float gain=rcLighting.bounce_parameters.x;
     bool gi=(rcLighting.counts.w&8u)==0u || isnan(gain) || isinf(gain) || gain>0.0;
-    bool gaussian=rcLighting.receiver_filter.x>0.0;
+    /* Split cascades write indirect at every receiver texel and blur in their
+     * own probe spacing; every other mode keeps the probe field's controls. */
+    bool split=rcLighting.split_parameters.y>0.0 && rcLighting.split_parameters.x>0.0;
+    float indirectSpacing=split?rcLighting.split_parameters.x:rcLevels[0].origin_spacing.w;
+    float indirectStrength=split?rcLighting.split_parameters.y:rcLighting.receiver_filter.x;
+    bool gaussian=indirectStrength>0.0;
     bool shadows=rcLighting.shadow_parameters.x>0.5 && rcLighting.shadow_parameters.w>0.0 && rcLighting.receiver_filter.w>0.0;
     bool minimumLights=(rcLighting.counts.w&128u)!=0u;
     uint fields=(gi && gaussian?2u:0u)|(shadows?(minimumLights?5u:1u):0u);
     /* All lanes must reach both shared barriers, including the last partial
      * workgroup. Copy and Gaussian-zero passes do not populate the cache. */
     if(fields!=0u) RC_TextureAxisLoadFields(base,line,vertical,extent,fields,
-        RC_AxisSupport(rcLevels[0].origin_spacing.w,rcLighting.receiver_filter.x),
+        RC_AxisSupport(indirectSpacing,indirectStrength),
         RC_AxisSupport(rcLighting.receiver_filter.w,rcLighting.shadow_parameters.w));
     if(any(greaterThanEqual(p,extent))) return;
     vec3 indirect=vec3(0);
     bool i=false;
     if(vertical && !(gi && gaussian)) imageStore(resolvedIndirect,p,texelFetch(sourceIndirect,p,0));
     else {
-        if(gi) i=gaussian?RC_TextureFilterAxis(p,extent,base,line,vertical,indirect):RC_TextureFilterIndirect(p,extent,indirect);
+        if(gi) i=gaussian?RC_TextureFilterAxis(p,extent,base,line,vertical,indirectSpacing,indirectStrength,indirect):RC_TextureFilterIndirect(p,extent,indirect);
         imageStore(resolvedIndirect,p,vec4(i?indirect:vec3(0),i?1:0));
     }
     /* Every three-pass path swaps all fields. GI-only V/copy preserve H's

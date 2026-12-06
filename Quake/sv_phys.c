@@ -22,6 +22,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_phys.c
 
 #include "quakedef.h"
+#include "sv_stance.h"
+#include "sv_dialogue.h"
+#include "sv_character.h"
+#include "sv_mannequin.h"
+#include "sv_humanoid.h"
 
 /*
 
@@ -2313,10 +2318,17 @@ static void SV_Physics_Client (edict_t *ent, int num)
 		break;
 
 	case MOVETYPE_WALK:
-		if (!SV_RunThink (ent))
+	{
+		/* What the player's own code does now, firing a nailgun say, it
+		 * does from where the player leans to. */
+		SV_Stance_Shift (ent, true);
+		const qboolean lives = SV_RunThink (ent);
+		if (lives) SV_Stance_Shift (ent, false);
+		if (!lives)
 			goto done;
 		SV_Physics_ClientWalk (ent, &move_frame);
 		break;
+	}
 
 	case MOVETYPE_TOSS:
 	case MOVETYPE_BOUNCE:
@@ -2351,7 +2363,9 @@ static void SV_Physics_Client (edict_t *ent, int num)
 
 	pr_global_struct->time = qcvm->time;
 	pr_global_struct->self = EDICT_TO_PROG (ent);
+	SV_Stance_Shift (ent, true);
 	PR_ExecuteProgram (pr_global_struct->PlayerPostThink);
+	SV_Stance_Shift (ent, false);
 
 	forceunderwater = !wasunderwater && ent->v.waterlevel >= 3;
 	if (forceunderwater != ent->forcewater)
@@ -2647,8 +2661,14 @@ void SV_Physics (void)
 		ED_ECSReconcile ();
 
 	/* Map scripts run on the server once per live physics tick, including
-	 * nonstandard physics modes. Startup settling and client QC are excluded. */
+	 * nonstandard physics modes. Startup settling and client QC are excluded.
+	 * What a player who is talking has pressed is taken first: a number that
+	 * answers is not also a weapon chosen. */
+	SV_Dialogue_Tick ();
+	SV_Character_Tick ();
 	SV_QuiverMapTick ();
+	SV_Mannequin_Tick (host_frametime);
+	SV_Humanoid_Tick (host_frametime);
 
 	if (physics_mode)
 		SV_BeginPusherSupportFrame ();

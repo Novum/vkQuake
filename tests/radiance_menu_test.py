@@ -55,7 +55,8 @@ typedef struct {const char *name, *string; int flags; float value;} cvar_t;
 ''' + radiance_decl.group() + r'''
 static cvar_t vid_palettize, vid_filter, scr_guifilter, host_maxfps, vid_fsaamode, vid_anisotropic;
 static cvar_t r_waterwarp, r_oit, r_enhancedmodels, r_lerpmodels, r_lerpmove, r_lerpturn;
-static cvar_t r_softparticles, r_rtshadows, r_ssao;
+static cvar_t r_softparticles, r_rtshadows, r_ssao, r_tent;
+#define countof(x) (sizeof (x) / sizeof ((x)[0]))
 static struct {float value;} vid_gamma, vid_contrast, scr_fov;
 static struct {bool ray_query, screen_effects_sops, ssao_broken; struct {bool sampleRateShading;} device_features;} vulkan_globals;
 static struct {bool active;} radiance_stats;
@@ -70,7 +71,7 @@ static void M_GraphicsOptions_ChooseNextAASamples(int dir) {(void)dir;}
 static void M_GraphicsOptions_ChooseNextParticles(int dir) {(void)dir;}
 static float M_GetSliderPos(float a,float b,float c,int d,int e,float f,int g,float h,float i)
 {(void)a;(void)b;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;return c;}
-''' + enum_source + '\n' + function(menu, 'M_GraphicsOptions_NumItems') + '\n' + function(menu, 'M_GraphicsOptions_AdjustSliders') + '\n' + function(runtime, 'R_RadianceActive') + '\n' + function(runtime, 'R_RadianceMenuStatus') + r'''
+''' + enum_source + '\n' + function(menu, 'M_GraphicsOptions_NumItems') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextTentScale') + '\n' + function(menu, 'M_GraphicsOptions_ChooseNextAAMode') + '\n' + function(menu, 'M_GraphicsOptions_AdjustSliders') + '\n' + function(runtime, 'R_RadianceActive') + '\n' + function(runtime, 'R_RadianceMenuStatus') + r'''
 int main(void)
 {
     assert(r_radiance.flags & CVAR_ARCHIVE);
@@ -106,7 +107,23 @@ int main(void)
             M_GraphicsOptions_AdjustSliders(1,0); assert(last_changed==&r_ssao);
         }
     }
-    puts("PASS: radiance menu toggle, archived default, status and optional-row indexing");
+    /* The row that has how edges are smoothed goes round multisampling, supersampling where the device can, and the
+     * tent in place of both; with the tent, the row that has the number of samples has the picture's size. */
+    for (int can = 0; can != 2; ++can) {
+        vulkan_globals.device_features.sampleRateShading = can;
+        r_tent.value=0; vid_fsaamode.value=0; graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_MODE;
+        if (can) { M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==0 && vid_fsaamode.value==1); }
+        M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==2);
+        graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_SAMPLES;
+        M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==3);
+        M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==1.5f);
+        M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==3);
+        graphics_options_cursor=GRAPHICS_OPT_ANTIALIASING_MODE;
+        M_GraphicsOptions_AdjustSliders(1,0); assert(r_tent.value==0 && vid_fsaamode.value==0);
+        M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==2);
+        M_GraphicsOptions_AdjustSliders(-1,0); assert(r_tent.value==0 && vid_fsaamode.value==can);
+    }
+    puts("PASS: radiance menu toggle, archived default, status and optional-row indexing; the tent on the rows for smoothing edges");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='quiver-radiance-menu-') as tmp:

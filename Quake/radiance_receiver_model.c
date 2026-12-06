@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <string.h>
 
-typedef struct { float constants[20]; uint32_t token; } model_push_t;
-_Static_assert(offsetof(model_push_t,token)==80 && sizeof(model_push_t)==84,"model receiver push ABI");
+typedef struct { float constants[20]; uint32_t token, flags; } model_push_t;
+_Static_assert(offsetof(model_push_t,token)==80 && offsetof(model_push_t,flags)==84 && sizeof(model_push_t)==88,"model receiver push ABI");
 static rc_receiver_model_capture_t *captures[RC_RECEIVER_MODEL_CAPTURE_SLOTS];
 void RCReceiverModelCapture_Reset(void) { memset(captures,0,sizeof(captures)); }
 bool RCReceiverModelCapture_Install(uint32_t slot,rc_receiver_model_capture_t *capture)
@@ -81,11 +81,12 @@ uint64_t RCReceiverModel_Fingerprint(const rc_receiver_model_snapshot_t *snapsho
 		const rc_receiver_model_draw_t *d=&snapshot->draws[i];
 #define HASH(v) hash=hash_bytes(hash,&(v),sizeof(v))
 		HASH(d->vertices);HASH(d->vertex_offsets);HASH(d->index_buffer);HASH(d->index_offset);HASH(d->sets);
-		HASH(d->lighting_set);HASH(d->fallback_pipeline);HASH(d->fallback_layout);HASH(d->constants);HASH(d->alpha);
+		HASH(d->lighting_set);HASH(d->material_set);HASH(d->fallback_pipeline);HASH(d->fallback_layout);HASH(d->constants);HASH(d->alpha);
 		HASH(d->kind);HASH(d->token);HASH(d->vertex_count);HASH(d->set_count);HASH(d->uniform_offset);HASH(d->shader_flags);
 		HASH(d->index_count);HASH(d->first_index);HASH(d->vertex_offset);
 		unsigned char alpha=d->alpha_test;HASH(alpha);
 		unsigned char eligible=d->reuse_eligible;HASH(eligible);
+		unsigned char sided=d->two_sided;HASH(sided);
 #undef HASH
 	}
 	return hash;
@@ -113,6 +114,7 @@ void RCReceiverModel_Record(VkCommandBuffer command,const rc_receiver_model_pipe
 		if(!forward && !d->reuse_eligible)continue;
 		VkPipelineLayout layout=d->reuse_eligible?p->layouts[d->kind?1:0]:d->fallback_layout;
 		model_push_t push;memcpy(push.constants,d->constants,sizeof(push.constants));push.token=d->token;
+		push.flags=d->two_sided?1u:0u;
 		VkPipeline pipeline=d->reuse_eligible?(forward?p->forward[d->kind][d->alpha_test]:p->prepass[d->kind][d->alpha_test]):d->fallback_pipeline;
 		vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
 		vkCmdBindVertexBuffers(command,0,d->vertex_count,d->vertices,d->vertex_offsets);
@@ -121,12 +123,15 @@ void RCReceiverModel_Record(VkCommandBuffer command,const rc_receiver_model_pipe
 		if(forward) {
 			vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,5,1,&d->lighting_set,0,NULL);
 			if(d->reuse_eligible)vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,6,1,&reuse,0,NULL);
+			if(d->material_set)vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,d->reuse_eligible?7:6,1,&d->material_set,0,NULL);
 		}
 		vkCmdPushConstants(command,layout,VK_SHADER_STAGE_ALL_GRAPHICS,0,d->reuse_eligible?sizeof(push):sizeof(d->constants),&push);
 		vkCmdDrawIndexed(command,d->index_count,1,d->first_index,d->vertex_offset,0);
 	}
 }
 
+static VkDescriptorSetLayout material_layout;
+void RCReceiverModelPipelines_SetMaterialLayout(VkDescriptorSetLayout layout) { material_layout=layout; }
 void RCReceiverModelPipelines_Destroy(rc_receiver_model_pipelines_t *p)
 {
 	if(!p || !p->device)return;
@@ -171,12 +176,12 @@ bool RCReceiverModelPipelines_Create(rc_receiver_model_pipelines_t *out,VkDevice
 		if(vkCreateDescriptorSetLayout(device,&empty,NULL,&p.empty_layout)!=VK_SUCCESS || !p.empty_layout)goto failed;
 	}
 	for(unsigned kind=0;kind<2;++kind) {
-		VkDescriptorSetLayout sets[7];memcpy(sets,model[kind],5*sizeof(*sets));
+		VkDescriptorSetLayout sets[8];memcpy(sets,model[kind],5*sizeof(*sets));
 		if(kind==0 && !sets[4])sets[4]=p.empty_layout;
-		sets[5]=lighting;sets[6]=receiver;
+		sets[5]=lighting;sets[6]=receiver;sets[7]=material_layout;
 		VkPushConstantRange range={VK_SHADER_STAGE_ALL_GRAPHICS,0,88};
 		VkPipelineLayoutCreateInfo info={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-			.setLayoutCount=7,.pSetLayouts=sets,.pushConstantRangeCount=1,.pPushConstantRanges=&range};
+			.setLayoutCount=material_layout?8:7,.pSetLayouts=sets,.pushConstantRangeCount=1,.pPushConstantRanges=&range};
 		if(vkCreatePipelineLayout(device,&info,NULL,&p.layouts[kind])!=VK_SUCCESS || !p.layouts[kind])goto failed;
 	}
 	for(unsigned kind=0;kind<3;++kind)for(unsigned cutout=0;cutout<2;++cutout) {

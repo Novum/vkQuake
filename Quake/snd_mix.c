@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // snd_mix.c -- portable code to mix sounds for snd_dma.c
 
 #include "quakedef.h"
+#include "snd_spatial.h"
 
 #define PAINTBUFFER_SIZE 2048
 static portable_samplepair_t paintbuffer[PAINTBUFFER_SIZE];
@@ -433,6 +434,171 @@ static void SND_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int endtime, 
 
 extern cvar_t snd_pauselooping;
 
+/* What is done to the paint buffer once every channel is in it, up to `end`: it is kept within range, filtered, the music is
+ * added, and it is sent on. */
+static void S_FinishPaint (int end)
+{
+	int i;
+
+	// clip each sample to 0dB, then reduce by 6dB (to leave some headroom for
+	// the lowpass filter and the music). the lowpass will smooth out the
+	// clipping
+	for (i = 0; i < end - paintedtime; i++)
+	{
+		paintbuffer[i].left = CLAMP (-32768 * 256, paintbuffer[i].left, 32767 * 256) / 2;
+		paintbuffer[i].right = CLAMP (-32768 * 256, paintbuffer[i].right, 32767 * 256) / 2;
+	}
+
+	// apply a lowpass filter
+	if (sndspeed.value == 11025 && shm->speed == 44100)
+	{
+		static filter_t memory_l, memory_r;
+		S_LowpassFilter ((int *)paintbuffer, 2, end - paintedtime, &memory_l);
+		S_LowpassFilter (((int *)paintbuffer) + 1, 2, end - paintedtime, &memory_r);
+	}
+
+	S_UnderwaterFilter (end - paintedtime);
+	S_UpdateLevels (end - paintedtime);
+
+	// paint in the music
+	if (s_rawend >= paintedtime)
+	{ // copy from the streaming sound source
+		int s;
+		int stop;
+
+		stop = (end < s_rawend) ? end : s_rawend;
+
+		for (i = paintedtime; i < stop; i++)
+		{
+			s = i & (MAX_RAW_SAMPLES - 1);
+			// lower music by 6db to match sfx
+			paintbuffer[i - paintedtime].left += s_rawsamples[s].left / 2;
+			paintbuffer[i - paintedtime].right += s_rawsamples[s].right / 2;
+		}
+	}
+
+	// transfer out according to DMA format
+	S_TransferPaintBuffer (end);
+	paintedtime = end;
+}
+
+/* The next samples of a channel up to `end`, as numbers from -1 to 1, with the channel moved on by as many: round a loop if
+ * it has one, and stopped if it has come to its end, with silence after. */
+static void S_ChannelFrame (channel_t *ch, sfxcache_t *sc, float *out, int end)
+{
+	int ltime = paintedtime, filled = 0;
+	while (ltime < end && ch->sfx)
+	{
+		const int count = (ch->end < end ? ch->end : end) - ltime;
+		if (count > 0)
+		{
+			if (sc->width == 1)
+			{
+				const signed char *sfx = (const signed char *)sc->data + ch->pos;
+				for (int i = 0; i < count; i++)
+					out[filled + i] = (float)sfx[i] * (1.0f / 128.0f);
+			}
+			else
+			{
+				const signed short *sfx = (const signed short *)sc->data + ch->pos;
+				for (int i = 0; i < count; i++)
+					out[filled + i] = (float)sfx[i] * (1.0f / 32768.0f);
+			}
+			ch->pos += count;
+			ltime += count;
+			filled += count;
+		}
+		if (ltime >= ch->end)
+		{
+			// if at end of loop, restart; a loop of no length is at its end
+			if (sc->loopstart >= 0 && sc->length > sc->loopstart)
+			{
+				ch->pos = sc->loopstart;
+				ch->end = ltime + sc->length - ch->pos;
+			}
+			else
+				ch->sfx = NULL;
+		}
+	}
+	for (; filled < end - paintedtime; filled++)
+		out[filled] = 0;
+}
+
+/* The channels mixed a frame at a time, each sound that has a place heard from where it is (snd_spatial.h): by two ears, past
+ * what is in its way, in the room the listener stands in. The listener's own sounds and the ambience of the place have no
+ * place, and are in both ears as they always were. Only whole frames are mixed: what is left over waits for the next time. */
+static void S_PaintPlaced (int endtime, qboolean pause_loops)
+{
+	static float left[SND_SPATIAL_FRAME], right[SND_SPATIAL_FRAME], bus[SND_SPATIAL_FRAME], mono[SND_SPATIAL_FRAME];
+	/* A channel at its loudest is its samples times 255 times the volume, in the paint buffer's numbers. */
+	const float to_paint = 32768.0f * 255.0f * sfxvolume.value;
+
+	while (paintedtime + SND_SPATIAL_FRAME <= endtime)
+	{
+		const int end = paintedtime + SND_SPATIAL_FRAME;
+		memset (left, 0, sizeof (left));
+		memset (right, 0, sizeof (right));
+		memset (bus, 0, sizeof (bus));
+
+		channel_t *ch = snd_channels;
+		for (int i = 0; i < total_channels; i++, ch++)
+		{
+			if (!ch->sfx)
+				continue;
+			const qboolean placed = i >= NUM_AMBIENTS && snd_channel_placed[i];
+			// one that cannot be heard is left where it is, as it always was
+			if (placed ? !(snd_channel_gain[i] > 0) : (!ch->leftvol && !ch->rightvol))
+				continue;
+			sfxcache_t *sc = S_LoadSound (ch->sfx);
+			if (!sc)
+				continue;
+			if (sc->loopstart >= 0 && pause_loops)
+				continue;
+			if (snd_channel_began[i])
+			{
+				SndSpatial_SourceBegan (i);
+				snd_channel_began[i] = 0;
+			}
+			S_ChannelFrame (ch, sc, mono, end);
+
+			if (placed)
+			{
+				const float gain = q_min (snd_channel_gain[i], 2.0f);
+				for (int k = 0; k < SND_SPATIAL_FRAME; k++)
+					mono[k] *= gain;
+				if (SndSpatial_Mix (i, mono, ch->origin, left, right, bus))
+					continue;
+				// more sounds at once than are given a place: this one is louder in one ear than the other, and that is all
+				const float l = gain > 0 ? (float)q_min (ch->leftvol, 255) / (255.0f * gain) : 0, r = gain > 0 ? (float)q_min (ch->rightvol, 255) / (255.0f * gain) : 0;
+				for (int k = 0; k < SND_SPATIAL_FRAME; k++)
+				{
+					left[k] += mono[k] * l;
+					right[k] += mono[k] * r;
+					bus[k] += mono[k];
+				}
+				continue;
+			}
+			const float l = (float)q_min (ch->leftvol, 255) * (1.0f / 255.0f), r = (float)q_min (ch->rightvol, 255) * (1.0f / 255.0f);
+			// the listener's own sounds ring in the room; the wind and the water of the place do not
+			const float rings = i >= NUM_AMBIENTS ? 0.5f * (l + r) : 0;
+			for (int k = 0; k < SND_SPATIAL_FRAME; k++)
+			{
+				left[k] += mono[k] * l;
+				right[k] += mono[k] * r;
+				bus[k] += mono[k] * rings;
+			}
+		}
+
+		SndSpatial_Reverb (bus, left, right);
+		for (int k = 0; k < SND_SPATIAL_FRAME; k++)
+		{
+			paintbuffer[k].left = (int)(CLAMP (-8.0f, left[k], 8.0f) * to_paint);
+			paintbuffer[k].right = (int)(CLAMP (-8.0f, right[k], 8.0f) * to_paint);
+		}
+		S_FinishPaint (end);
+	}
+}
+
 void S_PaintChannels (int endtime)
 {
 	int			i;
@@ -442,6 +608,12 @@ void S_PaintChannels (int endtime)
 	qboolean	pause_loops = snd_pauselooping.value && (cl.paused || (sv.active && svs.maxclients == 1 && key_dest != key_game));
 
 	snd_vol = sfxvolume.value * 256;
+
+	if (SndSpatial_Running () && shm->channels == 2)
+	{
+		S_PaintPlaced (endtime, pause_loops);
+		return;
+	}
 
 	while (paintedtime < endtime)
 	{
@@ -505,50 +677,7 @@ void S_PaintChannels (int endtime)
 			}
 		}
 
-		// clip each sample to 0dB, then reduce by 6dB (to leave some headroom for
-		// the lowpass filter and the music). the lowpass will smooth out the
-		// clipping
-		for (i = 0; i < end - paintedtime; i++)
-		{
-			paintbuffer[i].left = CLAMP (-32768 * 256, paintbuffer[i].left, 32767 * 256) / 2;
-			paintbuffer[i].right = CLAMP (-32768 * 256, paintbuffer[i].right, 32767 * 256) / 2;
-		}
-
-		// apply a lowpass filter
-		if (sndspeed.value == 11025 && shm->speed == 44100)
-		{
-			static filter_t memory_l, memory_r;
-			S_LowpassFilter ((int *)paintbuffer, 2, end - paintedtime, &memory_l);
-			S_LowpassFilter (((int *)paintbuffer) + 1, 2, end - paintedtime, &memory_r);
-		}
-
-		S_UnderwaterFilter (end - paintedtime);
-		S_UpdateLevels (end - paintedtime);
-
-		// paint in the music
-		if (s_rawend >= paintedtime)
-		{ // copy from the streaming sound source
-			int s;
-			int stop;
-
-			stop = (end < s_rawend) ? end : s_rawend;
-
-			for (i = paintedtime; i < stop; i++)
-			{
-				s = i & (MAX_RAW_SAMPLES - 1);
-				// lower music by 6db to match sfx
-				paintbuffer[i - paintedtime].left += s_rawsamples[s].left / 2;
-				paintbuffer[i - paintedtime].right += s_rawsamples[s].right / 2;
-			}
-			//	if (i != end)
-			//		Con_Printf ("partial stream\n");
-			//	else
-			//		Con_Printf ("full stream\n");
-		}
-
-		// transfer out according to DMA format
-		S_TransferPaintBuffer (end);
-		paintedtime = end;
+		S_FinishPaint (end);
 	}
 }
 

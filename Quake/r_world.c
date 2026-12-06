@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "atomics.h"
 #include "radiance_graphics.h"
+#include "openpbr.h"
 #include "radiance_receiver_capture.h"
 
 extern cvar_t gl_fullbrights;
@@ -1165,6 +1166,14 @@ static void R_FlushBatch (
 	cb_context_t *cbx, qboolean fullbright_enabled, qboolean alpha_test, qboolean alpha_blend, qboolean use_zbias, gltexture_t *lightmap_texture,
 	uint32_t *brushpasses)
 {
+	{
+		static bool flush_seen;
+		if (!flush_seen)
+		{
+			flush_seen = true;
+			Con_Printf ("Flush batch: indices=%d capture=%d\n", cbx->num_vbo_indices, cbx->receiver_world_capture != NULL);
+		}
+	}
 	if (cbx->num_vbo_indices > 0)
 	{
 		int pipeline_index =
@@ -1177,7 +1186,10 @@ static void R_FlushBatch (
 			pipeline = RCGraphics_WorldPipeline (radiance, cbx->subpass_type, cbx->pipeline_variant, pipeline_index);
 		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 		if (radiance)
+		{
 			RCGraphics_BindFrame (cbx);
+			RCGraphics_BindMaterial (cbx, cbx->openpbr_set);
+		}
 
 		float constant_factor = 0.0f, slope_factor = 0.0f;
 		if (use_zbias)
@@ -1219,6 +1231,8 @@ static void R_FlushBatch (
 			memcpy (draw.mvp, cbx->receiver_mvp ? cbx->receiver_mvp : vulkan_globals.view_projection_matrix, sizeof (draw.mvp));
 			material.lightmap_set = r_fullbright_cheatsafe ? greylightmap->descriptor_set : lightmap_texture->descriptor_set;
 			material.fullbright_set = cbx->receiver_fullbright; material.fullbright = fullbright_enabled;
+			/* The OpenPBR forward variants read set 7 for every draw. */
+			material.openpbr_set = !OpenPBR_Active () ? VK_NULL_HANDLE : cbx->openpbr_set ? cbx->openpbr_set : OpenPBR_TextureSet (NULL);
 			float fog[4]; Fog_GetColor (fog);
 			for (int i = 0; i < 3; ++i) material.fog_color[i] = CLAMP (0.0f, fog[i], 1.0f);
 			material.fog_density = Fog_GetDensity () / 64.0f; material.alpha = 1.0f;
@@ -1347,6 +1361,8 @@ void R_DrawTextureChains_Water (cb_context_t *cbx, qmodel_t *model, entity_t *en
 			int lastlightmap = -2;
 
 			gltexture_t *gl_texture = t->warpimage;
+			/* Liquids keep the default material: their warp image is no surface texture. */
+			cbx->openpbr_set = OpenPBR_TextureSet (NULL);
 			if (cbx->receiver_world_capture)
 			{
 				cbx->receiver_diffuse = r_lightmap_cheatsafe ? greytexture->descriptor_set : gl_texture->descriptor_set;
@@ -1442,12 +1458,13 @@ void R_DrawTextureChains_Multitexture (cb_context_t *cbx, qmodel_t *model, entit
 		R_ClearBatch (cbx);
 
 		lastlightmap = -1; // avoid compiler warning
-		alpha_test = t->type == TEXTYPE_CUTOUT;
+		alpha_test = t->type == TEXTYPE_CUTOUT || (t->gltexture && (t->gltexture->flags & TEXPREF_ALPHACUTOUT));
 		const qboolean is_decal = is_static && alpha_test;
 		const qboolean texture_zbias = use_zbias && !is_decal;
 
 		texture_t	*texture = R_TextureAnimation (t, ent_frame);
 		gltexture_t *gl_texture = texture->gltexture;
+		cbx->openpbr_set = OpenPBR_TextureSet (r_lightmap_cheatsafe ? NULL : gl_texture);
 		if (cbx->receiver_world_capture)
 		{
 			cbx->receiver_diffuse = r_lightmap_cheatsafe ? greytexture->descriptor_set : gl_texture->descriptor_set;

@@ -53,7 +53,11 @@ poll_result SDL_PollEvent(SDL_Event *event) {
     static int fd = -1, step = 0, action = 0, initialized = 0;
     if (!real_poll) { real_poll = dlsym(RTLD_NEXT, "SDL_PollEvent"); fd = atoi(getenv("BENCH_KEY_FD")); }
     int width = atoi(getenv("SMOKE_WIDTH")), height = atoi(getenv("SMOKE_HEIGHT"));
-    int cx = width / 2, cy = (height + 16) / 2;
+    /* The middle of the scene: the editor's menu bar, tool strip, docked
+     * inspector and status bar take 24, 68, 240 and 22 pixels. The window is
+     * sized (EDITOR_WINDOW below) so that the scene is 1280 by 640, which the
+     * gestures, and the 3D view's focal length, were written for. */
+    int cx = (68 + width - 240) / 2, cy = (24 + height - 22) / 2;
     if (!initialized) { mx = cx; my = cy; initialized = 1; }
     char signal;
     if (!step && read(fd, &signal, 1) == 1) { action = signal; step = 1; }
@@ -112,6 +116,10 @@ poll_result SDL_PollEvent(SDL_Event *event) {
 '''
 
 
+# A window whose scene, between the editor's bars and panels, is 1280 by 640.
+EDITOR_WINDOW = (1280 + 68 + 240, 640 + 24 + 22)
+
+
 def far_sector_source():
     """A standalone, normally serialized box sector at x=100000."""
     mins, maxs = (100000, 0, 0), (100128, 128, 128)
@@ -135,8 +143,8 @@ def main():
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--basedir', type=Path, required=True)
     parser.add_argument('--timeout', type=int, default=45)
-    parser.add_argument('--width', type=int, default=1280)
-    parser.add_argument('--height', type=int, default=720)
+    parser.add_argument('--width', type=int, default=EDITOR_WINDOW[0])
+    parser.add_argument('--height', type=int, default=EDITOR_WINDOW[1])
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--verify-selection', action='store_true',
                         help='capture X11 editor window and verify both overlapping faces are highlighted')
@@ -220,7 +228,7 @@ def main():
             first = selection_image('selected-first-face')
             gesture('lj')
             second = selection_image('selected-second-face')
-            center = (args.width // 2, (args.height + 16) // 2)
+            center = ((68 + args.width - 240) // 2, (24 + args.height - 22) // 2)
             outer = (center[0] - 300, center[1] - 150)
             if not is_highlight(first, *center) or not is_highlight(second, *center):
                 raise RuntimeError('selected coincident face is not visibly highlighted at the click point')

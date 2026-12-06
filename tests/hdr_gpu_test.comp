@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+// Light brighter than white, for a screen that can show it: Shaders/agx.glsl brings the light of a scene within
+// what such a screen has, and Shaders/hdr_output.glsl makes of that what the screen is sent.
+#include "agx.glsl"
+#include "hdr_output.glsl"
+
+layout (local_size_x = 1) in;
+layout (std430, set = 0, binding = 0) buffer Output
+{
+	vec4 result[];
+};
+
+const int	GREYS = 64;
+const float WHITE = 203.0, MOST = 1000.0, HEADROOM = MOST / WHITE;
+
+void main ()
+{
+	// Greys from a thousandth of white to fifty times white, four to a stop: as an ordinary screen is sent them, as
+	// one with headroom is, and as one with none to speak of is.
+	for (int i = 0; i < GREYS; ++i)
+	{
+		const float light = 0.001 * exp2 (float (i) * 0.25);
+		result[i] = vec4 (agx_display (vec3 (light), 0.0).g, agx_display_hdr (vec3 (light), 0.0, HEADROOM).g, agx_display_hdr (vec3 (light), 0.0, 1.0).g, light);
+	}
+	// A strong red, far brighter than white.
+	const vec3 red = vec3 (8.0, 0.4, 0.2);
+	result[GREYS] = vec4 (agx_display (red, 0.0), 0.0);
+	result[GREYS + 1] = vec4 (agx_display_hdr (red, 0.0, HEADROOM), 0.0);
+	result[GREYS + 2] = vec4 (agx_display_hdr (red, 1.0, HEADROOM), 0.0);
+	// What the screen is sent: for white, for an ordinary screen's red, for four times white as light, and for more than the screen is to be sent.
+	result[GREYS + 3] = vec4 (hdr10_signal (vec3 (1.0), WHITE, MOST), 0.0);
+	result[GREYS + 4] = vec4 (hdr10_signal (vec3 (1.0, 0.0, 0.0), WHITE, MOST), 0.0);
+	result[GREYS + 5] = vec4 (hdr10_signal (vec3 (pow (4.0, 1.0 / 2.2)), WHITE, MOST), 0.0);
+	result[GREYS + 6] = vec4 (hdr10_signal (vec3 (9.0), WHITE, MOST), 0.0);
+	result[GREYS + 7] = vec4 (hdr10_signal (vec3 (0.0), WHITE, MOST), 0.0);
+}

@@ -12,14 +12,20 @@ typedef struct {
 	VkBuffer vertices[3], index_buffer;
 	VkDeviceSize vertex_offsets[3], index_offset;
 	VkDescriptorSet sets[4], lighting_set;
+	/* OpenPBR material: set 7 of the receiver layouts, 6 of the fallback's.
+	 * VK_NULL_HANDLE when the pipelines read none. */
+	VkDescriptorSet material_set;
 	VkPipeline fallback_pipeline;
 	VkPipelineLayout fallback_layout;
-	float constants[20]; /* MVP, fog RGB, fog density; token is appended at80. */
+	float constants[20]; /* MVP, fog RGB, fog density; token and flags are appended at 80. */
 	float alpha;
 	uint32_t kind, token, vertex_count, set_count, uniform_offset, shader_flags;
 	uint32_t index_count, first_index;
 	int32_t vertex_offset;
 	bool alpha_test, reuse_eligible;
+	/* The material lets light through: the prepass marks its receivers, which
+	 * are then lit on both sides. */
+	bool two_sided;
 } rc_receiver_model_draw_t;
 typedef struct rc_receiver_model_capture_s {
 	uint64_t frame_serial;
@@ -76,6 +82,8 @@ bool RCReceiverModelPipelines_Create(rc_receiver_model_pipelines_t *out,VkDevice
 	VkRenderPass prepass,VkRenderPass forward,uint32_t subpass,
 	const VkGraphicsPipelineCreateInfo prepass_info[3][2],const VkGraphicsPipelineCreateInfo forward_info[3][2]);
 void RCReceiverModelPipelines_Destroy(rc_receiver_model_pipelines_t *pipelines);
+/* Optional set 7 of the layouts created afterwards (OpenPBR materials). */
+void RCReceiverModelPipelines_SetMaterialLayout(VkDescriptorSetLayout layout);
 bool RCReceiverModelAlternates_Create(rc_receiver_model_alternates_t *out,VkDevice device,VkCommandPool pool,
 	uint64_t serial,VkRenderPass pass,VkFramebuffer framebuffer,uint32_t subpass,
 	const rc_receiver_model_pipelines_t *pipelines,const rc_receiver_model_snapshot_t *snapshot,

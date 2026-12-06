@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "quakedef.h"
+#include "sv_stance.h"
 
 edict_t *sv_player;
 
@@ -42,6 +43,9 @@ static usercmd_t cmd;
 
 cvar_t sv_idealpitchscale = {"sv_idealpitchscale", "0.8", CVAR_NONE};
 cvar_t sv_altnoclip = {"sv_altnoclip", "1", CVAR_ARCHIVE_GAME}; // johnfitz
+/* The use key (+use) is button1 to game code, as Quake meant it to be. 0 for game code that keeps something of its
+ * own in that field. */
+cvar_t sv_use_button = {"sv_use_button", "1", CVAR_NONE};
 
 /*
 ===============
@@ -385,10 +389,14 @@ void SV_AirMove (void)
 
 	VectorCopy (wishvel, wishdir);
 	wishspeed = VectorNormalize (wishdir);
-	if (wishspeed > sv_maxspeed.value)
+	/* As fast as the player's wind and the way it holds itself allow. */
+	float most = sv_maxspeed.value;
+	const float pace = sv_player->v.movetype == MOVETYPE_WALK ? SV_Stance_MaxSpeed (host_client) : 0;
+	if (pace > 0 && pace < most) most = pace;
+	if (wishspeed > most)
 	{
-		VectorScale (wishvel, sv_maxspeed.value / wishspeed, wishvel);
-		wishspeed = sv_maxspeed.value;
+		VectorScale (wishvel, most / wishspeed, wishvel);
+		wishspeed = most;
 	}
 
 	if (sv_player->v.movetype == MOVETYPE_NOCLIP)
@@ -417,6 +425,8 @@ the angle fields specify an exact angular motion in degrees
 void SV_ClientThink (void)
 {
 	vec3_t v_angle;
+
+	SV_Stance_Think (host_client, sv_player, (float)host_frametime);
 
 	if (sv_player->v.movetype == MOVETYPE_NONE)
 		return;
@@ -528,8 +538,11 @@ void SV_ReadClientMove (usercmd_t *move)
 
 	// read buttons
 	host_client->edict->v.button0 = (buttonbits & 1) >> 0;
-	// button1 was meant to be 'use', but got reused by too many mods to get implemented now
+	// button1 was meant to be 'use', but got reused by too many mods: see sv_use_button
+	if (sv_use_button.value)
+		host_client->edict->v.button1 = (buttonbits & 4) >> 2;
 	host_client->edict->v.button2 = (buttonbits & 2) >> 1;
+	SV_Stance_Buttons (host_client, buttonbits);
 
 	if (newimpulse)
 		host_client->edict->v.impulse = newimpulse;
@@ -577,6 +590,12 @@ qboolean SV_ReadClientMessage (void)
 
 		case clc_stringcmd:
 			s = MSG_ReadString ();
+			if (!strncmp (s, "lean ", 5))
+			{
+				/* How far the player leans: not for the game's code or the console. */
+				SV_Stance_LeanCommand (host_client, s);
+				break;
+			}
 			if (q_strncasecmp (s, "spawn", 5) && q_strncasecmp (s, "begin", 5) && q_strncasecmp (s, "prespawn", 8) && qcvm->extfuncs.SV_ParseClientCommand)
 			{ // the spawn/begin/prespawn are because of numerous mods that disobey the rules.
 				// at a minimum, we must be able to join the server, so that we can see any sprints/bprints (because dprint sucks, yes there's proper ways

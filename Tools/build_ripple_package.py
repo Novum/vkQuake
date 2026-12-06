@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the packaged ripple demo without changing a user's game directory."""
+"""Build a packaged QuiverScript demo (the ripple, the chase) without changing a user's game directory."""
 import pathlib
 import subprocess
 import sys
@@ -13,4 +13,4 @@ result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOU
 if result.returncode:
     print(result.stdout, file=sys.stderr)
     sys.exit(result.returncode)
-stamp.write_text('QuiverScript ripple package built\n')
+stamp.write_text(f'QuiverScript package built from {script.name}\n')

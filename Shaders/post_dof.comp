@@ -1,0 +1,169 @@
+#version 460
+#extension GL_ARB_separate_shader_objects : enable
+#extension GL_ARB_shading_language_420pack : enable
+
+// Depth of field, as through an old lens: what is not at the distance the
+// lens is set to is out of focus, and each point of it is spread into a disc
+// the size of its being out of focus.
+//
+// The lens is a Helios 44-2, 58 millimetres wide open at f/2, and its discs
+// are not round away from the middle of the picture. The far rim of the lens
+// cuts a second circle off each, so that it is a cat's eye with its long
+// side across the line to the middle; it is squeezed along that line as
+// well; and its edge is brighter than its middle. Together the background
+// seems to turn about the middle of the picture.
+//
+// The picture is as a screen is sent it, with how far each point is from the
+// eye in its fourth part. Three steps. The distance the lens is set to goes
+// toward what is in the middle of the picture, as a lens's glass moves. The picture is made half its
+// size, as light: a point of light then covers enough of it to be found
+// from anywhere on its disc. And from that the picture out of focus is made,
+// at that size, to be laid over the picture by how far out of focus each
+// point is.
+
+layout (set = 0, binding = 0) uniform sampler2D scene; // the picture, or for the last step the picture at half its size
+layout (set = 0, binding = 1, rgba16f) uniform image2D target;
+layout (set = 0, binding = 2) uniform sampler2D lens_set_to; // one texel: the distance the lens is set to, as two parts to be added
+
+layout (push_constant) uniform PushConsts
+{
+	vec2  scene_texel; // one over the size of the picture, times how many of its points go to one of the target's along a side, over two
+	float aspect;	   // how many times as wide the picture is as it is high
+	float lens;		   // focal length squared over the stop and the height of the film, times the height of the target in texels: a disc's width in texels where that is 1
+	float focal;	   // the focal length, in the units distance is in
+	float most;		   // the widest a disc may be, as a radius in texels of the target
+	float swirl;	   // how much the discs are cut and squeezed away from the middle: 0 for round everywhere
+	float rim;		   // how much brighter a disc's edge is than its middle
+	float along;	   // how much of the way the lens goes this frame toward what it is to be set to: 1 for all of it
+	float fixed_at;	   // a distance the lens is kept at, or 0 for what is in the middle of the picture
+	float range;	   // what is this little out of focus is sharp: as a share of the distance, near enough
+	int	  step;		   // 0: the distance the lens is set to; 1: the picture at half its size, as light; 2: the picture out of focus. And 16 more for a lens that leaves what is nearer than it is set to sharp
+	int	  rings;	   // how many rings of places about a point are looked at: six in the first, twelve in the next, and so on
+}
+push_constants;
+
+const int FAR_ONLY = 16;
+const float NEAREST = 8.0;	   // nearer than this is the weapon in the hand, which is not out of focus
+const float FURTHEST = 60000.0; // the sky
+
+// The distance the lens is set to. A part of a picture holds a number to three figures and no more, and a lens
+// that goes a little of the way each frame would stop short of where it is going by a twentieth: so the distance
+// is kept as a round number and what is over.
+float lens_at (vec2 parts)
+{
+	return clamp (parts.x + parts.y, NEAREST, FURTHEST);
+}
+
+// How far out of focus a point at a distance is: the radius of its disc in texels of the target, less than 0 for one nearer than the lens is set to.
+float disc_of (float far, float set_to)
+{
+	if (far < NEAREST) return 0.0;
+	// A lens has some depth about the distance it is set to in which all is sharp: a thing has thickness, and is
+	// not to be in focus at its nearest point alone. What is far off is as far out of focus as without it.
+	const float out_by = 1.0 - set_to / far, range = clamp (push_constants.range, 0.0, 0.9);
+	const float width = push_constants.lens / max (set_to - push_constants.focal, push_constants.focal) * sign (out_by) * max (abs (out_by) - range, 0.0) / (1.0 - range);
+	// What is in front of what the lens is set to may be left as it is: only what is behind is then out of focus.
+	if (width < 0.0 && (push_constants.step & FAR_ONLY) != 0) return 0.0;
+	return clamp (width * 0.5, -push_constants.most, push_constants.most);
+}
+
+// How much of a disc's light a place gets: `at` is the place counted from the middle of the disc in radii, and the disc is of a point at `uv` of the picture.
+float shape_of (vec2 at, vec2 uv, bool behind)
+{
+	const vec2	from_middle = (uv - 0.5) * vec2 (push_constants.aspect, 1.0) * 2.0;
+	const float off = length (from_middle), field = clamp (off / 1.6, 0.0, 1.0) * push_constants.swirl;
+	const vec2	out_from = off > 1e-4 ? from_middle / off : vec2 (1.0, 0.0);
+	// Along the line to the middle of the picture, and across it. It is squeezed along the line.
+	const vec2	laid = vec2 (dot (at, out_from) / (1.0 - 0.3 * field), dot (at, vec2 (-out_from.y, out_from.x)));
+	const float out_to = length (laid);
+	float		much = 1.0 - smoothstep (0.82, 1.0, out_to);
+	// The second circle, shifted along the line: what is outside it is cut off.
+	much *= 1.0 - smoothstep (0.82, 1.0, length (laid + vec2 (0.9 * field, 0.0)));
+	// The edge of what is behind is brighter than its middle, in a thin line: a bubble.
+	if (behind) much *= 1.0 + push_constants.rim * smoothstep (0.62, 0.88, out_to);
+	return much;
+}
+
+vec4 read (vec2 uv)
+{
+	return textureLod (scene, uv, 0.0);
+}
+
+layout (local_size_x = 8, local_size_y = 8) in;
+void main ()
+{
+	const ivec2 at = ivec2 (gl_GlobalInvocationID.xy), size = imageSize (target);
+	if (any (greaterThanEqual (at, size))) return;
+	const int step = push_constants.step & 15;
+	if (step == 0)
+	{
+		// The nearest of what is at the middle of the picture, the weapon aside; and the lens goes toward that, quickly.
+		const float was = lens_at (imageLoad (target, at).rg);
+		float		wanted = FURTHEST;
+		for (int i = 0; i < 9; ++i)
+		{
+			const vec2	uv = vec2 (0.5) + vec2 (float (i % 3) - 1.0, float (i / 3) - 1.0) * push_constants.scene_texel * 4.0;
+			const float far = textureLod (scene, uv, 0.0).a;
+			if (far >= NEAREST) wanted = min (wanted, far);
+		}
+		if (push_constants.fixed_at > 0.0) wanted = push_constants.fixed_at;
+		// A lens is brought to a distance by moving its glass, and how far the glass has to move goes by one over
+		// the distance: so that is what goes toward what is wanted, and not the distance. What is being looked
+		// at then comes into focus at the same rate whether it is nearer than the lens was set to or further:
+		// how far out of focus a thing is goes by one over the distance too.
+		const float now = clamp (1.0 / mix (1.0 / was, 1.0 / wanted, clamp (push_constants.along, 0.0, 1.0)), NEAREST, FURTHEST);
+		// The round number has nine figures of two, which the picture's part holds as it is.
+		const float one = exp2 (floor (log2 (now)) - 8.0), round_part = floor (now / one) * one;
+		imageStore (target, at, vec4 (round_part, now - round_part, 0.0, 0.0));
+		return;
+	}
+	const vec2 uv = (vec2 (at) + 0.5) / vec2 (size), texel = 1.0 / vec2 (size);
+	if (step == 1)
+	{
+		// Four points of the picture to one, as light; and as far as the nearest of them, so that the edge of what is in front stays its edge.
+		vec3  light = vec3 (0.0);
+		float far = FURTHEST;
+		for (int i = 0; i < 4; ++i)
+		{
+			const vec4 point = textureLod (scene, uv + (vec2 (float (i & 1), float (i >> 1)) - 0.5) * push_constants.scene_texel, 0.0); // each between four points
+			light += pow (max (point.rgb, vec3 (0.0)), vec3 (2.2)) * 0.25;
+			far = min (far, point.a);
+		}
+		imageStore (target, at, vec4 (min (light, vec3 (64.0)), far));
+		return;
+	}
+	const float set_to = lens_at (textureLod (lens_set_to, vec2 (0.5), 0.0).rg);
+	const vec4	here = read (uv);
+	const float own = disc_of (here.a, set_to);
+	// Its own light, as much as a point of its own disc has.
+	float bright = max (here.r, max (here.g, here.b));
+	float weight = (1.0 + min (bright * bright * 0.5, 15.0)) / max (own * own, 1.0);
+	vec3  light = here.rgb * weight;
+	float front = 0.0; // how much of what reaches it is from in front of what the lens is set to
+	// Rings of places about it, evenly spaced, so that a disc comes out a clean disc and not grain.
+	for (int ring = 1; ring <= push_constants.rings; ++ring)
+	for (int i = 0; i < ring * 6; ++i)
+	{
+		const float out_to = float (ring) / float (push_constants.rings) * push_constants.most, about = (float (i) + 0.5 * float (ring & 1)) * 6.2831853 / float (ring * 6);
+		const vec2	off = vec2 (cos (about), sin (about)) * out_to, there_uv = uv + off * texel;
+		const vec4	there = read (there_uv);
+		float		disc = disc_of (there.a, set_to);
+		const bool	behind = disc > 0.0;
+		// What is behind this place does not spread over it further than this place is itself out of focus: a sharp thing in front stays sharp at its edge.
+		if (there.a > here.a) disc = min (abs (disc), abs (own) * 2.0);
+		disc = abs (disc);
+		if (disc < 0.5 || out_to > disc) continue;
+		const float reaches = shape_of (-off / disc, there_uv, behind);
+		if (reaches <= 0.0) continue;
+		bright = max (there.r, max (there.g, there.b));
+		// A disc has its point's light spread over all of it: the wider the fainter. And what is very bright shows as a disc however little else does.
+		const float w = reaches * (1.0 + min (bright * bright * 0.5, 15.0)) / max (disc * disc, 1.0);
+		light += there.rgb * w;
+		weight += w;
+		if (!behind) front += w;
+	}
+	light /= weight;
+	// How much of the picture out of focus this place is to have: all of it where it is well out of focus itself, or where what is in front of it has spread over it.
+	const float much = max (smoothstep (0.5, 2.0, abs (own)), clamp (front / weight * 1.5, 0.0, 1.0));
+	imageStore (target, at, vec4 (pow (light, vec3 (1.0 / 2.2)), much));
+}

@@ -30,6 +30,8 @@ void SCR_LoadPics (void);
 
 void SCR_UpdateScreen (qboolean use_tasks);
 void SCR_UpdateZoom (void);
+/* Degrees the view's own motion adds to the field of view this frame. */
+void SCR_SetFovKick (float degrees);
 
 void SCR_CenterPrintClear (void);
 void SCR_CenterPrint (const char *str);

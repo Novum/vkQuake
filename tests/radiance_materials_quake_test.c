@@ -91,7 +91,7 @@ int main (void)
 	assert (RadianceQuakeMaterials_Brush (&brush, &materials) == 0); /* stable IDs */
 	uint64_t revision = RadianceQuakeMaterials_Revision (&materials);
 	radiance_material_atlas_t atlas = {0};
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (atlas.width == 8 && atlas.height == 8 && atlas.layers == 1);
 	assert (texel (&atlas, 0, false, 1, 0)[0] == 0 && texel (&atlas, 0, false, 1, 0)[3] == 255);
 	assert (texel (&atlas, 0, false, 0, 1)[3] == 0); /* transparent palette index 255 */
@@ -99,7 +99,7 @@ int main (void)
 	assert (texel (&atlas, 0, true, 0, 0)[0] == 0 && texel (&atlas, 0, true, 0, 0)[1] == 0); /* no emission from ordinary texel */
 	gl_fullbrights.value = 0;
 	assert (RadianceQuakeMaterials_Revision (&materials) != revision);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (atlas.layers == 1 && texel (&atlas, 0, false, 1, 0)[0] == 224);
 	gl_fullbrights.value = 1;
 
@@ -109,7 +109,7 @@ int main (void)
 	texture_t second = {0}; second.gltexture = &alternate; brush.anim_next = &second;
 	revision = RadianceQuakeMaterials_Revision (&materials); animated = true;
 	assert (RadianceQuakeMaterials_Revision (&materials) != revision);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (atlas.layers == 1 && texel (&atlas, 0, false, 0, 0)[0] == 7);
 	animated = false;
 
@@ -119,12 +119,12 @@ int main (void)
 	file_texture.source_offset = 1; file_texture.flags = TEXPREF_ALPHA;
 	entity_t entity = {0};
 	assert (RadianceQuakeMaterials_Alias (&entity, 0, &file_texture, NULL, &materials) == 1);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 1, false, 0, 0)[0] == 1 && texel (&atlas, 1, false, 0, 1)[3] == 0);
 	/* This source exists only in a memory-backed pack. Its file offset is
 	 * relative to the member, not the beginning of the enclosing pack. */
 	memcpy (file_texture.source_file, "embedded", sizeof ("embedded"));
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 1, false, 0, 0)[0] == 1 && texel (&atlas, 1, false, 0, 1)[3] == 0);
 	memcpy (file_texture.source_file, "fixture", sizeof ("fixture"));
 
@@ -133,17 +133,17 @@ int main (void)
 	external.source_width = external.source_height = 2; external.source_format = SRC_RGBA;
 	external.shirt = external.pants = -1;
 	assert (RadianceQuakeMaterials_Alias (&entity, 0, &external, NULL, &materials) == 2);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 2, false, 0, 0)[3] == 33);
 	/* Lightmap data cannot be passed off as a runtime material source. */
 	file_texture.source_format = SRC_LIGHTMAP;
 	uint8_t *last_valid = atlas.rgba;
-	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096) && atlas.rgba == last_valid);
+	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096) && atlas.rgba == last_valid);
 	file_texture.source_format = SRC_INDEXED;
 	/* Failed source loads preserve the prior atlas rather than invent colors. */
 	external.source_width = 1;
 	uint8_t *old = atlas.rgba;
-	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096) && atlas.rgba == old);
+	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096) && atlas.rgba == old);
 	external.source_width = 2;
 
 	/* Valve BSP palette follows the four mip levels. */
@@ -159,7 +159,7 @@ int main (void)
 	valve.flags = TEXPREF_NOBRIGHT | TEXPREF_ALPHA; valve.shirt = valve.pants = -1;
 	gltexture_t valve_emission = valve; valve_emission.flags = TEXPREF_FULLBRIGHT | TEXPREF_ALPHA;
 	assert (RadianceQuakeMaterials_Alias (&entity, 0, &valve, &valve_emission, &materials) == 3);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 3, false, 0, 0)[0] == 0 && texel (&atlas, 3, false, 0, 0)[3] == 255);
 	assert (texel (&atlas, 3, true, 0, 0)[0] == 200 && texel (&atlas, 3, true, 0, 0)[1] == 100);
 	assert (texel (&atlas, 3, false, 1, 0)[3] == 0 && texel (&atlas, 3, true, 1, 0)[3] == 0);
@@ -167,12 +167,12 @@ int main (void)
 	 * both palette sources from its nonzero member origin. */
 	memcpy (valve.source_file, "embedded", sizeof ("embedded"));
 	memcpy (valve_emission.source_file, "embedded", sizeof ("embedded"));
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 3, true, 0, 0)[0] == 200 && texel (&atlas, 3, true, 0, 0)[1] == 100);
 	/* A truncated member cannot read palette data belonging to the next pack
 	 * entry, and must preserve the previously built atlas. */
 	last_valid = atlas.rgba; --file_size;
-	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096) && atlas.rgba == last_valid);
+	assert (!RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096) && atlas.rgba == last_valid);
 	++file_size;
 	RadianceMaterialAtlas_Clear (&atlas); RadianceQuakeMaterials_Clear (&materials);
 	/* Quake warp textures have no separate fullbright image: recover only
@@ -191,7 +191,7 @@ int main (void)
 	assert (RadianceQuakeMaterials_Brush (&lava, &materials) == 0);
 	assert (RadianceQuakeMaterials_Brush (&water, &materials) == 1);
 	assert (RadianceQuakeMaterials_Brush (&rgba_lava, &materials) == 2);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (atlas.materials[0].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE);
 	assert (texel (&atlas, 0, true, 0, 0)[0] == 0 && texel (&atlas, 0, true, 1, 0)[0] == 224);
 	assert (!(atlas.materials[1].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
@@ -206,7 +206,7 @@ int main (void)
 	rgba_lava.width = rgba_lava.height = 4;
 	rgba_lava.source_offset = (src_offset_t)(uintptr_t)original_lava;
 	assert (RadianceQuakeMaterials_Revision (&materials) != revision);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (atlas.materials[2].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE);
 	assert (atlas.materials[2].albedo_rect[2] == 2 && atlas.materials[2].emission_rect[2] == 4);
 	assert (texel (&atlas, 2, false, 0, 0)[3] == 33);
@@ -217,31 +217,31 @@ int main (void)
 	file_size = sizeof (original_lava) + 1;
 	memcpy (rgba_lava.source_file, "embedded", sizeof ("embedded"));
 	rgba_lava.source_offset = 1;
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 2, true, 2, 0)[0] == 224);
 	rgba_lava.source_file[0] = 0;
 	rgba_lava.source_offset = (src_offset_t)(uintptr_t)original_lava;
 	/* An explicit glow image always wins over the original palette mask. */
 	rgba_lava.fullbright = &emission;
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (texel (&atlas, 2, true, 0, 1)[3] == 0);
 	rgba_lava.fullbright = NULL;
 	/* Valve textures use their own palettes and cannot use Quake's indices. */
 	rgba_lava.palette = true;
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (!(atlas.materials[2].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
 	rgba_lava.palette = false;
 	/* A missing optional BSP source does not invalidate all materials. */
 	memcpy (rgba_lava.source_file, "missing", sizeof ("missing"));
 	rgba_lava.source_offset = 1;
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (!(atlas.materials[2].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
 	rgba_lava.source_file[0] = 0;
 	rgba_lava.source_offset = (src_offset_t)(uintptr_t)original_lava;
 	revision = RadianceQuakeMaterials_Revision (&materials);
 	gl_fullbrights.value = 0;
 	assert (RadianceQuakeMaterials_Revision (&materials) != revision);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 16, 4096));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
 	assert (!(atlas.materials[0].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
 	assert (!(atlas.materials[2].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
 	gl_fullbrights.value = 1;
@@ -251,10 +251,22 @@ int main (void)
 	RadianceQuakeMaterials_Init (&materials);
 	texture_t sky = {0}; sky.type = TEXTYPE_SKY;
 	assert (RadianceQuakeMaterials_Brush (&sky, &materials) == 0);
-	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, 1, 4));
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){1}, false, 4));
 	assert (atlas.width == 1 && atlas.height == 1 && atlas.layers == 1 && atlas.bytes == 4 &&
 		atlas.material_count == 1 && atlas.materials[0].layers_flags[2] == 0);
 	RadianceMaterialAtlas_Clear (&atlas); RadianceQuakeMaterials_Clear (&materials);
+
+	/* Dedup: two different texture_t wrappers around the same gltexture must
+	 * share one material entry and one atlas slot, even on separate calls. */
+	RadianceQuakeMaterials_Init (&materials);
+	texture_t dup_a = {0}, dup_b = {0};
+	dup_a.gltexture = &base; dup_a.fullbright = &emission; dup_a.type = TEXTYPE_DEFAULT;
+	dup_b.gltexture = &base; dup_b.fullbright = &emission; dup_b.type = TEXTYPE_DEFAULT;
+	assert (RadianceQuakeMaterials_Brush (&dup_a, &materials) == 0);
+	assert (RadianceQuakeMaterials_Brush (&dup_b, &materials) == 0); /* same texture, different wrapper */
+	assert (RadianceQuakeMaterials_Brush (&dup_a, &materials) == 0); /* stable ID */
+	assert (materials.count == 1); /* only one unique material */
+	RadianceQuakeMaterials_Clear (&materials);
 	puts ("PASS: real indexed/RGBA sources, fullbright masks, alpha, animation and transactional fallback");
 	return 0;
 }

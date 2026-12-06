@@ -8,4 +8,7 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 	char *error, size_t error_size);
 bool EditorStaticModels_Attach (const char *bsp_path, const uint8_t *lump, size_t length,
 	char *error, size_t error_size);
+/* Any other BSPX lump, attached to the compiled map file in the same way. */
+bool EditorStaticModels_AttachNamed (const char *bsp_path, const char *name, const uint8_t *lump, size_t length,
+	char *error, size_t error_size);
 #endif

@@ -482,7 +482,7 @@ class GeneratedUVTests(unittest.TestCase):
 
         # A normal export covers real duplicated/coplanar geometry. The second
         # export forces a broken primary projection to exercise the fallback.
-        results = [self.export(obj, "folded", bake_size=64)]
+        results = [self.export(obj, "folded", bake_size=64, bake_mode="ALWAYS")]
         real_fallback = baking.BakeSession._fallback_uv
 
         def track_fallback(session, *args, **kwargs):
@@ -491,7 +491,7 @@ class GeneratedUVTests(unittest.TestCase):
 
         with mock.patch.object(baking.BakeSession, "_project_primary", new=overlapping_smart_project), \
                 mock.patch.object(baking.BakeSession, "_fallback_uv", new=track_fallback):
-            results.append(self.export(obj, "folded", bake_size=64))
+            results.append(self.export(obj, "folded", bake_size=64, bake_mode="ALWAYS"))
         self.assertTrue(projected, "The deliberately broken Smart Project was not reached")
         self.assertTrue(fallback_calls, "The overlapping primary projection did not trigger the fallback")
         grid_calls, stacked_fallback_calls = [], []
@@ -509,7 +509,7 @@ class GeneratedUVTests(unittest.TestCase):
         with mock.patch.object(baking.BakeSession, "_project_primary", new=overlapping_smart_project), \
                 mock.patch.object(baking.BakeSession, "_fallback_uv", new=leave_fallback_stacked), \
                 mock.patch.object(baking.BakeSession, "_grid_fallback_uv", new=track_grid_fallback):
-            results.append(self.export(obj, "folded", bake_size=64))
+            results.append(self.export(obj, "folded", bake_size=64, bake_mode="ALWAYS"))
         self.assertTrue(stacked_fallback_calls, "The invalid second packing stage was not reached")
         self.assertTrue(grid_calls, "Two overlapping packing stages did not trigger the final grid atlas")
         for result in results:

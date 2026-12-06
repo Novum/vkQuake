@@ -9,7 +9,9 @@ bool RC_TextureRaw(ivec2 p,uint field,out vec3 value)
 }
 bool RC_TextureIndirectScheduled(ivec2 p)
 {
-    return rcLighting.receiver_filter.y<=0.5 || RC_CheckerHasSample(p,1u);
+    /* Split cascades shade every receiver texel, so checker parity describes
+     * the direct pass only and must not turn half the indirect into holes. */
+    return (rcLighting.counts.w&256u)!=0u || rcLighting.receiver_filter.y<=0.5 || RC_CheckerHasSample(p,1u);
 }
 /* Gaussian zero retains the original four-cardinal checker reconstruction.
  * This is also the fractional-strength baseline at an unscheduled hole. */

@@ -26,6 +26,17 @@ static void *test_realloc (void *pointer, size_t size)
 
 void Sys_Printf (const char *format, ...) { (void)format; }
 void Con_Warning (const char *format, ...) { (void)format; }
+/* OpenPBR materials are outside these transactions. */
+void OpenPBR_Init (void) {}
+void OpenPBR_CreateDeviceObjects (void) {}
+void OpenPBR_LatchPipelines (void) {}
+qboolean OpenPBR_PipelineVariants (void) { return false; }
+qboolean OpenPBR_Active (void) { return false; }
+/* God rays ask for the ray-traced scene; outside these transactions. */
+void R_GodRays_Init (void) {}
+void R_GodRays_Shutdown (void) {}
+VkDescriptorSetLayout OpenPBR_SetLayout (void) { return VK_NULL_HANDLE; }
+VkDescriptorSet OpenPBR_TextureSet (const struct gltexture_s *texture) { (void)texture; return VK_NULL_HANDLE; }
 void R_RadianceReset (const char *reason) { (void)reason; ++subsystem_resets; }
 void R_RadianceSetReceiverUse (float divisor, bool checkerboard, bool texture_filter) { (void)divisor; (void)checkerboard; (void)texture_filter; }
 void R_RadianceSetReceiverSoftUse (bool active) { (void)active; }
@@ -46,7 +57,20 @@ void Mem_Free (const void *pointer)
 char *va (const char *format, ...) { static char result[256]; va_list args; va_start (args, format); vsnprintf (result, sizeof (result), format, args); va_end (args); return result; }
 int q_snprintf (char *buffer, size_t size, const char *format, ...) { va_list args; va_start (args, format); int result = vsnprintf (buffer, size, format, args); va_end (args); return result; }
 const char *COM_GetWriteRoot (void) { return ""; }
-FILE *Sys_fopen (const char *path, const char *mode) { (void)path; (void)mode; return NULL; }
+static unsigned cache_writes, cache_removes, cache_destroys;
+static size_t cache_size;
+static char cache_removed[64];
+FILE *Sys_fopen (const char *path, const char *mode) { (void)path; if (mode[0] == 'w') ++cache_writes; return NULL; }
+int Sys_remove (const char *path) { ++cache_removes; q_snprintf (cache_removed, sizeof (cache_removed), "%s", path); return 0; }
+int Sys_rename (const char *from, const char *to) { (void)from; (void)to; return 0; }
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPipelineCacheData (VkDevice device, VkPipelineCache cache, size_t *size, void *data)
+{
+    (void)device; assert (cache);
+    if (data) { assert (*size >= cache_size); memset (data, 0, cache_size); }
+    *size = cache_size; return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineCache (VkDevice device, VkPipelineCache cache, const VkAllocationCallbacks *allocator)
+{ (void)device; (void)allocator; assert (cache); ++cache_destroys; }
 void GL_SetObjectName (uint64_t object, VkObjectType type, const char *name)
 {
     (void)object;
@@ -115,6 +139,9 @@ static void initialize (void)
     vulkan_globals.mboit_resolve_pipeline.layout.handle = layout;
     vulkan_globals.cs_tex_warp_pipeline.layout.handle = layout;
     vulkan_globals.screen_effects_pipeline.layout.handle = layout;
+    vulkan_globals.post_bloom_pipeline.layout.handle = layout;
+    vulkan_globals.post_dof_pipeline.layout.handle = layout;
+    vulkan_globals.post_tent_pipeline.layout.handle = layout;
     vulkan_globals.update_lightmap_pipeline.layout.handle = layout;
     vulkan_globals.update_lightmap_rt_pipeline.layout.handle = layout;
     vulkan_globals.indirect_draw_pipeline.layout.handle = layout;
@@ -137,8 +164,27 @@ static void initialize (void)
 #endif
     pipeline_cache_attempted = true;
 }
+/* A cache past the limit is discarded at exit instead of left frozen; a
+ * cache within it is written through a temporary file. */
+static void test_cache_shutdown (void)
+{
+    static const size_t sizes[] = {PIPELINE_CACHE_LIMIT + (size_t)1, PIPELINE_CACHE_LIMIT};
+    for (int i = 0; i < 2; ++i)
+    {
+        cache_writes = cache_removes = cache_destroys = 0; cache_removed[0] = '\0'; cache_size = sizes[i];
+        pipeline_cache = (VkPipelineCache)(uintptr_t)1; pipeline_cache_attempted = true;
+        q_snprintf (pipeline_cache_path, sizeof (pipeline_cache_path), "root/vulkan-pipeline-cache.bin");
+        R_PipelineCacheShutdown ();
+        assert (cache_destroys == 1 && !pipeline_cache && !pipeline_cache_attempted);
+        if (i == 0) assert (cache_removes == 1 && !strcmp (cache_removed, "root/vulkan-pipeline-cache.bin") && !cache_writes);
+        else assert (!cache_removes && cache_writes == 1);
+    }
+    pipeline_cache_path[0] = '\0';
+    printf ("PASS: oversized pipeline cache discarded at shutdown, in-limit cache saved\n");
+}
 int main (void)
 {
+    test_cache_shutdown ();
     initialize ();
     for (int ssao = 0; ssao < 2; ++ssao)
     for (int hdr = 0; hdr < 2; ++hdr)

@@ -8,6 +8,12 @@ vec4 WorldFragmentColor ()
 		discard;
 
 	vec3  light;
+#if RC_OPENPBR
+	/* Direct light and the receiver's normal, kept for an OpenPBR material. */
+	vec3 pbr_direct = vec3 (0.0), pbr_normal = vec3 (0.0);
+	vec2 pbr_uv = in_texcoords.xy;
+	bool pbr = false;
+#endif
 
 #if RADIANCE_LIGHTING
 	/* Raster derivatives give the receiver's geometric normal in world space,
@@ -19,7 +25,7 @@ vec4 WorldFragmentColor ()
 		light = vec3 (1.0);
 	else
 	{
-		vec3 normal = RC_WorldSurfaceNormal (in_world_position);
+		vec3 normal = length (in_normal) > 1e-6 ? normalize (in_normal) : RC_WorldSurfaceNormal (in_world_position);
 		vec3 indirect = vec3 (0.0);
 		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (in_world_position);
 		vec3 direct, minimum;
@@ -46,7 +52,15 @@ vec4 WorldFragmentColor ()
 #endif
 			RC_EvaluateDirectComponents (in_world_position, normal, direct, minimum);
 #endif
-		light = RC_CombineDirectIndirect (direct, minimum, indirect * bounce_gain);
+		light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
+#if RC_OPENPBR
+		pbr = OpenPBR_Enabled (); pbr_direct = direct; pbr_normal = normal;
+		if (pbr && OpenPBR_HasParallax ())
+		{
+			pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
+			diffuse = texture (diffuse_tex, pbr_uv);
+		}
+#endif
 #if RC_RECEIVER_REUSE
 		/* Debug view: green reused, red direct missed, blue indirect missed, magenta both. */
 		if ((rcLighting.counts.w & 64u) != 0u)
@@ -70,6 +84,18 @@ vec4 WorldFragmentColor ()
 	vec4 frag_color;
 #if RADIANCE_LIGHTING
 	frag_color.a = 1.0;
+#endif
+#if RC_OPENPBR
+	if (pbr && (rcLighting.counts.w & 2u) == 0u)
+	{
+		/* A brush face is lit on its front only: what its material lets through
+		 * is ambient light. The model works in scene-linear radiance; the base
+		 * colour texture and the scene target are sRGB-encoded, so convert at
+		 * the boundaries. */
+		vec3 linear = OpenPBR_Shade (OPBR_SRGBToLinear (diffuse.rgb), pbr_uv, in_world_position, pbr_normal, pbr_direct, light - pbr_direct, false);
+		frag_color.rgb = OPBR_LinearToSRGB (linear);
+	}
+	else
 #endif
 	frag_color.rgb = diffuse.rgb * light.rgb;
 

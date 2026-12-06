@@ -45,6 +45,11 @@ glheap_t *GL_HeapCreate (
 	const char *heap_name);
 void				GL_HeapDestroy (glheap_t *heap, atomic_uint32_t *num_allocations);
 glheapallocation_t *GL_HeapAllocate (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations);
+// As GL_HeapAllocate, but NULL in place of Sys_Error when the device refuses, or when the heap would go past its limit
+glheapallocation_t *GL_HeapTryAllocate (glheap_t *heap, VkDeviceSize size, VkDeviceSize alignment, atomic_uint32_t *num_allocations);
+void				GL_HeapSetLimit (glheap_t *heap, VkDeviceSize limit_bytes); // device memory GL_HeapTryAllocate stays within; 0 for none
+VkDeviceSize		GL_HeapGetDeviceBytes (glheap_t *heap);						// device memory the heap holds, used or not
+uint32_t			GL_HeapTrim (glheap_t *heap, atomic_uint32_t *num_allocations); // frees the segments nothing is allocated from
 void				GL_HeapFree (glheap_t *heap, glheapallocation_t *allocation, atomic_uint32_t *num_allocations);
 VkDeviceMemory		GL_HeapGetAllocationMemory (glheapallocation_t *allocation);
 VkDeviceSize		GL_HeapGetAllocationOffset (glheapallocation_t *allocation);

@@ -12,7 +12,7 @@ int main (void)
 {
 	_Static_assert (sizeof (radiance_light_t) == 80, "std430 light layout");
 	_Static_assert (sizeof (radiance_material_t) == 80, "std430 material layout");
-	_Static_assert (sizeof (radiance_lighting_parameters_t) == 176 &&
+	_Static_assert (sizeof (radiance_lighting_parameters_t) == 240 &&
 		offsetof(radiance_lighting_parameters_t,shadow_parameters) == 144, "std140 light parameter layout");
 	/* Overlapping x spans must start and stop within each grid row; preserve
 	 * source order and report the required capacity even if output is short. */
@@ -94,6 +94,9 @@ int main (void)
 	assert (Radiance_ParseMapLights (rgb_sun, sizeof (rgb_sun), lights, 8, &stats));
 	assert (stats.written == 1 && near (lights[0].color_intensity[0], 0) && near (lights[0].color_intensity[1], 1));
 	assert (stats.sky_upper[3] == 0 && stats.sky_lower[3] == 0);
+	/* A directional sun does not say the sky was authored: its texture may
+	 * still fill it. */
+	assert (!stats.sky_authored);
 	const char sky[] = "{ \"classname\" \"worldspawn\" \"_sunlight2\" \"150\" "
 		"\"_sunlight2_color\" \"255 128 0\" \"_sunlight3\" \"75\" "
 		"\"_sunlight3_color\" \"0 0 255\" }";
@@ -110,6 +113,18 @@ int main (void)
 	assert (!Radiance_ApplySkyFallback (&stats, true, sky_color, 0.0f, fallback));
 	assert (Radiance_ApplySkyFallback (&stats, true, sky_color, 0.15f, fallback));
 	assert (near (fallback[0], 0.1f) && near (fallback[3], 0.15f));
+	/* What a sky's texture gives is never more than all of it, however much is asked for; the sky's own setting
+	 * comes after that and is not held to it: a sky ten times as bright is ten times as bright. */
+	assert (Radiance_ApplySkyFallback (&stats, true, sky_color, 40.0f, fallback) && near (fallback[3], 1.0f));
+	float boosted[4] = {9, 9, 9, 9};
+	assert (Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 0.15f, 10.0f, boosted) && near (boosted[0], 0.1f) && near (boosted[3], 1.5f));
+	assert (Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 40.0f, 1000.0f, boosted) && near (boosted[3], 1000.0f));
+	assert (Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 0.15f, 1.0f, boosted) && near (boosted[3], 0.15f));
+	assert (Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 0.15f, 0.0f, boosted) && boosted[3] == 0);
+	/* And where there is no sky to fall back on, or the setting is no number, what was there is left. */
+	boosted[3] = 7;
+	assert (!Radiance_ApplyBoostedSkyFallback (&stats, false, sky_color, 0.15f, 10.0f, boosted) && boosted[3] == 7);
+	assert (!Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 0.15f, NAN, boosted) && !Radiance_ApplyBoostedSkyFallback (&stats, true, sky_color, 0.15f, -1.0f, boosted) && boosted[3] == 7);
 	const char explicit_zero[] = "{ \"classname\" \"worldspawn\" \"_sunlight2\" \"0\" }";
 	assert (Radiance_ParseMapLights (explicit_zero, sizeof (explicit_zero), lights, 8, &stats));
 	assert (stats.sky_authored && !Radiance_ApplySkyFallback (&stats, true, sky_color, 0.15f, fallback));
@@ -157,6 +172,33 @@ int main (void)
 	assert (near (angle_lights[0].area_axis[0], .75f) && near (angle_lights[0].area_axis[1], cosf (15.0f * 3.14159265358979323846f / 180.0f)) && near (angle_lights[0].area_axis[2], 1));
 	assert (near (angle_lights[1].area_axis[0], .25f) && near (angle_lights[2].area_axis[0], .75f));
 	assert (near (angle_lights[3].area_axis[2], 0));
+	/* A light's size as a source of shadows, under any of its names, and the
+	 * sun's as the whole angle of its disc. Above zero it is the light's
+	 * own, capped as the setting is; given as zero it is none; not given, it
+	 * is left to the setting. A size that is no number is no light. */
+	const char sizes[] =
+		"{ \"classname\" \"worldspawn\" \"_sunlight\" \"200\" \"_sunlight_penumbra\" \"4\" \"_light_size\" \"9\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_light_size\" \"12\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_deviance\" \"3\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"light_size\" \"0\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_light_size\" \"500\" \"mangle\" \"0 -90 0\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_light_size\" \"wide\" }"
+		"{ \"classname\" \"light\" \"origin\" \"0 0 0\" \"_sunlight_penumbra\" \"4\" }";
+	radiance_light_t size_lights[8];
+	assert (Radiance_ParseMapLights (sizes, sizeof (sizes) - 1, size_lights, 8, &stats));
+	assert (stats.written == 7 && stats.malformed == 1 && stats.largest_light_size == 64);
+	assert (size_lights[0].metadata[0] == RADIANCE_LIGHT_DIRECTIONAL && near (size_lights[0].area_axis[3], 2.0f * 3.14159265358979323846f / 180.0f));
+	assert (size_lights[1].area_axis[3] == 12 && size_lights[2].area_axis[3] == 3 && size_lights[3].area_axis[3] == -1);
+	assert (size_lights[4].metadata[0] == RADIANCE_LIGHT_SPOT && size_lights[4].area_axis[3] == 64);
+	/* The sun's key says nothing of a lamp, nor a lamp's of the sun. */
+	assert (size_lights[5].area_axis[3] == 0 && size_lights[6].area_axis[3] == 0);
+	/* A sun given no width has hard shadows; one 90 degrees wide has the widest there is, 15 each way. */
+	const char suns[] = "{ \"classname\" \"worldspawn\" \"_sunlight\" \"200\" \"_sunlight_penumbra\" \"0\" }";
+	const char wide_sun[] = "{ \"classname\" \"worldspawn\" \"_sunlight\" \"200\" \"sunlight_penumbra\" \"90\" }";
+	assert (Radiance_ParseMapLights (suns, sizeof (suns) - 1, size_lights, 8, &stats) && stats.written == 1 && size_lights[0].area_axis[3] == -1);
+	assert (stats.largest_light_size == 0);
+	assert (Radiance_ParseMapLights (wide_sun, sizeof (wide_sun) - 1, size_lights, 8, &stats) && near (size_lights[0].area_axis[3], 15.0f * 3.14159265358979323846f / 180.0f));
 	/* Match R_ParseEntityDlights: KEX lights without a positive cone are
 	 * omnidirectional even when they have a valid target or an angle. */
 	const char kex_cones[] =

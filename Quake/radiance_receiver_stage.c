@@ -54,7 +54,7 @@ bool RCReceiverResources_StageFrameModels(const rc_receiver_resources_t *r,uint6
 		.soft_shadow_pipeline=soft_shadows && texture_filter?r->soft_shadows:VK_NULL_HANDLE,
 		.timing_pool=timing_pool,.timing_first_query=timing_first_query,.reconstruct_pipeline=r->reconstruct,.reconstruct_whole_pipeline=r->reconstruct_whole,.filter_group=r->filter_group,
 		.reconstruct_layout=r->layouts.reconstruct,.reconstruct_set=r->descriptors.reconstruct,.reconstruct_reverse_set=r->descriptors.reconstruct_reverse,
-		.light=full_light?&r->light:NULL};
+		.light=full_light?&r->light:NULL,.split=r->split.layout?&r->split:NULL};
 	if(!RCReceiverSnapshot_Stage(snapshot,&plan)) { RCReceiverSelect_Reset(); return false; }
 	return true;
 }

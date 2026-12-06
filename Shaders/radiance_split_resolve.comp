@@ -1,0 +1,170 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+/* Split Radiance Cascades merge (paper Eq. 7), cascade 0 irradiance and
+ * receiver shading. Merge runs from the top cascade down, one dispatch per
+ * cascade; irradiance and shading follow. */
+#include "radiance_split_common.glsl"
+#include "radiance_split_resources.glsl"
+#define RC_RECEIVER_SET 1
+#define RC_SPLIT_RECEIVER_OUTPUT 1
+#include "radiance_split_receiver.glsl"
+
+layout (local_size_x = 64) in;
+#define rcStage rcPush
+
+const uint RC_SPLIT_MERGE = 0u;
+const uint RC_SPLIT_IRRADIANCE = 1u;
+const uint RC_SPLIT_SHADE = 2u;
+
+/* Sparse trilinear neighbours (paper section 4): the up to eight probes of a
+ * cascade around a point at one LOD, with weights renormalised over the
+ * probes that exist. */
+struct RCSplitNeighbours { uint probe[8]; float weight[8]; };
+float RC_SplitNeighbours (uint cascade, uint lod, vec3 position, out RCSplitNeighbours n)
+{
+	float spacing = RC_SplitSpacing (rcSplit, cascade, lod);
+	vec3 coord = position / spacing - 0.5;
+	ivec3 base = ivec3 (floor (coord));
+	vec3 f = coord - vec3 (base);
+	ivec3 camera = RC_SplitCameraCell (rcSplit, spacing);
+	float total = 0.0;
+	for (uint i = 0u; i < 8u; ++i)
+	{
+		ivec3 corner = ivec3 (i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+		vec3 w3 = mix (vec3 (1.0) - f, f, vec3 (corner));
+		uint probe = RC_SplitFind (cascade, RC_SplitKey (base + corner - camera, lod));
+		n.probe[i] = probe;
+		n.weight[i] = probe != 0u ? w3.x * w3.y * w3.z : 0.0;
+		total += n.weight[i];
+	}
+	return total;
+}
+
+void RC_SplitMerge (uint cascade, uint id)
+{
+	uint directions = RC_SplitDirections (cascade);
+	uint probe = id / directions, direction = id % directions;
+	if (probe >= RC_SplitProbeCount (cascade)) return;
+	uint record = RC_SplitRecord (cascade, probe, direction);
+	uvec4 d = rcSplitDeposit[record];
+	/* Consume the deposits: the next frame's trace starts from zero. */
+	if (d != uvec4 (0u)) rcSplitDeposit[record] = uvec4 (0u);
+	uint count = d.w & 0xffffu;
+	if (count == 0u) { rcSplitMerged[record] = RC_SPLIT_INVALID_RADIANCE; return; }
+	vec3 radiance = vec3 (d.xyz) / (RC_SPLIT_FIXED * float (count));
+	float transmittance = float (d.w >> 16u) / float (count);
+	if (transmittance > 0.0 && cascade + 1u < RC_SPLIT_CASCADES)
+	{
+		uint key = rcSplitProbes[rcSplitProbeBase[cascade] + probe].key, lod = RC_SplitKeyLod (key);
+		vec3 center = RC_SplitCellCenter (rcSplit, RC_SplitKeyCell (key), RC_SplitSpacing (rcSplit, cascade, lod));
+		RCSplitNeighbours n;
+		RC_SplitNeighbours (cascade + 1u, lod, center, n);
+		/* Average the four child directions of the next cascade (Eq. 7),
+		 * each interpolated over the parent probes that have data for it. */
+		uint theta = RC_SplitTheta (cascade);
+		uvec2 cell = uvec2 (direction % (2u * theta), direction / (2u * theta));
+		vec3 far = vec3 (0.0);
+		float children = 0.0;
+		for (uint c = 0u; c < 4u; ++c)
+		{
+			uint child = (2u * cell.x + (c & 1u)) + (2u * cell.y + (c >> 1u)) * 4u * theta;
+			vec3 sum = vec3 (0.0);
+			float weight = 0.0;
+			for (uint i = 0u; i < 8u; ++i)
+			{
+				if (n.weight[i] <= 0.0) continue;
+				uint packed = rcSplitMerged[RC_SplitRecord (cascade + 1u, n.probe[i] - 1u, child)];
+				if (packed == RC_SPLIT_INVALID_RADIANCE) continue;
+				sum += n.weight[i] * RC_SplitUnpackRGB9E5 (packed);
+				weight += n.weight[i];
+			}
+			if (weight > 0.0) { far += sum / weight; children += 1.0; }
+		}
+		if (children > 0.0) radiance += transmittance * far / children;
+	}
+	rcSplitMerged[record] = RC_SplitPackRGB9E5 (radiance);
+}
+
+/* Irradiance / PI for one octahedral texel of one cascade 0 probe: the
+ * cosine-weighted sum of its directions, each covering 4 PI / D. Unsampled
+ * directions (typically into the surface) contribute nothing. */
+void RC_SplitIrradiance (uint id)
+{
+	const uint texels = RC_SPLIT_IRRADIANCE_SIDE * RC_SPLIT_IRRADIANCE_SIDE;
+	uint probe = id / texels, texel = id % texels;
+	if (probe >= RC_SplitProbeCount (0u)) return;
+	vec2 uv = (vec2 (texel % RC_SPLIT_IRRADIANCE_SIDE, texel / RC_SPLIT_IRRADIANCE_SIDE) + 0.5) / float (RC_SPLIT_IRRADIANCE_SIDE);
+	vec3 normal = RC_SplitOctDecode (uv), sum = vec3 (0.0);
+	uint directions = RC_SplitDirections (0u);
+	for (uint d = 0u; d < directions; ++d)
+	{
+		uint packed = rcSplitMerged[RC_SplitRecord (0u, probe, d)];
+		if (packed == RC_SPLIT_INVALID_RADIANCE) continue;
+		sum += RC_SplitUnpackRGB9E5 (packed) * max (dot (normal, RC_SplitDirection (d, 0u)), 0.0);
+	}
+	rcSplitIrradiance[probe * texels + texel] = RC_SplitPackRGB9E5 (sum * (4.0 / float (directions)));
+}
+
+vec3 RC_SplitSampleIrradiance (uint probe, vec3 normal)
+{
+	const uint side = RC_SPLIT_IRRADIANCE_SIDE;
+	vec2 coord = clamp (RC_SplitOctEncode (normal) * float (side) - 0.5, vec2 (0.0), vec2 (float (side) - 1.0));
+	uvec2 base = min (uvec2 (coord), uvec2 (side - 2u));
+	vec2 f = coord - vec2 (base);
+	uint first = probe * side * side;
+	vec3 a = RC_SplitUnpackRGB9E5 (rcSplitIrradiance[first + base.y * side + base.x]);
+	vec3 b = RC_SplitUnpackRGB9E5 (rcSplitIrradiance[first + base.y * side + base.x + 1u]);
+	vec3 c = RC_SplitUnpackRGB9E5 (rcSplitIrradiance[first + (base.y + 1u) * side + base.x]);
+	vec3 d = RC_SplitUnpackRGB9E5 (rcSplitIrradiance[first + (base.y + 1u) * side + base.x + 1u]);
+	return mix (mix (a, b, f.x), mix (c, d, f.x), f.y);
+}
+
+/* Dispatched as (width / 64, height) groups. */
+void RC_SplitShade ()
+{
+	ivec2 pixel = ivec2 (gl_GlobalInvocationID.xy);
+	if (any (greaterThanEqual (uvec2 (pixel), rcSplit.extent.xy))) return;
+	vec3 position, normal;
+	if (!RC_SplitReceiver (pixel, position, normal)) return;
+	uint lod = RC_SplitLod (rcSplit, position);
+	RCSplitNeighbours n;
+	float total = 0.0;
+	/* This pixel inserted its own cell, so one lookup finds the probe whose
+	 * neighbour table holds every trilinear corner. */
+	float spacing = RC_SplitSpacing (rcSplit, 0u, lod);
+	ivec3 own = RC_SplitNearestCell (rcSplit, position, spacing);
+	uint self = RC_SplitFind (0u, RC_SplitKey (own, lod));
+	if (self != 0u)
+	{
+		vec3 coord = position / spacing - 0.5;
+		ivec3 base = ivec3 (floor (coord));
+		vec3 f = coord - vec3 (base);
+		/* base is own - 1 or own per axis, so corners are offsets -1..1. */
+		ivec3 first = base - (own + RC_SplitCameraCell (rcSplit, spacing)) + 1;
+		uint table = (self - 1u) * RC_SPLIT_NEIGHBOURHOOD;
+		for (uint i = 0u; i < 8u; ++i)
+		{
+			ivec3 corner = ivec3 (i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+			ivec3 c = first + corner;
+			vec3 w3 = mix (vec3 (1.0) - f, f, vec3 (corner));
+			uint probe = rcSplitNeighbourTable[table + uint (c.x + 3 * c.y + 9 * c.z)];
+			n.probe[i] = probe;
+			n.weight[i] = probe != 0u ? w3.x * w3.y * w3.z : 0.0;
+			total += n.weight[i];
+		}
+	}
+	else total = RC_SplitNeighbours (0u, lod, position, n);
+	vec3 irradiance = vec3 (0.0);
+	if (total > 0.0)
+		for (uint i = 0u; i < 8u; ++i)
+			if (n.weight[i] > 0.0) irradiance += n.weight[i] * RC_SplitSampleIrradiance (n.probe[i] - 1u, normal);
+	RC_SplitWriteIndirect (pixel, total > 0.0 ? irradiance / total : vec3 (0.0), total > 0.0);
+}
+
+void main ()
+{
+	uint id = RC_SplitInvocation ();
+	if (rcStage.stage == RC_SPLIT_MERGE && rcStage.cascade < RC_SPLIT_CASCADES) RC_SplitMerge (rcStage.cascade, id);
+	else if (rcStage.stage == RC_SPLIT_IRRADIANCE) RC_SplitIrradiance (id);
+	else if (rcStage.stage == RC_SPLIT_SHADE) RC_SplitShade ();
+}

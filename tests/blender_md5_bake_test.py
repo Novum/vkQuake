@@ -364,7 +364,7 @@ class BakeIntegrationTests(unittest.TestCase):
         obj.data.uv_layers.active.data[0].uv = (-.1, 0)
         before = source_snapshot()
         with self.assertRaisesRegex(ExportError, "UV|uv"):
-            addon.exporter.export(bpy.context, str(self.directory / "outside.md5mesh"), bake_size=32,
+            addon.exporter.export(bpy.context, str(self.directory / "outside.md5mesh"), bake_mode="AUTO", bake_size=32,
                                   bake_uv_mode="EXISTING")
         self.assertEqual(source_snapshot(), before)
         obj.data.uv_layers.active.data[0].uv = (0, 0)
@@ -373,7 +373,7 @@ class BakeIntegrationTests(unittest.TestCase):
         material.node_tree.links.new(mix.outputs[0], material.node_tree.nodes.get("Material Output").inputs["Surface"])
         before = source_snapshot()
         with self.assertRaisesRegex(ExportError, "Principled|Emission|Mix|shader"):
-            addon.exporter.export(bpy.context, str(self.directory / "unsupported.md5mesh"), bake_size=32)
+            addon.exporter.export(bpy.context, str(self.directory / "unsupported.md5mesh"), bake_mode="AUTO", bake_size=32)
         self.assertEqual(source_snapshot(), before)
         self.assertEqual(list(self.directory.iterdir()), [])
 
@@ -396,7 +396,7 @@ class BakeIntegrationTests(unittest.TestCase):
 
         with mock.patch.object(baking.BakeSession, "_bake_image", new=fail_second):
             with self.assertRaisesRegex((RuntimeError, ExportError), "injected material bake failure"):
-                addon.exporter.export(bpy.context, str(self.directory / "failed.md5mesh"),
+                addon.exporter.export(bpy.context, str(self.directory / "failed.md5mesh"), bake_mode="AUTO",
                                       bake_size=32, bake_margin=2, bake_samples=1)
         self.assertEqual(len(calls), 2)
         self.assertEqual(source_snapshot(), before)

@@ -27,6 +27,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "snd_codec.h"
 #include "bgmusic.h"
+#include "snd_spatial.h"
+#include "tasks.h"
+#include "q_ctype.h"
+#include "openpbr.h"
 
 static void S_Play (void);
 static void S_PlayVol (void);
@@ -102,6 +106,355 @@ static cvar_t ambient_fade = {"ambient_fade", "100", CVAR_NONE};
 static cvar_t snd_noextraupdate = {"snd_noextraupdate", "0", CVAR_NONE};
 static cvar_t snd_show = {"snd_show", "0", CVAR_NONE};
 static cvar_t _snd_mixahead = {"_snd_mixahead", "0.1", CVAR_ARCHIVE};
+
+/* Sound as two ears hear it, by Steam Audio, where the engine is built with it: each sound from where it is, past what is in
+ * its way, in the room the listener stands in. 0 for sound as it always was. See docs/steam-audio.md. */
+static cvar_t snd_steamaudio = {"snd_steamaudio", "1", CVAR_ARCHIVE};
+/* How much of what is in a sound's way counts, 0 to 1. At 1 a sound behind a wall is only what gets through the wall. */
+static cvar_t snd_steamaudio_occlusion = {"snd_steamaudio_occlusion", "0.8", CVAR_ARCHIVE};
+/* How loud the room's ringing is beside the sounds themselves. 0 for none. */
+static cvar_t snd_steamaudio_reverb = {"snd_steamaudio_reverb", "0.25", CVAR_ARCHIVE};
+
+float snd_channel_gain[MAX_CHANNELS];
+byte  snd_channel_placed[MAX_CHANNELS];
+byte  snd_channel_began[MAX_CHANNELS];
+
+
+/*
+=======================================================================
+Sound that has a place: Steam Audio (snd_spatial.h), where the engine is
+built with it. Each sound is heard from where it is by two ears, the map
+is in its way, and the room the listener stands in rings.
+=======================================================================
+*/
+static char		placed_world[MAX_QPATH]; /* the map the world was made of, or none */
+static int		placed_world_faces, placed_world_checked;
+static int		placed_made_of[SND_SPATIAL_MATERIALS]; /* how many faces of the world are of each material */
+static char		placed_unknown_said[32];			   /* an `acoustic` word some material file has that names nothing */
+static unsigned placed_materials_seen;				   /* the material files as they were when the world was made */
+static const qmodel_t *placed_shapes[SND_SPATIAL_SHAPES]; /* the parts of the map that move, each given as a shape once */
+static int			   placed_shape_count, placed_movers;
+static double	placed_materials_changed, placed_simulated, placed_room_asked;
+
+static void S_PlacedRoomTask (void *unused)
+{
+	(void)unused;
+	SndSpatial_ReverbWork ();
+}
+
+/* Waits for the room's ringing to be found, if it is being: the world is not to change under that. */
+static void S_PlacedWait (void)
+{
+	while (SndSpatial_ReverbWorking ())
+		SDL_Delay (1);
+}
+
+/* What a surface is made of, for sound. Its material file says, if it has one with an `acoustic` word in it. Failing that,
+ * a material that lets light through is cloth, and lets sound through; one that is metal all over is metal; and failing
+ * those it goes by what the texture is called, which the maps of the game name well enough and a model's skins do not. */
+static byte S_PlacedMaterial (const gltexture_t *texture, const char *name)
+{
+	char	 said[32] = "";
+	qboolean crossed = false;
+	float	 metal = 0;
+	if (OpenPBR_TextureAcoustic (texture, said, &crossed, &metal))
+	{
+		const int named = SndSpatial_MaterialNamed (said);
+		if (named >= 0) return (byte)named;
+		if (said[0] && !placed_unknown_said[0]) q_strlcpy (placed_unknown_said, said, sizeof (placed_unknown_said));
+		if (crossed) return SND_SPATIAL_CLOTH;
+		if (metal >= 0.5f) return SND_SPATIAL_METAL;
+	}
+	char   lower[32];
+	size_t length = 0;
+	for (; name && name[length] && length < sizeof (lower) - 1; ++length)
+		lower[length] = (char)q_tolower ((unsigned char)name[length]);
+	lower[length] = 0;
+	if (strstr (lower, "met") || strstr (lower, "tech") || strstr (lower, "door") || strstr (lower, "plat")) return SND_SPATIAL_METAL;
+	if (strstr (lower, "wood") || strstr (lower, "wiz") || strstr (lower, "crate")) return SND_SPATIAL_WOOD;
+	if (strstr (lower, "rock") || strstr (lower, "stone") || strstr (lower, "cliff") || strstr (lower, "ground")) return SND_SPATIAL_ROCK;
+	if (strstr (lower, "brick") || strstr (lower, "city") || strstr (lower, "wall")) return SND_SPATIAL_BRICK;
+	return SND_SPATIAL_GENERIC;
+}
+
+/* The world sound is in: the map's own faces, but for its sky and its water, each a fan of triangles; and the triangles of
+ * the models that stand in the map as part of it and stop what runs into them, a level that is a model among them. Each
+ * of what it is made of. */
+static void S_PlacedWorld (qmodel_t *world)
+{
+	S_PlacedWait ();
+	placed_world[0] = 0;
+	placed_world_faces = 0;
+	placed_shape_count = placed_movers = 0;
+	placed_unknown_said[0] = 0;
+	memset (placed_made_of, 0, sizeof (placed_made_of));
+	if (!world || world->type != mod_brush || world->numvertexes < 3 || world->nummodelsurfaces < 1)
+	{
+		SndSpatial_World (NULL, 0, NULL, NULL, 0);
+		return;
+	}
+	const qsm_data_t *statics = world->static_models;
+	int				  count = 0, standing = 0;
+	for (int i = 0; i < world->nummodelsurfaces; ++i)
+	{
+		const msurface_t *surface = &world->surfaces[world->firstmodelsurface + i];
+		if (!(surface->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) && surface->numedges >= 3) count += surface->numedges - 2;
+	}
+	for (uint32_t i = 0; statics && statics->triangles && i < statics->instance_count; ++i)
+	{
+		const qsm_instance_t *instance = &statics->instances[i];
+		if ((instance->flags & QSM_COLLISION) && instance->first_triangle <= statics->triangle_count && instance->triangle_count <= statics->triangle_count - instance->first_triangle)
+			standing += (int)instance->triangle_count;
+	}
+	const int corner_count = world->numvertexes + standing * 3;
+	float (*corners)[3] = (float (*)[3])Mem_Alloc ((size_t)corner_count * sizeof (*corners));
+	int (*faces)[3] = (int (*)[3])Mem_Alloc ((size_t)q_max (count + standing, 1) * sizeof (*faces));
+	byte *materials = (byte *)Mem_Alloc ((size_t)q_max (count + standing, 1));
+	for (int i = 0; i < world->numvertexes; ++i)
+		VectorCopy (world->vertexes[i].position, corners[i]);
+	int made = 0;
+	for (int i = 0; i < world->nummodelsurfaces; ++i)
+	{
+		const msurface_t *surface = &world->surfaces[world->firstmodelsurface + i];
+		if ((surface->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) || surface->numedges < 3) continue;
+		const texture_t *texture = surface->texinfo ? surface->texinfo->texture : NULL;
+		const byte		 material = S_PlacedMaterial (texture ? texture->gltexture : NULL, texture ? texture->name : NULL);
+		int				 fan[3] = {0, 0, 0};
+		for (int k = 0; k < surface->numedges; ++k)
+		{
+			const int edge = world->surfedges[surface->firstedge + k];
+			const int corner = (int)(edge > 0 ? world->edges[edge].v[0] : world->edges[-edge].v[1]);
+			if (k == 0) fan[0] = corner;
+			else if (k == 1)
+				fan[1] = corner;
+			else
+			{
+				/* A map's faces go clockwise seen from in front, and the world wants them the other way. */
+				faces[made][0] = fan[0];
+				faces[made][1] = corner;
+				faces[made][2] = fan[1];
+				materials[made++] = material;
+				++placed_made_of[material];
+				fan[1] = corner;
+			}
+		}
+	}
+	int corner = world->numvertexes;
+	for (uint32_t i = 0; statics && statics->triangles && i < statics->instance_count; ++i)
+	{
+		const qsm_instance_t *instance = &statics->instances[i];
+		if (!(instance->flags & QSM_COLLISION) || instance->first_triangle > statics->triangle_count || instance->triangle_count > statics->triangle_count - instance->first_triangle)
+			continue;
+		/* The model's triangles were laid down a surface at a time, in the order its surfaces come: so which surface, and
+		 * so which skin, a triangle is of can be counted off. A model that no longer has as many is all of its first skin. */
+		qmodel_t		 *model = Mod_ForName (instance->model, false);
+		const aliashdr_t *header = model && model->type == mod_alias ? (const aliashdr_t *)Mod_Extradata_Exact (model, (int)instance->skin) : NULL;
+		uint32_t		  expected = 0;
+		for (const aliashdr_t *surface = header; surface; surface = surface->nextsurface)
+			expected += surface->numindexes > 0 ? (uint32_t)(surface->numindexes / 3) : 0;
+		const qboolean	  counted = header && expected == instance->triangle_count;
+		const aliashdr_t *surface = header;
+		uint32_t		  left_in_surface = 0;
+		byte			  material = SND_SPATIAL_GENERIC;
+		qboolean		  material_known = false;
+		for (uint32_t t = 0; t < instance->triangle_count; ++t)
+		{
+			while (counted && surface && !left_in_surface)
+			{
+				left_in_surface = surface->numindexes > 0 ? (uint32_t)(surface->numindexes / 3) : 0;
+				material_known = false;
+				if (!left_in_surface) surface = surface->nextsurface;
+			}
+			if (!material_known)
+			{
+				const aliashdr_t   *of = counted && surface ? surface : header;
+				const gltexture_t  *skin = of && of->numskins > 0 ? of->gltextures[instance->skin < (uint32_t)of->numskins ? instance->skin : 0][0] : NULL;
+				material = S_PlacedMaterial (skin, skin ? skin->name : instance->model);
+				material_known = true;
+			}
+			const qsm_triangle_t *triangle = &statics->triangles[instance->first_triangle + t];
+			for (int k = 0; k < 3; ++k)
+			{
+				VectorCopy (triangle->position[k], corners[corner + k]);
+				faces[made][k] = corner + k;
+			}
+			materials[made++] = material;
+			++placed_made_of[material];
+			corner += 3;
+			if (counted && left_in_surface && !--left_in_surface) surface = surface->nextsurface;
+		}
+	}
+	if (SndSpatial_World ((const float (*)[3])corners, corner, (const int (*)[3])faces, materials, made))
+	{
+		q_strlcpy (placed_world, world->name, sizeof (placed_world));
+		placed_world_faces = made;
+	}
+	Mem_Free (corners);
+	Mem_Free (faces);
+	Mem_Free (materials);
+}
+
+/* The shape of a part of the map that moves, a door, a lift: given to the sound world the first time it is met, its faces
+ * about its own origin as the map has them. Less than 0 if it cannot be. */
+static int S_PlacedShape (const qmodel_t *model)
+{
+	for (int i = 0; i < placed_shape_count; ++i)
+		if (placed_shapes[i] == model) return i;
+	if (placed_shape_count >= SND_SPATIAL_SHAPES || model->nummodelsurfaces < 1) return -1;
+	int count = 0;
+	for (int i = 0; i < model->nummodelsurfaces; ++i)
+	{
+		const msurface_t *surface = &model->surfaces[model->firstmodelsurface + i];
+		if (!(surface->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) && surface->numedges >= 3) count += surface->numedges - 2;
+	}
+	if (!count) return -1;
+	float (*corners)[3] = (float (*)[3])Mem_Alloc ((size_t)count * 3 * sizeof (*corners));
+	int (*faces)[3] = (int (*)[3])Mem_Alloc ((size_t)count * sizeof (*faces));
+	byte *materials = (byte *)Mem_Alloc ((size_t)count);
+	int	  made = 0;
+	for (int i = 0; i < model->nummodelsurfaces; ++i)
+	{
+		const msurface_t *surface = &model->surfaces[model->firstmodelsurface + i];
+		if ((surface->flags & (SURF_DRAWSKY | SURF_DRAWTURB)) || surface->numedges < 3) continue;
+		const texture_t *texture = surface->texinfo ? surface->texinfo->texture : NULL;
+		const byte		 material = S_PlacedMaterial (texture ? texture->gltexture : NULL, texture ? texture->name : NULL);
+		const float		*first = NULL, *last = NULL;
+		for (int k = 0; k < surface->numedges; ++k)
+		{
+			const int	 edge = model->surfedges[surface->firstedge + k];
+			const float *at = model->vertexes[edge > 0 ? model->edges[edge].v[0] : model->edges[-edge].v[1]].position;
+			if (k == 0) first = at;
+			else if (k >= 2)
+			{
+				VectorCopy (first, corners[made * 3]);
+				VectorCopy (at, corners[made * 3 + 1]);
+				VectorCopy (last, corners[made * 3 + 2]);
+				for (int c = 0; c < 3; ++c)
+					faces[made][c] = made * 3 + c;
+				materials[made++] = material;
+			}
+			last = at;
+		}
+	}
+	const int shape = placed_shape_count;
+	const qboolean given = SndSpatial_Shape (shape, (const float (*)[3])corners, made * 3, (const int (*)[3])faces, materials, made);
+	Mem_Free (corners);
+	Mem_Free (faces);
+	Mem_Free (materials);
+	if (!given) return -1;
+	placed_shapes[placed_shape_count++] = model;
+	return shape;
+}
+
+/* What moves in the map is put where it is: every door, lift and wall the client knows of that is a part of the map, as it
+ * is drawn. One the client no longer knows of is gone from the sound world too. Not while the room's ringing is being
+ * found: the world is not to change under that, and this waits for the next time. */
+static void S_PlacedMovers (void)
+{
+	if (!placed_world[0] || SndSpatial_ReverbWorking () || !cl.entities) return;
+	for (int i = 1; i < cl.num_entities; ++i)
+	{
+		const entity_t *ent = &cl.entities[i];
+		/* A part of the map is a model called by a star and a number. One that is not drawn at all is not there. */
+		if (!ent->model || ent->model->type != mod_brush || ent->model->name[0] != '*' || ent->alpha == ENTALPHA_ZERO) continue;
+		const int shape = S_PlacedShape (ent->model);
+		if (shape < 0) continue;
+		/* A part of the map is turned as its angles say, with none of the quirk a monster's pitch has. */
+		vec3_t forward, right, up, left;
+		AngleVectors ((float *)ent->angles, forward, right, up);
+		VectorScale (right, -1, left);
+		SndSpatial_MoverPlace (i, shape, ent->origin, forward, left, up);
+	}
+	const int placed = SndSpatial_MoversPlaced ();
+	if (placed >= 0) placed_movers = placed;
+}
+
+/* Each frame, before anything is mixed: begun or ended as it is asked for, told where the listener is and what map it is in,
+ * and set to finding what is in each sound's way and how the room rings. */
+static void S_PlacedUpdate (void)
+{
+	const qboolean wanted = snd_steamaudio.value > 0 && SndSpatial_Available () && shm && shm->channels == 2;
+	if (wanted != SndSpatial_Running ())
+	{
+		S_PlacedWait ();
+		if (wanted)
+		{
+			if (SndSpatial_Start (shm->speed)) Con_Printf ("Steam Audio: sounds have places, at %d Hz\n", shm->speed);
+			else
+			{
+				Con_Printf ("Steam Audio could not be begun; sound is as it always was\n");
+				Cvar_SetValueQuick (&snd_steamaudio, 0);
+			}
+		}
+		else
+			SndSpatial_Stop ();
+		placed_world[0] = 0;
+		placed_world_faces = 0;
+		placed_simulated = placed_room_asked = 0;
+	}
+	if (!SndSpatial_Running ()) return;
+
+	const snd_spatial_settings_t settings = {CLAMP (0.0f, snd_steamaudio_occlusion.value, 1.0f), CLAMP (0.0f, snd_steamaudio_reverb.value, 4.0f), 0.0254f /* a unit is an inch, near enough */};
+	SndSpatial_Settings (&settings);
+
+	/* The world is the map the client is in. A map is known by its name and how much there is of it: the same place in
+	 * memory holds one map after another. */
+	qmodel_t *world = cls.state == ca_connected && cls.signon == SIGNONS ? cl.worldmodel : NULL;
+	if (world && world->needload) world = NULL;
+	const int faces = world ? world->nummodelsurfaces + world->numvertexes + (world->static_models ? (int)world->static_models->triangle_count : 0) : 0;
+	/* A material file written since, in the editor or by hand: what things are made of may have changed. The world is made
+	 * again once the files have been left alone for a second, and not for every one of them as a map loads. */
+	if (OpenPBR_EmissionEpoch () != placed_materials_seen)
+	{
+		placed_materials_seen = OpenPBR_EmissionEpoch ();
+		placed_materials_changed = realtime;
+	}
+	const qboolean stale = placed_materials_changed > 0 && (realtime - placed_materials_changed > 1.0 || realtime < placed_materials_changed);
+	if (world ? (strcmp (placed_world, world->name) != 0 || placed_world_checked != faces || stale) : placed_world[0] != 0)
+	{
+		S_PlacedWorld (world);
+		placed_world_checked = world && placed_world[0] ? faces : 0;
+		placed_materials_changed = 0;
+	}
+
+	SndSpatial_Listener (listener_origin, listener_forward, listener_right, listener_up);
+	/* What is in the way of each sound is found thirty times a second, and how the room rings four times, on another thread. */
+	if (realtime - placed_simulated > 1.0 / 30.0 || realtime < placed_simulated)
+	{
+		S_PlacedMovers ();
+		SndSpatial_Simulate ();
+		placed_simulated = realtime;
+	}
+	if ((realtime - placed_room_asked > 0.25 || realtime < placed_room_asked) && SndSpatial_ReverbBegin ())
+	{
+		placed_room_asked = realtime;
+		Task_AllocateAssignFuncAndSubmit (S_PlacedRoomTask, NULL, 0);
+	}
+}
+
+static void S_PlacedStats_f (void)
+{
+	if (!SndSpatial_Available ())
+	{
+		Con_Printf ("This engine was built without Steam Audio\n");
+		return;
+	}
+	if (!SndSpatial_Running ())
+	{
+		Con_Printf ("Steam Audio is not running (snd_steamaudio %g)\n", snd_steamaudio.value);
+		return;
+	}
+	int	  voices;
+	float clear, ringing[3];
+	SndSpatial_Stats (&voices, &clear, ringing);
+	Con_Printf ("Steam Audio: %d sounds have a place of %d at most; the world is %s, %d faces; the last sound looked at is %.0f%% in the clear; the room rings %.2f, %.2f and %.2f seconds, low notes to high\n",
+		voices, SND_SPATIAL_VOICES, placed_world[0] ? placed_world : "none", placed_world_faces, clear * 100, ringing[0], ringing[1], ringing[2]);
+	Con_Printf ("  %d doors, lifts and other parts of the map that move are in it, of %d shapes\n", placed_movers, placed_shape_count);
+	static const char *const names[SND_SPATIAL_MATERIALS] = {"generic", "brick", "concrete", "ceramic", "gravel", "carpet", "glass", "plaster", "wood", "metal", "rock", "cloth"};
+	for (int i = 0; i < SND_SPATIAL_MATERIALS; ++i)
+		if (placed_made_of[i]) Con_Printf ("  %d faces of %s\n", placed_made_of[i], names[i]);
+	if (placed_unknown_said[0]) Con_Printf ("  a material file says it is \"%s\", which is none of these\n", placed_unknown_said);
+}
 
 static void S_SoundInfo_f (void)
 {
@@ -187,6 +540,9 @@ void S_Init (void)
 	Cvar_RegisterVariable (&snd_filterquality);
 	Cvar_RegisterVariable (&snd_waterfx);
 	Cvar_RegisterVariable (&snd_pauselooping);
+	Cvar_RegisterVariable (&snd_steamaudio);
+	Cvar_RegisterVariable (&snd_steamaudio_occlusion);
+	Cvar_RegisterVariable (&snd_steamaudio_reverb);
 
 	if (safemode || COM_CheckParm ("-nosound"))
 		return;
@@ -198,6 +554,7 @@ void S_Init (void)
 	Cmd_AddCommand ("stopsound", S_StopAllSoundsC);
 	Cmd_AddCommand ("soundlist", S_SoundList);
 	Cmd_AddCommand ("soundinfo", S_SoundInfo_f);
+	Cmd_AddCommand ("steamaudio_stats", S_PlacedStats_f);
 
 	i = COM_CheckParm ("-sndspeed");
 	if (i && i < com_argc - 1)
@@ -242,6 +599,9 @@ void S_Shutdown (void)
 {
 	if (!sound_started)
 		return;
+
+	S_PlacedWait ();
+	SndSpatial_Stop ();
 
 	sound_started = 0;
 	snd_blocked = 0;
@@ -408,11 +768,19 @@ void SND_Spatialize (channel_t *ch)
 	vec_t  lscale, rscale, scale;
 	vec3_t source_vec;
 
+	const ptrdiff_t slot = ch - snd_channels;
+	const qboolean	counted = slot >= 0 && slot < MAX_CHANNELS;
+
 	// anything coming from the view entity will always be full volume
 	if (ch->entnum == cl.viewentity)
 	{
 		ch->leftvol = ch->master_vol;
 		ch->rightvol = ch->master_vol;
+		if (counted)
+		{
+			snd_channel_gain[slot] = (float)ch->master_vol * (1.0f / 255.0f);
+			snd_channel_placed[slot] = 0;
+		}
 		return;
 	}
 
@@ -420,6 +788,12 @@ void SND_Spatialize (channel_t *ch)
 	VectorSubtract (ch->origin, listener_origin, source_vec);
 	dist = VectorNormalize (source_vec) * ch->dist_mult;
 	dot = DotProduct (listener_right, source_vec);
+	// for the mixer that gives it a place: as loud as it is this far off, before either ear
+	if (counted)
+	{
+		snd_channel_gain[slot] = dist < 1.0 ? (float)ch->master_vol * (1.0f / 255.0f) * (float)(1.0 - dist) : 0.0f;
+		snd_channel_placed[slot] = 1;
+	}
 
 	if (shm->channels == 1)
 	{
@@ -489,6 +863,7 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 	target_chan->sfx = sfx;
 	target_chan->pos = 0.0;
 	target_chan->end = paintedtime + sc->length;
+	snd_channel_began[target_chan - snd_channels] = 1;
 
 	// if an identical sound has also been started this frame, offset the pos
 	// a bit to keep it from just making the first one louder
@@ -631,6 +1006,7 @@ void S_StaticSound (sfx_t *sfx, vec3_t origin, int vol, float attenuation)
 	}
 
 	ss = &snd_channels[total_channels];
+	snd_channel_began[total_channels] = 1;
 	total_channels++;
 
 	sc = S_LoadSound (sfx);
@@ -849,6 +1225,8 @@ void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	VectorCopy (right, listener_right);
 	VectorCopy (up, listener_up);
 
+	S_PlacedUpdate ();
+
 	// update general area ambient sound sources
 	S_UpdateAmbientSounds ();
 
@@ -867,7 +1245,8 @@ void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 		// try to combine static sounds with a previous channel of the same
 		// sound effect so we don't mix five torches every frame
 
-		if (i >= MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS)
+		// each torch is heard from where it is when sounds have places, and not as one torch louder
+		if (i >= MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS && !SndSpatial_Running ())
 		{
 			// see if it can just use the last one
 			if (combine && combine->sfx == ch->sfx)

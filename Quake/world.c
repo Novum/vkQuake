@@ -23,6 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // world.c -- world query functions
 
 #include "quakedef.h"
+#include "box_world.h"
+#include "sv_stance.h"
 
 // FTE-opimized world queries
 
@@ -1000,6 +1002,121 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, vec3_t p1, vec3_t p2, trace_t *tra
 	}
 }
 
+/* Set for the length of a move by an entity that is moved as the box it
+ * is, and not as the box the nearest hull was cut for: a player crouched. */
+static qboolean sv_exact_box;
+
+/* The solid parts of a brush model as convex pieces, made the first time
+ * they are wanted. NULL if they cannot be made. */
+static struct boxw_s *SV_BoxWorldFor (qmodel_t *model)
+{
+	if (model->box_world || model->box_world_tried) return model->box_world;
+	model->box_world_tried = true;
+	const hull_t *hull = &model->hulls[0];
+	const int	  count = hull->lastclipnode + 1;
+	if (!hull->clipnodes || !hull->planes || count < 1 || model->numplanes < 1) return NULL;
+	const double  began = Sys_DoubleTime ();
+	boxw_node_t	 *nodes = (boxw_node_t *)malloc ((size_t)count * sizeof (*nodes));
+	boxw_plane_t *planes = (boxw_plane_t *)malloc ((size_t)model->numplanes * sizeof (*planes));
+	float		  extent = 4096;
+	if (nodes && planes)
+	{
+		for (int i = 0; i < count; ++i)
+		{
+			nodes[i].plane = hull->clipnodes[i].planenum;
+			nodes[i].children[0] = hull->clipnodes[i].children[0];
+			nodes[i].children[1] = hull->clipnodes[i].children[1];
+		}
+		for (int i = 0; i < model->numplanes; ++i)
+		{
+			VectorCopy (hull->planes[i].normal, planes[i].normal);
+			planes[i].dist = hull->planes[i].dist;
+		}
+		for (int k = 0; k < 3; ++k)
+		{
+			extent = q_max (extent, fabsf (model->mins[k]) + 256);
+			extent = q_max (extent, fabsf (model->maxs[k]) + 256);
+		}
+		/* What stops a box in the hulls cut for boxes: solid, and sky. */
+		model->box_world = BoxWorld_Build (
+			nodes, count, planes, model->numplanes, hull->firstclipnode, CONTENTMASK_FROMQ1 (CONTENTS_SOLID) | CONTENTMASK_FROMQ1 (CONTENTS_SKY), extent);
+	}
+	free (nodes);
+	free (planes);
+	if (model->box_world)
+		Con_DPrintf (
+			"%s: %u pieces of %u planes for boxes of any size, in %.1f ms\n", model->name, BoxWorld_Pieces (model->box_world), BoxWorld_Planes (model->box_world),
+			(Sys_DoubleTime () - began) * 1000.0);
+	else
+		Con_DPrintf ("%s: no pieces could be made of it for boxes of any size\n", model->name);
+	return model->box_world;
+}
+
+/* A box that is not the size the hull was cut for, against a brush model.
+ * `trace` is what the hull gave, for the hull's box with its feet where
+ * this box's are.
+ *
+ * A box larger than the hull's is moved against the pieces as well, and
+ * whichever stops it first does. A box smaller, a player crouched, is
+ * another matter: the hull is right wherever it lets the box go, and where
+ * it stops the box it may only be the room above the box's head that it
+ * wants. That is so if what is drawn there stops a box of the hull's size
+ * too, and then the box is moved against the pieces as it is. If nothing
+ * drawn stops the hull's box, the hull was stopped by what is not drawn, a
+ * clip brush, and is right.
+ *
+ * Where the hull has the box in something from the start, the pieces are
+ * asked and the hull is not: the box is under something low, or in a place
+ * the map's compiler filled in for the hull because nothing of the hull's
+ * size could ever get there. A clip brush cannot be what it is in, since
+ * the box was stopped at the clip brush's face. */
+static void SV_ClipExactBox (edict_t *ent, qmodel_t *model, const hull_t *hull, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace)
+{
+	vec3_t	 hull_maxs, from, to;
+	qboolean larger = false, smaller = false;
+	for (int k = 0; k < 3; ++k)
+	{
+		hull_maxs[k] = mins[k] + hull->clip_maxs[k] - hull->clip_mins[k];
+		if (maxs[k] > hull_maxs[k] + 0.5f) larger = true;
+		if (maxs[k] < hull_maxs[k] - 0.5f) smaller = true;
+	}
+	if (!larger && !smaller) return;
+	const qboolean stopped = trace->fraction < 1 || trace->startsolid;
+	if (!larger && !stopped) return;
+	struct boxw_s *pieces = SV_BoxWorldFor (model);
+	if (!pieces) return;
+	VectorSubtract (start, ent->v.origin, from);
+	VectorSubtract (end, ent->v.origin, to);
+	vec3_t way;
+	VectorSubtract (end, start, way);
+	const float	 length = VectorLength (way);
+	boxw_trace_t as_hull, as_is;
+	if (!larger && !trace->startsolid)
+	{
+		BoxWorld_Sweep (pieces, from, to, mins, hull_maxs, &as_hull);
+		/* Something drawn has to stop it, and no further on than the hull did by more than a little. */
+		if (!as_hull.startsolid && !(as_hull.fraction < 1 && as_hull.fraction * length <= trace->fraction * length + 2.0f)) return;
+	}
+	BoxWorld_Sweep (pieces, from, to, mins, maxs, &as_is);
+	if (larger && !as_is.startsolid && !(as_is.fraction < trace->fraction)) return;
+	trace->startsolid = as_is.startsolid || (larger && trace->startsolid);
+	trace->allsolid = as_is.allsolid || (larger && trace->allsolid);
+	trace->inopen = true;
+	if (as_is.fraction < trace->fraction || !larger)
+	{
+		trace->fraction = as_is.fraction;
+		if (as_is.fraction < 1)
+		{
+			VectorMA (start, as_is.fraction, way, trace->endpos);
+			VectorCopy (as_is.normal, trace->plane.normal);
+			trace->plane.dist = as_is.dist + DotProduct (as_is.normal, ent->v.origin);
+			trace->contents = CONTENTS_SOLID;
+		}
+		else
+			VectorCopy (end, trace->endpos);
+	}
+}
+
 /*
 ==================
 SV_ClipMoveToEntity
@@ -1010,10 +1127,11 @@ eventually rotation) of the end points
 */
 trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, unsigned int hitcontents)
 {
-	trace_t trace;
-	vec3_t	offset;
-	vec3_t	start_l, end_l;
-	hull_t *hull;
+	trace_t	 trace;
+	vec3_t	 offset;
+	vec3_t	 start_l, end_l;
+	hull_t	*hull;
+	qboolean exact = false;
 
 	// fill in a default trace
 	memset (&trace, 0, sizeof (trace_t));
@@ -1052,11 +1170,20 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 		trace.plane.normal[2] = DotProductTranspose (tmp, axis, 2);
 	}
 	else
+	{
 		SV_RecursiveHullCheck (hull, start_l, end_l, &trace, hitcontents);
+		exact = sv_exact_box && ent->v.solid == SOLID_BSP;
+	}
 
 	// fix trace up by the offset
 	if (trace.fraction != 1)
 		VectorAdd (trace.endpos, offset, trace.endpos);
+
+	if (exact)
+	{
+		qmodel_t *model = qcvm->GetModel (ent->v.modelindex);
+		if (model && model->type == mod_brush && hull >= model->hulls && hull < model->hulls + MAX_MAP_HULLS) SV_ClipExactBox (ent, model, hull, start, mins, maxs, end, &trace);
+	}
 
 	// did we clip the move?
 	if (trace.fraction < 1 || trace.startsolid)
@@ -1386,6 +1513,8 @@ trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3
 	else
 		clip.hitcontents = CONTENTMASK_ANYSOLID;
 
+	sv_exact_box = passedict && !(type & MOVE_HITALLCONTENTS) && SV_Stance_ExactBox (passedict);
+
 	// clip to world
 	clip.trace = SV_ClipMoveToEntity (qcvm->edicts, start, mins, maxs, end, clip.hitcontents);
 	SV_ClipToStaticModels (&clip.trace, start, mins, maxs, end, clip.hitcontents);
@@ -1419,6 +1548,8 @@ trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3
 
 	if (qcvm == &cl.qcvm)
 		World_ClipToNetwork (&clip);
+
+	sv_exact_box = false;
 
 	if (clip.trace.ent)
 		assert_always (!clip.trace.ent->free);

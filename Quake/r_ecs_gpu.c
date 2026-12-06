@@ -5,7 +5,7 @@
 #include "quakedef.h"
 
 #define ECS_GPU_SLOTS DOUBLE_BUFFERED
-#define ECS_GPU_INSTANCE_BYTES 24u
+#define ECS_GPU_INSTANCE_BYTES 36u /* alias_instance_t */
 #define ECS_GPU_LOCAL_SIZE 64u
 
 typedef struct

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void assert_brush_planes_usable(const editor_map_t *map);
+
 static void expect_box(editor_sector_map_t *m,const double lo[3],const double hi[3])
 {
     char error[256]={0};if(!EditorSector_AddBox(m,lo,hi,"stone1",NULL,error,sizeof(error))){fprintf(stderr,"AddBox: %s\n",error);abort();}
@@ -91,7 +93,7 @@ static void test_duplicate_prop(void)
     assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
     assert(EditorSector_AddBoxOfType(&m,plo,phi,"stone1",EDITOR_SECTOR_PROP_DYNAMIC,NULL,error,sizeof error));
     assert(EditorSector_SetPropVelocity(&m,1,velocity,error,sizeof error));
-    strcpy(m.sectors[1].faces[0].material,"stone2");
+    assert(EditorSector_SetFaceMaterial(&m,1,0,"stone2",error,sizeof(error)));
     assert(EditorSector_DuplicateProp(&m,1,offset,&copy,error,sizeof error)&&copy==2);
     assert(m.sectors[copy].prop_type==EDITOR_SECTOR_PROP_DYNAMIC);
     assert(!memcmp(m.sectors[copy].prop_velocity,velocity,sizeof velocity));
@@ -245,6 +247,31 @@ static void test_merge_vertices(void)
     double moved[]={128,0,16};assert(EditorSector_SetVertex(&m,target,moved,error,sizeof(error)));
     assert(EditorSector_Validate(&m,error,sizeof(error)));EditorSector_Free(&m);
 }
+static void test_multi_merge_vertices(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};const double lo[]={0,0,0},hi[]={128,128,128};
+    /* Two adjacent corners of the floor weld at their midpoint. */
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    size_t a=vertex_at(&m,0,0,0),b=vertex_at(&m,128,0,0),ids[3]={a,b,b};
+    if(!EditorSector_MergeVerticesBest(&m,ids,3,error,sizeof(error))){fprintf(stderr,"multi merge: %s\n",error);abort();}
+    assert(m.vertices[a].position[0]==64&&m.vertices[a].position[1]==0&&m.vertices[a].position[2]==0);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));EditorSector_Free(&m);
+    /* Opposite corners pinch the shell, so no candidate works and nothing changes. */
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    a=vertex_at(&m,0,0,0);b=vertex_at(&m,128,128,128);ids[0]=a;ids[1]=b;ids[2]=b;
+    char *before=NULL,*after=NULL;size_t n=0,k=0;assert(EditorSector_Serialize(&m,&before,&n));
+    assert(!EditorSector_MergeVerticesBest(&m,ids,2,error,sizeof(error))&&*error);
+    assert(EditorSector_Serialize(&m,&after,&k)&&n==k&&!memcmp(before,after,n));free(before);free(after);
+    EditorSector_Free(&m);
+    /* A room vertex and a prop vertex never weld into one another. */
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    const double prop_lo[]={32,32,32},prop_hi[]={64,64,64};
+    if(!EditorSector_AddBoxOfType(&m,prop_lo,prop_hi,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof(error)))
+    {fprintf(stderr,"prop box: %s\n",error);abort();}
+    a=vertex_at(&m,0,0,0);b=vertex_at(&m,32,32,32);ids[0]=a;ids[1]=b;
+    assert(!EditorSector_MergeVerticesBest(&m,ids,2,error,sizeof(error))&&strstr(error,"different props"));
+    EditorSector_Free(&m);
+}
 /* Two stacked L-shaped prisms exercise concave, sloped portal faces and
    non-convex shells without restricting sectors to horizontal polygons. */
 static void make_concave_stack(editor_sector_map_t *m)
@@ -257,7 +284,7 @@ static void make_concave_stack(editor_sector_map_t *m)
     m->sectors=calloc(2,sizeof(*m->sectors));assert(m->sectors);m->num_sectors=2;
     for(size_t s=0;s<2;++s){editor_sector_t *sector=&m->sectors[s];sector->faces=calloc(8,sizeof(*sector->faces));assert(sector->faces);sector->num_faces=8;
         for(size_t f=0;f<8;++f){editor_sector_face_t *face=&sector->faces[f];face->num_vertices=f<2?6:4;face->vertices=calloc(face->num_vertices,sizeof(*face->vertices));assert(face->vertices);
-            strcpy(face->material,"stone1");face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
+            face->material=EditorSector_Material(m,"stone1");assert(face->material);face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
         for(size_t i=0;i<6;++i){sector->faces[0].vertices[i]=s*6+5-i;sector->faces[1].vertices[i]=(s+1)*6+i;
             size_t *side=sector->faces[i+2].vertices;side[0]=s*6+i;side[1]=s*6+(i+1)%6;side[2]=(s+1)*6+(i+1)%6;side[3]=(s+1)*6+i;}
     }
@@ -286,6 +313,26 @@ static void test_knife(void)
     assert(EditorSector_Serialize(&copy,&after,&n)&&n==len&&!memcmp(before,after,len));
     free(before);free(after);EditorSector_Free(&copy);EditorSector_Free(&m);
 
+    /* One knife line crosses both pieces of a wall split in two. The shared
+     * edge is cut once and both faces use that vertex. */
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    const double first_a[]={0,0,64},first_b[]={0,128,64};
+    assert(EditorSector_CutFace(&m,0,0,first_a,first_b,error,sizeof(error)));
+    const double across_a[]={0,64,128},across_b[]={0,64,0};
+    if(!EditorSector_CutFaces(&m,0,0,across_a,across_b,error,sizeof(error)))
+    {fprintf(stderr,"multi knife: %s\n",error);abort();}
+    assert(m.sectors[0].num_faces==9&&EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+    /* Endpoints within the knife weld distance use the corner vertices, so a
+     * second cut adds only the one point where it crosses the shared edge. */
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    assert(EditorSector_CutFace(&m,0,0,first_a,first_b,error,sizeof(error)));
+    const double near_a[]={0,0.05,128},near_b[]={0,127.95,0};
+    if(!EditorSector_CutFaces(&m,0,0,near_a,near_b,error,sizeof(error)))
+    {fprintf(stderr,"welded multi knife: %s\n",error);abort();}
+    assert(m.sectors[0].num_faces==9&&m.num_vertices==11&&EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+
     assert(EditorSector_Init(&m));expect_box(&m,lo,hi);expect_box(&m,other_lo,other_hi);
     assert(EditorSector_LinkPortal(&m,0,1,1,0,error,sizeof(error)));
     const double pa[]={128,48,0},pb[]={128,48,128};
@@ -308,7 +355,7 @@ static void test_knife(void)
     assert(EditorSector_Init(&m));expect_box(&m,lo,hi);expect_box(&m,other_lo,other_hi);
     assert(EditorSector_CutFace(&m,0,1,pa,pb,error,sizeof(error)));
     assert(EditorSector_CutFace(&m,1,0,pa,pb,error,sizeof(error)));
-    strcpy(m.sectors[0].faces[1].material,"stone2");
+    assert(EditorSector_SetFaceMaterial(&m,0,1,"stone2",error,sizeof(error)));
     assert(strcmp(m.sectors[0].faces[1].material,m.sectors[0].faces[6].material));
     assert(EditorSector_Serialize(&m,&before,&len)&&EditorSector_Parse(&copy,before,len,error,sizeof(error)));free(before);
     assert(!strcmp(copy.sectors[0].faces[1].material,"stone2")&&!strcmp(copy.sectors[0].faces[6].material,"stone1"));
@@ -317,6 +364,23 @@ static void test_knife(void)
     assert(copy.sectors[0].faces[6].portal_sector==EDITOR_SECTOR_NO_PORTAL);
     assert(EditorSector_Validate(&copy,error,sizeof(error)));EditorSector_Free(&copy);EditorSector_Free(&m);
 }
+static void test_sharp_edges (void)
+{
+    char error[256]={0};editor_sector_map_t m={0},copy={0};const double lo[]={0,0,0},hi[]={128,128,128};
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    size_t a=vertex_at(&m,0,0,0),b=vertex_at(&m,128,0,0),c=vertex_at(&m,128,128,0);
+    assert(EditorSector_SetEdgeSharp(&m,a,b,true,error,sizeof(error))&&EditorSector_EdgeSharp(&m,a,b)&&EditorSector_EdgeSharp(&m,b,a));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    char *text=NULL,*again=NULL;size_t length=0,again_length=0;
+    assert(EditorSector_Serialize(&m,&text,&length)&&strstr(text,"SHARP_EDGES 1\n"));
+    assert(EditorSector_Parse(&copy,text,length,error,sizeof(error))&&EditorSector_EdgeSharp(&copy,b,a));
+    assert(EditorSector_Clone(&m,&copy));
+    assert(EditorSector_SetEdgeSharp(&m,a,b,false,error,sizeof(error))&&!EditorSector_EdgeSharp(&m,a,b));
+    assert(EditorSector_Serialize(&m,&again,&again_length)&&!strstr(again,"SHARP_EDGES"));
+    assert(!EditorSector_SetEdgeSharp(&m,a,c,true,error,sizeof(error))&&strstr(error,"Not a sector edge"));
+    free(text);free(again);EditorSector_Free(&copy);EditorSector_Free(&m);
+}
+
 static void test_point_open_world(void)
 {
     editor_sector_map_t map={0};char error[256]={0};bool open=true,has=true;
@@ -388,8 +452,451 @@ static void test_static_model_points(void)
     {assert(!strcmp(model.model,"progs/sponza.md5mesh")&&model.origin[0]==32&&model.origin[1]==48&&model.origin[2]==64);found=true;}
     assert(found);EditorMap_Free(&compiled);EditorSector_Free(&source);EditorSector_Free(&loaded);
 }
+/* Two stacked rooms joined by a portal, with a prop standing in the lower. */
+static void make_linked_rooms(editor_sector_map_t *m)
+{
+    char error[256]={0};
+    const double lo[]={-128,-128,0},hi[]={128,128,128},up_lo[]={-128,-128,128},up_hi[]={128,128,256},p_lo[]={-16,-16,0},p_hi[]={16,16,32};
+    assert(EditorSector_Init(m));expect_box(m,lo,hi);expect_box(m,up_lo,up_hi);
+    assert(EditorSector_AddBoxOfType(m,p_lo,p_hi,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof(error)));
+    assert(EditorSector_LinkPortal(m,0,5,1,4,error,sizeof(error)));
+}
+static void test_translate_many(void)
+{
+    char error[256]={0};editor_sector_map_t m={0},before={0};const double delta[3]={64,-32,16},nothing[3]={NAN,0,0};
+    make_linked_rooms(&m);assert(EditorSector_Clone(&before,&m));
+    /* Both rooms and the prop move as one rigid group: every vertex by the
+     * same amount, the portal still paired, the document still valid. */
+    const size_t all[]={0,1,2,1};
+    assert(EditorSector_TranslateMany(&m,all,4,delta,error,sizeof(error)));
+    assert(m.num_vertices==before.num_vertices);
+    for(size_t i=0;i<m.num_vertices;++i)for(int k=0;k<3;++k)assert(m.vertices[i].position[k]==before.vertices[i].position[k]+delta[k]);
+    assert(m.sectors[0].faces[5].portal_sector==1&&m.sectors[1].faces[4].portal_sector==0&&EditorSector_Validate(&m,error,sizeof(error)));
+    /* A room moved alone takes the shared opening with it, which shears the
+     * other room; moving both is what keeps their shapes. */
+    editor_sector_map_t alone={0};assert(EditorSector_Clone(&alone,&before));
+    const size_t lower[]={0};
+    if(EditorSector_TranslateMany(&alone,lower,1,delta,error,sizeof(error))){
+        /* The upper room's ceiling stayed where it was while its floor followed. */
+        bool ceiling_stayed=true,floor_moved=false;
+        for(size_t i=0;i<alone.num_vertices;++i){
+            const double *was=before.vertices[i].position,*now=alone.vertices[i].position;
+            if(was[2]==256)ceiling_stayed=ceiling_stayed&&now[0]==was[0]&&now[1]==was[1]&&now[2]==was[2];
+            if(was[2]==128)floor_moved=floor_moved||now[0]!=was[0];
+        }
+        assert(ceiling_stayed&&floor_moved);
+    }
+    EditorSector_Free(&alone);
+    /* Failures leave the document alone; an empty list is a successful no-op. */
+    editor_sector_map_t same={0};assert(EditorSector_Clone(&same,&m));
+    const size_t bad[]={0,7};
+    assert(!EditorSector_TranslateMany(&m,bad,2,delta,error,sizeof(error))&&!EditorSector_TranslateMany(&m,all,4,nothing,error,sizeof(error)));
+    assert(!EditorSector_TranslateMany(&m,NULL,2,delta,error,sizeof(error))&&!EditorSector_TranslateMany(&m,all,4,NULL,error,sizeof(error)));
+    assert(EditorSector_TranslateMany(&m,NULL,0,delta,error,sizeof(error)));
+    for(size_t i=0;i<m.num_vertices;++i)for(int k=0;k<3;++k)assert(m.vertices[i].position[k]==same.vertices[i].position[k]);
+    /* The single-sector call is the same operation with one entry. */
+    const double back[3]={-64,32,-16};const size_t prop[]={2};
+    editor_sector_map_t one={0},many={0};assert(EditorSector_Clone(&one,&m)&&EditorSector_Clone(&many,&m));
+    assert(EditorSector_Translate(&one,2,back,error,sizeof(error))&&EditorSector_TranslateMany(&many,prop,1,back,error,sizeof(error)));
+    for(size_t i=0;i<one.num_vertices;++i)for(int k=0;k<3;++k)assert(one.vertices[i].position[k]==many.vertices[i].position[k]);
+    EditorSector_Free(&one);EditorSector_Free(&many);EditorSector_Free(&same);EditorSector_Free(&before);EditorSector_Free(&m);
+}
+static void test_remove_many(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};
+    make_linked_rooms(&m);
+    /* Removing the lower room and the prop leaves the upper room as sector 0,
+     * with its side of the portal closed. */
+    const size_t gone[]={2,0,2};
+    assert(EditorSector_RemoveMany(&m,gone,3,error,sizeof(error)));
+    assert(m.num_sectors==1&&m.sectors[0].prop_type==EDITOR_SECTOR_WORLD&&m.sectors[0].faces[4].portal_sector==EDITOR_SECTOR_NO_PORTAL);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    double top=-1e9;for(size_t f=0;f<m.sectors[0].num_faces;++f)for(size_t i=0;i<m.sectors[0].faces[f].num_vertices;++i)
+        if(m.vertices[m.sectors[0].faces[f].vertices[i]].position[2]>top)top=m.vertices[m.sectors[0].faces[f].vertices[i]].position[2];
+    assert(top==256);
+    /* An invalid index removes nothing; an empty list succeeds. */
+    const size_t bad[]={0,1};
+    assert(!EditorSector_RemoveMany(&m,bad,2,error,sizeof(error))&&m.num_sectors==1);
+    assert(!EditorSector_RemoveMany(&m,NULL,1,error,sizeof(error))&&EditorSector_RemoveMany(&m,NULL,0,error,sizeof(error))&&m.num_sectors==1);
+    EditorSector_Free(&m);
+    /* A link between two survivors is kept, renumbered. */
+    make_linked_rooms(&m);
+    const double far_lo[]={512,512,0},far_hi[]={640,640,128};expect_box(&m,far_lo,far_hi);
+    /* Rooms 0 and 1, prop 2, far room 3: without the prop the rooms stay linked. */
+    const size_t prop[]={2};
+    assert(EditorSector_RemoveMany(&m,prop,1,error,sizeof(error))&&m.num_sectors==3);
+    assert(m.sectors[0].faces[5].portal_sector==1&&m.sectors[1].faces[4].portal_sector==0&&EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+}
+static void sector_extent(const editor_sector_map_t *m,size_t sector,double lo[3],double hi[3])
+{
+    for(int k=0;k<3;++k){lo[k]=1e30;hi[k]=-1e30;}
+    for(size_t f=0;f<m->sectors[sector].num_faces;++f)for(size_t i=0;i<m->sectors[sector].faces[f].num_vertices;++i)for(int k=0;k<3;++k){
+        double p=m->vertices[m->sectors[sector].faces[f].vertices[i]].position[k];if(p<lo[k])lo[k]=p;if(p>hi[k])hi[k]=p;}
+}
+static size_t count_portals(const editor_sector_map_t *m,size_t sector)
+{
+    size_t n=0;for(size_t f=0;f<m->sectors[sector].num_faces;++f)n+=m->sectors[sector].faces[f].portal_sector!=EDITOR_SECTOR_NO_PORTAL;return n;
+}
+static void test_merge_rooms(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};editor_map_t compiled={0};size_t merged=99;double lo[3],hi[3];
+    /* Two stacked rooms joined by their whole shared face, and a prop. The
+     * list may repeat a room, in any order. */
+    make_linked_rooms(&m);
+    assert(EditorSector_SetFaceMaterial(&m,1,5,"metal1",error,sizeof(error)));
+    m.sectors[0].faces[0].source_group=m.sectors[0].faces[1].source_group=1;
+    m.sectors[1].faces[0].source_group=m.sectors[1].faces[1].source_group=1;
+    const size_t both[]={1,0,1};
+    if(!EditorSector_MergeRooms(&m,both,3,&merged,error,sizeof(error))){fprintf(stderr,"merge: %s\n",error);abort();}
+    /* One room of ten faces remains as sector 0, with no opening; the prop
+     * moved down a number and is untouched. */
+    assert(merged==0&&m.num_sectors==2&&m.sectors[0].prop_type==EDITOR_SECTOR_WORLD&&m.sectors[1].prop_type==EDITOR_SECTOR_PROP_STATIC);
+    assert(m.sectors[0].num_faces==10&&m.sectors[1].num_faces==6&&!count_portals(&m,0));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    sector_extent(&m,0,lo,hi);assert(lo[0]==-128&&lo[1]==-128&&lo[2]==0&&hi[0]==128&&hi[1]==128&&hi[2]==256);
+    /* Faces keep their materials, lower room first, and face groups from
+     * different rooms stay distinct. */
+    assert(!strcmp(m.sectors[0].faces[9].material,"metal1")&&!strcmp(m.sectors[0].faces[0].material,"stone1"));
+    assert(m.sectors[0].faces[0].source_group==1&&m.sectors[0].faces[1].source_group==1&&m.sectors[0].faces[2].source_group==0);
+    assert(m.sectors[0].faces[5].source_group==2&&m.sectors[0].faces[6].source_group==2&&m.sectors[0].faces[7].source_group==0);
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);EditorMap_Free(&compiled);
+    EditorSector_Free(&m);
+
+    /* Refusals leave the document exactly as it was. */
+    make_linked_rooms(&m);
+    const double far_lo[]={512,512,0},far_hi[]={640,640,128};expect_box(&m,far_lo,far_hi); /* rooms 0 and 1, prop 2, far room 3 */
+    char *before=NULL,*after=NULL;size_t before_length=0,after_length=0;assert(EditorSector_Serialize(&m,&before,&before_length));
+    const size_t one[]={0,0},with_prop[]={0,1,2},apart[]={0,3},chain[]={1,0,3},bad[]={0,4};
+    assert(!EditorSector_MergeRooms(&m,one,2,&merged,error,sizeof(error))&&strstr(error,"at least two"));
+    assert(!EditorSector_MergeRooms(&m,one,1,&merged,error,sizeof(error))&&!EditorSector_MergeRooms(&m,NULL,0,&merged,error,sizeof(error)));
+    assert(!EditorSector_MergeRooms(&m,NULL,2,&merged,error,sizeof(error)));
+    assert(!EditorSector_MergeRooms(&m,with_prop,3,&merged,error,sizeof(error))&&strstr(error,"prop"));
+    assert(!EditorSector_MergeRooms(&m,apart,2,&merged,error,sizeof(error))&&strstr(error,"joined by portals"));
+    assert(!EditorSector_MergeRooms(&m,chain,3,&merged,error,sizeof(error))&&strstr(error,"sector 3"));
+    assert(!EditorSector_MergeRooms(&m,bad,2,&merged,error,sizeof(error))&&strstr(error,"Invalid"));
+    assert(EditorSector_Serialize(&m,&after,&after_length)&&after_length==before_length&&!memcmp(before,after,before_length));
+    free(before);free(after);
+    /* Rooms that touch without a portal are still two rooms. */
+    assert(EditorSector_UnlinkPortal(&m,0,5,error,sizeof(error)));
+    const size_t touching[]={0,1};
+    assert(!EditorSector_MergeRooms(&m,touching,2,&merged,error,sizeof(error))&&strstr(error,"joined by portals")&&m.num_sectors==4);
+    EditorSector_Free(&m);
+
+    /* A saved document can number the points of an opening separately on
+     * its two sides. The merged shell must still close. */
+    make_linked_rooms(&m);
+    for(int corner=0;corner<4;++corner)duplicate_sector_vertex(&m,1,vertex_at(&m,corner&1?128:-128,corner&2?128:-128,128));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    if(!EditorSector_MergeRooms(&m,touching,2,NULL,error,sizeof(error))){fprintf(stderr,"merge separate vertices: %s\n",error);abort();}
+    assert(m.num_sectors==2&&m.sectors[0].num_faces==10&&EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+
+    /* A tower whose rooms are not numbered in order of height: 0, 2, 1, 3
+     * from the bottom. Each is reached through the one below it. */
+    assert(EditorSector_Init(&m));
+    static const double levels[4]={0,256,128,384};
+    for(int room=0;room<4;++room){const double lo[]={-64,-64,levels[room]},hi[]={64,64,levels[room]+128};expect_box(&m,lo,hi);}
+    assert(EditorSector_LinkPortal(&m,0,5,2,4,error,sizeof(error))&&EditorSector_LinkPortal(&m,2,5,1,4,error,sizeof(error))&&
+        EditorSector_LinkPortal(&m,1,5,3,4,error,sizeof(error)));
+    const size_t tower[]={0,1,2,3};
+    if(!EditorSector_MergeRooms(&m,tower,4,&merged,error,sizeof(error))){fprintf(stderr,"merge tower: %s\n",error);abort();}
+    assert(merged==0&&m.num_sectors==1&&m.sectors[0].num_faces==18&&EditorSector_Validate(&m,error,sizeof(error)));
+    sector_extent(&m,0,lo,hi);assert(lo[2]==0&&hi[2]==512);
+    EditorSector_Free(&m);
+
+    /* Rooms whose shared wall is only half open would be left with a
+     * sheet of wall inside the merged room. That is refused. */
+    const double room_lo[]={-128,-128,0},room_hi[]={128,128,128},up_lo[]={-128,-128,128},up_hi[]={128,128,256};
+    const double cut_a[]={-128,0,128},cut_b[]={128,0,128};
+    assert(EditorSector_Init(&m));expect_box(&m,room_lo,room_hi);expect_box(&m,up_lo,up_hi);
+    assert(EditorSector_CutFace(&m,0,5,cut_a,cut_b,error,sizeof(error))&&EditorSector_CutFace(&m,1,4,cut_a,cut_b,error,sizeof(error)));
+    assert(m.sectors[0].num_faces==7&&m.sectors[1].num_faces==7);
+    assert(EditorSector_LinkPortal(&m,0,5,1,4,error,sizeof(error))||EditorSector_LinkPortal(&m,0,5,1,6,error,sizeof(error)));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    assert(!EditorSector_MergeRooms(&m,touching,2,&merged,error,sizeof(error))&&m.num_sectors==2&&m.sectors[0].num_faces==7&&count_portals(&m,0)==1);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+}
+/* Each distinct material name is held once by a map, and faces point to it. */
+static void test_material_names(void)
+{
+    char error[256]={0};editor_sector_map_t m={0},copy={0};
+    const double lo[]={0,0,0},hi[]={64,64,64},lo2[]={128,0,0},hi2[]={192,64,64};
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);expect_box(&m,lo2,hi2);
+    /* Twelve faces, one name. */
+    assert(m.num_materials==1&&!strcmp(m.materials[0],"stone1"));
+    for(size_t s=0;s<2;++s)for(size_t f=0;f<6;++f)assert(m.sectors[s].faces[f].material==m.materials[0]);
+    assert(sizeof(m.sectors[0].faces[0].material)==sizeof(char *));
+    /* Asking for a name gives the map's one copy of it. */
+    const char *stone=EditorSector_Material(&m,"stone1"),*brick=EditorSector_Material(&m,"walls/brick_red");
+    assert(stone==m.materials[0]&&brick&&brick!=stone&&!strcmp(brick,"walls/brick_red")&&m.num_materials==2);
+    assert(EditorSector_Material(&m,"walls/brick_red")==brick&&m.num_materials==2);
+    /* A name may be 255 characters, and no more; and nothing a document's text cannot hold. */
+    char longest[300];memset(longest,'a',255);longest[255]=0;
+    const char *kept=EditorSector_Material(&m,longest);assert(kept&&strlen(kept)==255&&m.num_materials==3);
+    memset(longest,'a',256);longest[256]=0;assert(!EditorSector_Material(&m,longest));
+    assert(!EditorSector_Material(&m,"")&&!EditorSector_Material(&m,NULL)&&!EditorSector_Material(&m,"two words")&&!EditorSector_Material(&m,"q\"uote"));
+    assert(!EditorSector_Material(&m,"br{ace")&&!EditorSector_Material(&m,"br}ace")&&!EditorSector_Material(&m,"par(en")&&!EditorSector_Material(&m,"par)en"));
+    assert(!EditorSector_Material(&m,"caf\xc3\xa9")&&!EditorSector_Material(&m,"tab\tbed")&&!EditorSector_Material(NULL,"stone1")&&m.num_materials==3);
+    /* Setting a face's material. */
+    memset(longest,'b',255);longest[255]=0;
+    assert(EditorSector_SetFaceMaterial(&m,1,2,"walls/brick_red",error,sizeof(error))&&m.sectors[1].faces[2].material==brick);
+    assert(EditorSector_SetFaceMaterial(&m,0,5,longest,error,sizeof(error))&&!strcmp(m.sectors[0].faces[5].material,longest)&&m.num_materials==4);
+    assert(!EditorSector_SetFaceMaterial(&m,2,0,"stone1",error,sizeof(error))&&!EditorSector_SetFaceMaterial(&m,0,6,"stone1",error,sizeof(error)));
+    assert(!EditorSector_SetFaceMaterial(&m,0,0,"two words",error,sizeof(error))&&strstr(error,"Invalid material")&&m.sectors[0].faces[0].material==stone);
+    assert(!EditorSector_SetFaceMaterial(&m,0,0,NULL,error,sizeof(error))&&!EditorSector_SetFaceMaterial(NULL,0,0,"stone1",error,sizeof(error)));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    /* A copy has its own names, and only those some face still uses: the
+     * all-a name was never given to a face. */
+    assert(EditorSector_Clone(&copy,&m)&&copy.num_materials==3);
+    for(size_t i=0;i<copy.num_materials;++i)for(size_t j=0;j<m.num_materials;++j)assert(copy.materials[i]!=m.materials[j]);
+    assert(!strcmp(copy.sectors[1].faces[2].material,"walls/brick_red")&&copy.sectors[1].faces[2].material!=brick);
+    assert(copy.sectors[0].faces[0].material==copy.sectors[1].faces[0].material&&!strcmp(copy.sectors[0].faces[5].material,longest));
+    /* The copy does not depend on the original. */
+    EditorSector_Free(&m);assert(!m.materials&&!m.num_materials);
+    assert(!strcmp(copy.sectors[0].faces[0].material,"stone1")&&EditorSector_Validate(&copy,error,sizeof(error)));
+    /* Saved and read back, long names and folders included. */
+    char *text=NULL;size_t length=0;editor_sector_map_t loaded={0};
+    assert(EditorSector_Serialize(&copy,&text,&length)&&EditorSector_Parse(&loaded,text,length,error,sizeof(error)));
+    assert(loaded.num_materials==3&&!strcmp(loaded.sectors[1].faces[2].material,"walls/brick_red")&&!strcmp(loaded.sectors[0].faces[5].material,longest));
+    assert(loaded.sectors[0].faces[0].material==loaded.sectors[1].faces[3].material);
+    /* A file with a name too long, or one no document could have written, is refused. */
+    char *edited=malloc(length+64);assert(edited);
+    char *at=strstr(text,longest);assert(at);size_t before=(size_t)(at-text);
+    memcpy(edited,text,before+255);edited[before+255]='b';memcpy(edited+before+256,at+255,length-before-255+1);
+    assert(!EditorSector_Parse(&loaded,edited,length+1,error,sizeof(error))&&loaded.num_materials==3&&!strstr(error,"emory"));
+    memcpy(edited,text,length+1);edited[before+5]='"';
+    assert(!EditorSector_Parse(&loaded,edited,length,error,sizeof(error))&&loaded.num_materials==3&&!strstr(error,"emory"));
+    free(edited);free(text);
+    /* A face left without a material is not a valid document. */
+    loaded.sectors[0].faces[0].material=NULL;assert(!EditorSector_Validate(&loaded,error,sizeof(error))&&strstr(error,"invalid data"));
+    EditorSector_Free(&loaded);EditorSector_Free(&copy);
+}
+/* Parse a document's text with one piece of it replaced. */
+static bool parses_with(const char *text,const char *old,const char *new_text)
+{
+    const char *at=strstr(text,old);assert(at&&!strstr(at+1,old));
+    size_t before=(size_t)(at-text),n=strlen(text)-strlen(old)+strlen(new_text);char *changed=malloc(n+1),error[256]={0};
+    memcpy(changed,text,before);memcpy(changed+before,new_text,strlen(new_text));strcpy(changed+before+strlen(new_text),at+strlen(old));
+    editor_sector_map_t parsed={0};bool ok=EditorSector_Parse(&parsed,changed,n,error,sizeof(error));
+    EditorSector_Free(&parsed);free(changed);return ok;
+}
+/* The compiled world shows a material only on the authored face itself.
+ * A back or side face offset from it would put that material outside the
+ * room; an extruded wall shell used to do exactly that. */
+static void test_no_shell_extrusion(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};editor_map_t compiled={0};
+    const double lo[]={0,0,0},hi[]={128,128,128};
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);
+    size_t shown=0;
+    for(size_t e=0;e<compiled.num_entities;++e)for(size_t b=0;b<compiled.entities[e].num_brushes;++b)
+        for(size_t f=0;f<compiled.entities[e].brushes[b].num_faces;++f){
+            const editor_map_face_t *face=&compiled.entities[e].brushes[b].faces[f];
+            if(strcmp(face->mapping,"stone1 0 0 0 1 1"))continue;
+            ++shown;
+            for(int v=0;v<3;++v)for(int k=0;k<3;++k)
+                assert(face->points[v][k]>=lo[k]-1e-6&&face->points[v][k]<=hi[k]+1e-6);
+        }
+    assert(shown>=6);EditorMap_Free(&compiled);EditorSector_Free(&m);
+}
+static size_t count_mappings(const editor_map_t *map,const char *mapping)
+{
+    size_t n=0;
+    for(size_t e=0;e<map->num_entities;++e)for(size_t b=0;b<map->entities[e].num_brushes;++b)for(size_t f=0;f<map->entities[e].brushes[b].num_faces;++f)
+        if(!strcmp(map->entities[e].brushes[b].faces[f].mapping,mapping))++n;
+    return n;
+}
+/* QBSP derives each brush plane from three points and rejects a face whose
+ * normal is shorter than 1e-6. Compiled brushes must never contain one, or
+ * the clip hulls can shoot off toward the winding limit. */
+static void assert_brush_planes_usable(const editor_map_t *map)
+{
+    for(size_t e=0;e<map->num_entities;++e)for(size_t b=0;b<map->entities[e].num_brushes;++b)
+        for(size_t f=0;f<map->entities[e].brushes[b].num_faces;++f){
+            const double (*p)[3]=map->entities[e].brushes[b].faces[f].points;double u[3],v[3],cross[3];
+            for(int k=0;k<3;++k){u[k]=p[1][k]-p[0][k];v[k]=p[2][k]-p[0][k];}
+            cross[0]=u[1]*v[2]-u[2]*v[1];cross[1]=u[2]*v[0]-u[0]*v[2];cross[2]=u[0]*v[1]-u[1]*v[0];
+            assert(isfinite(cross[0])&&isfinite(cross[1])&&isfinite(cross[2]));
+            assert(cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2]>2.0e-12);
+            /* QBSP heals edges below 0.0001, which can turn a needle face into
+             * two points and stop the build. Clipped cells are welded first. */
+            for(int e=0;e<3;++e){
+                double edge[3];for(int k=0;k<3;++k)edge[k]=p[(e+1)%3][k]-p[e][k];
+                assert(edge[0]*edge[0]+edge[1]*edge[1]+edge[2]*edge[2]>4.0e-8);
+            }
+        }
+}
+static bool same_alignment(const editor_sector_face_t *face,double s0,double s1,double c0,double c1,double r)
+{
+    editor_sector_alignment_t a;bool any=EditorSector_FaceAlignment(face,&a);
+    return a.shift[0]==s0&&a.shift[1]==s1&&a.scale[0]==c0&&a.scale[1]==c1&&a.rotation==r&&any==(s0!=0||s1!=0||c0!=1||c1!=1||r!=0);
+}
+/* The face of a sector that lies in the plane where one coordinate has a value. */
+static size_t face_on(const editor_sector_map_t *m,size_t sector,int axis,double value)
+{
+    for(size_t f=0;f<m->sectors[sector].num_faces;++f){const editor_sector_face_t *face=&m->sectors[sector].faces[f];bool on=true;
+        for(size_t v=0;v<face->num_vertices;++v)if(m->vertices[face->vertices[v]].position[axis]!=value)on=false;
+        if(on)return f;}
+    assert(!"no such face");return 0;
+}
+static void test_alignment(void)
+{
+    char error[256]={0},*text=NULL,*again=NULL;size_t length=0,again_length=0;editor_sector_map_t m={0},copy={0};editor_map_t compiled={0};
+    const double lo[]={0,0,0},hi[]={128,128,128},side_lo[]={128,32,0},side_hi[]={192,96,64},p_lo[]={32,32,0},p_hi[]={48,48,16};
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);expect_box(&m,side_lo,side_hi);
+    assert(EditorSector_AddBoxOfType(&m,p_lo,p_hi,"stone1",EDITOR_SECTOR_PROP_DYNAMIC,NULL,error,sizeof(error)));
+    const size_t east=face_on(&m,0,0,128),floor=face_on(&m,0,2,0),prop_top=face_on(&m,2,2,16);
+    /* A new face is not aligned, which reads as a scale of one; and a
+     * document without alignment says nothing of it. */
+    for(size_t s=0;s<m.num_sectors;++s)for(size_t f=0;f<m.sectors[s].num_faces;++f)assert(same_alignment(&m.sectors[s].faces[f],0,0,1,1,0));
+    assert(m.sectors[0].faces[east].alignment.scale[0]==0);
+    assert(EditorSector_Serialize(&m,&text,&length)&&!strstr(text,"FACE_ALIGNMENT"));
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);
+    size_t plain=count_mappings(&compiled,"stone1 0 0 0 1 1"),skip=count_mappings(&compiled,"skip 0 0 0 1 1"),faces=0;
+    for(size_t e=0;e<compiled.num_entities;++e)for(size_t b=0;b<compiled.entities[e].num_brushes;++b)faces+=compiled.entities[e].brushes[b].num_faces;
+    assert(plain&&skip&&plain+skip==faces);EditorMap_Free(&compiled);free(text);text=NULL;
+
+    /* Setting one. A whole turn or more is the same turn within one. */
+    const editor_sector_alignment_t laid={{8,-16},{2,0.5},30},turned={{0,0},{1,1},390},back={{0,0},{0,-2},-450};
+    assert(EditorSector_SetFaceAlignment(&m,0,east,&laid,error,sizeof(error))&&same_alignment(&m.sectors[0].faces[east],8,-16,2,0.5,30));
+    assert(EditorSector_SetFaceAlignment(&m,0,floor,&turned,error,sizeof(error))&&same_alignment(&m.sectors[0].faces[floor],0,0,1,1,30));
+    /* A scale of zero is one; a negative one mirrors. */
+    assert(EditorSector_SetFaceAlignment(&m,2,prop_top,&back,error,sizeof(error))&&same_alignment(&m.sectors[2].faces[prop_top],0,0,1,-2,-90));
+    for(size_t f=0;f<6;++f)if(f!=east&&f!=floor)assert(same_alignment(&m.sectors[0].faces[f],0,0,1,1,0));
+    /* What cannot be used changes nothing. */
+    const editor_sector_alignment_t bad[]={{{NAN,0},{1,1},0},{{0,INFINITY},{1,1},0},{{0,0},{NAN,1},0},{{0,0},{1,INFINITY},0},{{0,0},{1,1},NAN},{{0,0},{1,1},INFINITY},
+        {{EDITOR_SECTOR_SHIFT_LIMIT+1,0},{1,1},0},{{0,-EDITOR_SECTOR_SHIFT_LIMIT-1},{1,1},0},{{0,0},{EDITOR_SECTOR_SCALE_MIN/2,1},0},{{0,0},{1,-EDITOR_SECTOR_SCALE_MAX*2},0}};
+    for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);++i){error[0]=0;
+        assert(!EditorSector_SetFaceAlignment(&m,0,east,&bad[i],error,sizeof(error))&&strstr(error,"alignment")&&same_alignment(&m.sectors[0].faces[east],8,-16,2,0.5,30));}
+    const editor_sector_alignment_t edge={{EDITOR_SECTOR_SHIFT_LIMIT,-EDITOR_SECTOR_SHIFT_LIMIT},{EDITOR_SECTOR_SCALE_MIN,-EDITOR_SECTOR_SCALE_MAX},359.5};
+    assert(EditorSector_SetFaceAlignment(&m,1,0,&edge,error,sizeof(error))&&same_alignment(&m.sectors[1].faces[0],EDITOR_SECTOR_SHIFT_LIMIT,-EDITOR_SECTOR_SHIFT_LIMIT,EDITOR_SECTOR_SCALE_MIN,-EDITOR_SECTOR_SCALE_MAX,359.5));
+    /* Any one value makes a face an aligned one. */
+    const editor_sector_alignment_t ones[]={{{1,0},{1,1},0},{{0,1},{1,1},0},{{0,0},{2,1},0},{{0,0},{1,2},0},{{0,0},{1,1},1},{{0,0},{0,0},0}};
+    for(size_t i=0;i<sizeof(ones)/sizeof(ones[0]);++i)
+        assert(EditorSector_SetFaceAlignment(&m,1,0,&ones[i],error,sizeof(error))&&EditorSector_FaceAlignment(&m.sectors[1].faces[0],NULL)==(i<5));
+    const editor_sector_alignment_t none={{0,0},{1,1},0};
+    assert(EditorSector_SetFaceAlignment(&m,1,0,&none,error,sizeof(error))&&same_alignment(&m.sectors[1].faces[0],0,0,1,1,0));
+    assert(!EditorSector_SetFaceAlignment(&m,3,0,&laid,error,sizeof(error))&&!EditorSector_SetFaceAlignment(&m,0,6,&laid,error,sizeof(error)));
+    assert(!EditorSector_SetFaceAlignment(&m,0,east,NULL,error,sizeof(error))&&!EditorSector_SetFaceAlignment(NULL,0,east,&laid,error,sizeof(error)));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+
+    /* The document lists the aligned faces, and reads back the same. */
+    char line[160];
+    assert(EditorSector_Serialize(&m,&text,&length)&&strstr(text,"FACE_ALIGNMENT 3\n"));
+    snprintf(line,sizeof(line),"\n0 %zu 8 -16 2 0.5 30\n",east);assert(strstr(text,line));
+    snprintf(line,sizeof(line),"\n2 %zu 0 0 1 -2 -90\n",prop_top);assert(strstr(text,line));
+    assert(strstr(text,"FACE_ALIGNMENT")>strstr(text,"SECTOR_PROPS")&&strstr(text,"FACE_ALIGNMENT")<strstr(text,"ENTITIES"));
+    assert(EditorSector_Parse(&copy,text,length,error,sizeof(error)));
+    assert(same_alignment(&copy.sectors[0].faces[east],8,-16,2,0.5,30)&&same_alignment(&copy.sectors[0].faces[floor],0,0,1,1,30)&&same_alignment(&copy.sectors[2].faces[prop_top],0,0,1,-2,-90));
+    assert(same_alignment(&copy.sectors[1].faces[0],0,0,1,1,0));
+    assert(EditorSector_Serialize(&copy,&again,&again_length)&&again_length==length&&!memcmp(text,again,length));free(again);again=NULL;
+    EditorSector_Free(&copy);
+    /* A list that is not what it says is refused. */
+    snprintf(line,sizeof(line),"0 %zu 8 -16 2 0.5 30\n",east);
+    char changed[200];
+    assert(parses_with(text,line,line));
+    snprintf(changed,sizeof(changed),"0 %zu 8 -16 2 0.5 31\n",east);assert(parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 6 8 -16 2 0.5 30\n");assert(!parses_with(text,line,changed));           /* no such face */
+    snprintf(changed,sizeof(changed),"3 %zu 8 -16 2 0.5 30\n",east);assert(!parses_with(text,line,changed));     /* no such sector */
+    snprintf(changed,sizeof(changed),"0 %zu 0 0 1 1 0\n",east);assert(!parses_with(text,line,changed));          /* says nothing */
+    snprintf(changed,sizeof(changed),"0 %zu 0 0 0 0 0\n",east);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 8 -16 2 0.5 360\n",east);assert(!parses_with(text,line,changed));    /* out of range */
+    snprintf(changed,sizeof(changed),"0 %zu 8 -16 2 512 30\n",east);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 8 -16 2 nan 30\n",east);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 8 -16 2 0.5\n",east);assert(!parses_with(text,line,changed));        /* a value short */
+    snprintf(changed,sizeof(changed),"0 %zu 0 0 1 1 30\n",floor);assert(!parses_with(text,line,changed));        /* the floor twice */
+    assert(!parses_with(text,"FACE_ALIGNMENT 3\n","FACE_ALIGNMENT 2\n")&&!parses_with(text,"FACE_ALIGNMENT 3\n","FACE_ALIGNMENT 4\n"));
+    assert(!parses_with(text,"FACE_ALIGNMENT 3\n","FACE_ALIGNMENT -1\n")&&!parses_with(text,"FACE_ALIGNMENT 3\n","FACE_ALIGNED 3\n"));
+    free(text);text=NULL;
+
+    /* A copy keeps it, and so does the compiler's map: shift, turn, scale. */
+    assert(EditorSector_Clone(&copy,&m)&&same_alignment(&copy.sectors[0].faces[east],8,-16,2,0.5,30)&&same_alignment(&copy.sectors[2].faces[prop_top],0,0,1,-2,-90));
+    EditorSector_Free(&copy);
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);
+    const size_t east_sides=count_mappings(&compiled,"stone1 8 -16 30 2 0.5"),floor_sides=count_mappings(&compiled,"stone1 0 0 30 1 1"),top_sides=count_mappings(&compiled,"stone1 0 0 -90 1 -2");
+    assert(east_sides&&floor_sides&&top_sides&&east_sides+floor_sides+top_sides+
+        count_mappings(&compiled,"stone1 0 0 0 1 1")+count_mappings(&compiled,"skip 0 0 0 1 1")==faces);
+    /* The prop's one aligned face is one side of its one brush. */
+    assert(top_sides==1);
+    EditorMap_Free(&compiled);
+
+    /* Both pieces of a face cut by the knife keep the whole's. (An opening
+     * cutting one up is in the portal tests.) */
+    const double cut_a[]={64,0,0},cut_b[]={64,128,0};
+    const size_t before=m.sectors[0].num_faces;
+    assert(EditorSector_CutFace(&m,0,floor,cut_a,cut_b,error,sizeof(error))&&m.sectors[0].num_faces==before+1);
+    assert(same_alignment(&m.sectors[0].faces[floor],0,0,1,1,30)&&same_alignment(&m.sectors[0].faces[before],0,0,1,1,30));
+    /* A duplicated prop is aligned as its original. */
+    const double offset[]={32,0,0};size_t duplicate=0;
+    assert(EditorSector_DuplicateProp(&m,2,offset,&duplicate,error,sizeof(error))&&same_alignment(&m.sectors[duplicate].faces[prop_top],0,0,1,-2,-90));
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    /* A document with a bad alignment in it is not valid. */
+    m.sectors[0].faces[floor].alignment.scale[1]=1e9;assert(!EditorSector_Validate(&m,error,sizeof(error))&&strstr(error,"alignment"));
+    m.sectors[0].faces[floor].alignment.scale[1]=0;assert(EditorSector_Validate(&m,error,sizeof(error)));
+    m.sectors[0].faces[floor].alignment.rotation=NAN;assert(!EditorSector_Validate(&m,error,sizeof(error))&&strstr(error,"alignment"));
+    m.sectors[0].faces[floor].alignment.rotation=0;assert(EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+}
+/* A liquid fills the whole solid, so a world sector would leak; a prop is a
+ * closed solid and can be one. */
+static void test_liquid_material(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};
+    const double lo[]={0,0,0},hi[]={64,64,64},plo[]={128,0,0},phi[]={192,64,64};
+    assert(EditorSector_Init(&m));size_t world=0,prop=0;
+    assert(EditorSector_AddBoxOfType(&m,lo,hi,"stone1",EDITOR_SECTOR_WORLD,&world,error,sizeof(error)));
+    assert(EditorSector_AddBoxOfType(&m,plo,phi,"stone1",EDITOR_SECTOR_PROP_STATIC,&prop,error,sizeof(error)));
+    assert(!EditorSector_LiquidAllowed(&m,world,"liquids/*slime"));
+    assert(EditorSector_LiquidAllowed(&m,prop,"liquids/*slime"));
+    assert(EditorSector_LiquidAllowed(&m,world,"stone1"));
+    assert(!EditorSector_SetFaceMaterial(&m,world,0,"liquids/*slime",error,sizeof(error))&&strstr(error,"prop"));
+    assert(EditorSector_SetFaceMaterial(&m,prop,0,"liquids/*slime",error,sizeof(error)));
+    assert(!strcmp(m.sectors[prop].faces[0].material,"liquids/*slime"));
+    /* Creation follows the same rule, and a liquid sector may not become a
+     * room later: the whole solid would fill and the map would leak. */
+    assert(!EditorSector_AddBox(&m,lo,hi,"liquids/*water",NULL,error,sizeof(error))&&strstr(error,"prop"));
+    assert(EditorSector_SetPropType(&m,prop,EDITOR_SECTOR_PROP_DYNAMIC,error,sizeof(error)));
+    /* The '*' belongs to the last path part. */
+    assert(!EditorSector_LiquidAllowed(&m,world,"liquids/*water"));
+    assert(EditorSector_LiquidAllowed(&m,prop,"liquids/water"));
+    EditorSector_Free(&m);
+}
+/* Moving an edge moves exactly its two endpoints, and together with a set
+ * of vertices it moves each shared vertex once. */
+static void test_move_edge(void)
+{
+    char error[256]={0};editor_sector_map_t m={0};
+    const double lo[]={0,0,0},hi[]={64,64,64};
+    assert(EditorSector_Init(&m));assert(EditorSector_AddBox(&m,lo,hi,"stone1",NULL,error,sizeof(error)));
+    const editor_sector_face_t *f=&m.sectors[0].faces[0];
+    assert(f->num_vertices>=2);
+    const size_t a=f->vertices[0],b=f->vertices[1];
+    double before_a[3],before_b[3];
+    for(int k=0;k<3;++k){before_a[k]=m.vertices[a].position[k];before_b[k]=m.vertices[b].position[k];}
+    double delta[3]={0,0,16};
+    assert(EditorSector_MoveEdge(&m,0,0,0,delta,error,sizeof(error)));
+    assert(m.vertices[a].position[2]==before_a[2]+16&&m.vertices[b].position[2]==before_b[2]+16);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    double back[3]={0,0,-16};
+    size_t moved[2]={a,b};
+    assert(EditorSector_MoveVertices(&m,moved,2,back,true,error,sizeof(error)));
+    assert(m.vertices[a].position[2]==before_a[2]&&m.vertices[b].position[2]==before_b[2]);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+}
 int main(int argc,char **argv)
 {
+    test_alignment();
+    test_no_shell_extrusion();
+    test_material_names();
+    test_liquid_material();
+    test_move_edge();
+    test_merge_rooms();
+    test_translate_many();
+    test_remove_many();
     test_static_model_points();
     test_light_color_points();
     test_point_open_world();
@@ -398,6 +905,8 @@ int main(int argc,char **argv)
     test_static_collision();
     test_coincident_vertex_edit();
     test_merge_vertices();
+    test_multi_merge_vertices();
+    test_sharp_edges();
     test_knife();
     char error[256]={0};editor_sector_map_t m={0},copy={0};editor_map_t compiled={0};
     assert(EditorSector_Init(&m));
@@ -429,7 +938,7 @@ int main(int argc,char **argv)
         if(copy.sectors[s].faces[f].portal_sector!=EDITOR_SECTOR_NO_PORTAL){assert(copy.sectors[s].faces[f].num_vertices==3);++portals;}
     assert(portals==4&&EditorSector_Validate(&copy,error,sizeof(error)));
     assert(EditorSector_Serialize(&copy,&text,&len));assert(EditorSector_Parse(&m,text,len,error,sizeof(error)));free(text);
-    assert(EditorSector_Compile(&copy,&compiled,error,sizeof(error)));assert(compiled.entities[0].num_brushes>0);
+    assert(EditorSector_Compile(&copy,&compiled,error,sizeof(error)));assert(compiled.entities[0].num_brushes>0);assert_brush_planes_usable(&compiled);
     if(argc==3){assert(EditorMap_Serialize(&compiled,&text,&len));FILE *f=fopen(argv[1],"wb");assert(f);assert(fwrite(text,1,len,f)==len);assert(!fclose(f));free(text);}
     EditorMap_Free(&compiled);EditorSector_Free(&copy);EditorSector_Free(&m);
 
@@ -449,10 +958,10 @@ int main(int argc,char **argv)
     assert(strstr(error,"self-intersect")&&m.sectors[0].num_faces==6&&m.vertices[7].position[2]==128);
     double corner[]={128,128,160};assert(EditorSector_SetVertex(&m,7,corner,error,sizeof(error)));
     assert(m.sectors[0].num_faces==9);assert(EditorSector_Validate(&m,error,sizeof(error)));
-    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));EditorMap_Free(&compiled);EditorSector_Free(&m);
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);EditorMap_Free(&compiled);EditorSector_Free(&m);
     assert(EditorSector_Init(&m));
     const double far_lo[]={100000,0,0},far_hi[]={100128,128,128};expect_box(&m,far_lo,far_hi);
-    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));EditorMap_Free(&compiled);
+    assert(EditorSector_Compile(&m,&compiled,error,sizeof(error)));assert_brush_planes_usable(&compiled);EditorMap_Free(&compiled);
     if(argc==4&&!strcmp(argv[3],"far")){
         assert(EditorMap_SetProperty(&m.entities.entities[0],"wad",argv[2]));
         size_t p,l;assert(EditorMap_AddEntity(&m.entities,"info_player_start",&p));assert(EditorMap_SetProperty(&m.entities.entities[p],"origin","100064 64 32"));

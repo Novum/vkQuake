@@ -30,23 +30,41 @@ static void ReadAtlas (VkDevice device, VkQueue queue, VkCommandPool pool, VkCom
 	assert (vkBeginCommandBuffer (command, &begin) == VK_SUCCESS);
 	assert (RadianceInputs_RecordUpload (inputs, frame, command));
 	radiance_input_frame_t *f = &inputs->frame[frame];
-	VkImageMemoryBarrier image = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-		.srcAccessMask = VK_ACCESS_SHADER_READ_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-		.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-		.image = f->atlas, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, f->layers}};
-	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &image);
-	VkBufferImageCopy copy = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, f->layers},
-		.imageExtent = {f->width, f->height, 1}};
-	vkCmdCopyImageToBuffer (command, f->atlas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback->buffer, 1, &copy);
-	image.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; image.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	VkImageMemoryBarrier barriers[RC_ATLAS_PAGES];
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p)
+		barriers[p] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+			.srcAccessMask = VK_ACCESS_SHADER_READ_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+			.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+			.image = f->atlas[p],
+			.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, f->page_layers[p] ? f->page_layers[p] : 1u}};
+	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+		0, 0, NULL, 0, NULL, RC_ATLAS_PAGES, barriers);
+	uint64_t offset = 0;
+	const uint64_t layer_bytes = f->compressed ? (uint64_t)((f->width + 3u) / 4u) * ((f->height + 3u) / 4u) * 16u
+		: (uint64_t)f->width * f->height * 4u;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p)
+	{
+		if (f->page_layers[p])
+		{
+			VkBufferImageCopy copy = {.bufferOffset = offset,
+				.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, f->page_layers[p]},
+				.imageExtent = {f->width, f->height, 1}};
+			vkCmdCopyImageToBuffer (command, f->atlas[p], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback->buffer, 1, &copy);
+		}
+		offset += layer_bytes * f->page_layers[p];
+	}
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p)
+	{
+		barriers[p].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; barriers[p].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		barriers[p].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; barriers[p].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
 	VkBufferMemoryBarrier buffer = {.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
 		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
 		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.buffer = readback->buffer, .offset = 0, .size = VK_WHOLE_SIZE};
 	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-		VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &buffer, 1, &image);
+		VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &buffer, RC_ATLAS_PAGES, barriers);
 	assert (vkEndCommandBuffer (command) == VK_SUCCESS);
 	VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command};
 	assert (vkQueueSubmit (queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS);
@@ -117,7 +135,8 @@ int main (int argc, char **argv)
 	uint32_t offsets[] = {0, 1}, indices[] = {0};
 	radiance_input_snapshot_t snapshot = {.lights = &light, .light_count = 1, .materials = &material, .material_count = 1,
 		.grid_offsets = offsets, .grid_offset_count = 2, .grid_indices = indices, .grid_index_count = 1,
-		.atlas_rgba = pixels, .atlas_width = 2, .atlas_height = 2, .atlas_layers = 2};
+		.atlas_rgba = pixels, .atlas_width = 2, .atlas_height = 2, .atlas_layers = 2,
+		.atlas_page_layers = {2}};
 	snapshot.parameters.counts[0] = 1; snapshot.parameters.counts[1] = 1; snapshot.parameters.counts[2] = 2; snapshot.parameters.counts[3] = 1;
 	for (int i = 0; i < 3; ++i) { snapshot.parameters.grid_dimensions[i] = 1; snapshot.parameters.grid_inv_cell_size[i] = 1; }
 	snapshot.parameters.grid_dimensions[3] = 1;
@@ -235,6 +254,25 @@ int main (int argc, char **argv)
 	ReadAtlas (device, queue, pool, command, &inputs, 0, &readback, pixels, sizeof (pixels));
 	snapshot.atlas_width = 4; snapshot.atlas_height = 1;
 	assert (RadianceInputs_Update (&inputs, 0, &snapshot));
+	ReadAtlas (device, queue, pool, command, &inputs, 0, &readback, pixels, sizeof (pixels));
+	/* Two atlas pages: page 0 holds the first 2x2 layer and page 1 the second.
+	 * The staging buffer is their concatenation, so page 1 starts at byte 16. */
+	snapshot.atlas_width = 2; snapshot.atlas_height = 2;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p) snapshot.atlas_page_layers[p] = 0;
+	snapshot.atlas_page_layers[0] = 1; snapshot.atlas_page_layers[1] = 1;
+	snapshot.atlas_layers = 2;
+	assert (RadianceInputs_Update (&inputs, 0, &snapshot) && inputs.frame[0].atlas_dirty);
+	assert (inputs.frame[0].page_layers[0] == 1 && inputs.frame[0].page_layers[1] == 1 &&
+		inputs.frame[0].page_layers[2] == 0);
+	ReadAtlas (device, queue, pool, command, &inputs, 0, &readback, pixels, sizeof (pixels));
+	/* BC3 pages: compressed upload with two pages of one 4x4 block each. */
+	for (int i = 0; i < 32; ++i) pixels[i] = (uint8_t)(0xa5 ^ (i * 7));
+	snapshot.atlas_width = 4; snapshot.atlas_height = 4;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p) snapshot.atlas_page_layers[p] = 0;
+	snapshot.atlas_page_layers[0] = 1; snapshot.atlas_page_layers[1] = 1;
+	snapshot.atlas_layers = 2;
+	snapshot.atlas_compressed = true;
+	assert (RadianceInputs_Update (&inputs, 0, &snapshot) && inputs.frame[0].atlas_dirty && inputs.frame[0].compressed);
 	ReadAtlas (device, queue, pool, command, &inputs, 0, &readback, pixels, sizeof (pixels));
 	indices[0] = 1; assert (!RadianceInputs_Update (&inputs, 0, &snapshot));
 	assert (!RadianceInputs_Descriptor (&inputs, 0));

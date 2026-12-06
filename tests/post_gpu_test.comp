@@ -1,0 +1,43 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+// The picture as a screen shows it: the scene, the glow Shaders/post_bloom.comp made of it added as light,
+// and the whole brought within a screen's range by Shaders/agx.glsl or, for comparison, cut off at its top.
+#include "agx.glsl"
+#include "lens_ghost.glsl"
+
+layout (local_size_x = 8, local_size_y = 8) in;
+
+layout (set = 0, binding = 0) uniform sampler2D scene;
+layout (set = 0, binding = 1) uniform sampler2D bloom;
+layout (set = 0, binding = 2) buffer Picture
+{
+	vec4 points[];
+}
+picture;
+
+layout (push_constant) uniform Push
+{
+	ivec2 size;
+	float bloom_amount;
+	float exposure;
+	int	  tonemap; // 0 cut off, 1 AgX, 2 AgX with more contrast and colour
+	float ghost;	   // how much of the bright part of the picture the lens throws back across it
+	float ghost_least; // and how much brighter than where the glow begins a thing is before it is thrown back
+	float ghost_blur;	// how soft, and
+	float ghost_panini; // how far bent as a Panini picture is
+}
+push;
+
+void main ()
+{
+	const ivec2 at = ivec2 (gl_GlobalInvocationID.xy);
+	if (any (greaterThanEqual (at, push.size))) return;
+	const vec2 uv = (vec2 (at) + 0.5) / vec2 (push.size);
+	vec3	   light = pow (max (texelFetch (scene, at, 0).rgb, vec3 (0.0)), vec3 (2.2));
+	light += textureLod (bloom, uv, 0.0).rgb * push.bloom_amount;
+	// A lens that takes in a right angle across.
+	if (push.ghost > 0.0) light += lens_ghost (bloom, uv, push.ghost_least, push.ghost_blur, push.ghost_panini, vec2 (1.0, float (push.size.y) / float (push.size.x))) * push.ghost;
+	const vec3 shown = push.tonemap > 0 ? agx_display (light * push.exposure, push.tonemap == 2 ? 1.0 : 0.0) : clamp (pow (light, vec3 (1.0 / 2.2)), vec3 (0.0), vec3 (1.0));
+	// The harness writes pictures as light, to be made into what a screen is sent: so this is given as light.
+	picture.points[at.y * push.size.x + at.x] = vec4 (pow (shown, vec3 (2.2)), 1.0);
+}

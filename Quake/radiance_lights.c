@@ -53,7 +53,8 @@ typedef struct
 	float origin[3], color[3], sun_color[3], sun_angles[3], mangle[3], embedded_color[3], embedded_sun_color[3];
 	float upper_color[3], lower_color[3];
 	float light, wait, angle, cone, softangle, anglescale, sun, sky_upper, sky_lower, radius, kex_intensity, falloff, world_dist, world_range, surface_offset;
-	float kex_fade_start, kex_fade_end;
+	float kex_fade_start, kex_fade_end, size, sun_size;
+	bool has_size, has_sun_size;
 	int style, delay, surface_spotlight, spawnflags;
 	bool has_sky_intensity, has_origin, has_angle, has_cone, has_sun_angles, has_mangle, has_light, has_radius, has_kex_intensity, shadowlight, invalid;
 	bool has_color, has_embedded_color, has_sun_color, has_embedded_sun_color, has_anglescale, has_world_dist, has_world_range, has_softangle;
@@ -227,6 +228,13 @@ static void Radiance_ParseField (radiance_entity_t *e, const char *key, const ch
 	{ e->has_anglescale = Radiance_ParseFloats (value, &e->anglescale, 1); e->invalid |= !e->has_anglescale; }
 	else if (!strcmp (key, "_softangle") || !strcmp (key, "softangle"))
 	{ e->has_softangle = Radiance_ParseFloats (value, &e->softangle, 1); e->invalid |= !e->has_softangle; }
+	/* _deviance is the light compiler's name for the same thing: the radius of
+	 * the sphere a light is spread over. _sunlight_penumbra is its name for
+	 * the sun's, as the whole angle in degrees. */
+	else if (!strcmp (key, "_light_size") || !strcmp (key, "light_size") || !strcmp (key, "_deviance"))
+	{ e->has_size = Radiance_ParseFloats (value, &e->size, 1); e->invalid |= !e->has_size; }
+	else if (!strcmp (key, "_sunlight_penumbra") || !strcmp (key, "sunlight_penumbra"))
+	{ e->has_sun_size = Radiance_ParseFloats (value, &e->sun_size, 1); e->invalid |= !e->has_sun_size; }
 	else if (!strcmp (key, "style") || !strcmp (key, "_shadowlightstyle")) e->invalid |= !Radiance_ParseInt (value, &e->style);
 	else if (!strcmp (key, "angle")) { e->has_angle = Radiance_ParseFloats (value, &e->angle, 1); e->invalid |= !e->has_angle; }
 	else if (!strcmp (key, "_cone") || !strcmp (key, "_shadowlightconeangle")) { e->has_cone = Radiance_ParseFloats (value, &e->cone, 1); e->invalid |= !e->has_cone; }
@@ -237,7 +245,8 @@ static void Radiance_ParseField (radiance_entity_t *e, const char *key, const ch
 	else if (!strcmp (key, "_shadowlightendfadedistance")) e->invalid |= !Radiance_ParseFloats (value, &e->kex_fade_end, 1);
 	else if (!strcmp (key, "_sunlight"))
 	{
-		e->has_sky_intensity = true;
+		/* A directional sun, not an authored sky: it says nothing about the
+		 * sky's own fill, which may still come from its texture. */
 		float rgb[3];
 		if (Radiance_ParseFloats (value, rgb, 3))
 		{
@@ -377,6 +386,14 @@ bool Radiance_ParseMapLightsWithSurfaceTemplates (const char *text, size_t text_
 			 * Keep their camera-distance fade with the immutable source. */
 			light->area_axis[0] = e.kex_fade_start;
 			light->area_axis[1] = e.kex_fade_end;
+		}
+		/* Its size as a source of shadows, where the map gives it one. */
+		if (sun && e.has_sun_size)
+			light->area_axis[3] = e.sun_size > 0 ? fminf (e.sun_size * 0.5f, 15.0f) * 0.01745329251994329577f : -1.0f;
+		else if (!sun && e.has_size)
+		{
+			light->area_axis[3] = e.size > 0 ? fminf (e.size, 64.0f) : -1.0f;
+			if (light->area_axis[3] > result.largest_light_size) result.largest_light_size = light->area_axis[3];
 		}
 		if (sun)
 		{
@@ -854,6 +871,21 @@ bool Radiance_ApplySkyFallback (const radiance_light_parse_stats_t *stats, bool 
     if (color[0] == 0 && color[1] == 0 && color[2] == 0) return false;
     memcpy (upper, color, 3 * sizeof (float));
     upper[3] = fminf (gain, 1.0f);
+    return true;
+}
+
+/* The same, and then as many times as bright as the sky's own setting has
+ * it. The share a sky's texture gives is never more than all of it, which
+ * is what the first does; the setting comes after, so that it can make a
+ * sky brighter than that. */
+bool Radiance_ApplyBoostedSkyFallback (const radiance_light_parse_stats_t *stats, bool has_portal,
+    const float color[3], float gain, float boost, float upper[4])
+{
+    if (!isfinite (boost) || boost < 0) return false;
+    float sky[4];
+    if (!Radiance_ApplySkyFallback (stats, has_portal, color, gain, sky)) return false;
+    sky[3] *= boost;
+    memcpy (upper, sky, sizeof (sky));
     return true;
 }
 

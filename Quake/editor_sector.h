@@ -10,7 +10,8 @@
  * have any orientation, so sectors may be stacked or have sloped surfaces.
  * Subdivide a face into coplanar polygons for an opening smaller than it. */
 #define EDITOR_SECTOR_NO_PORTAL SIZE_MAX
-#define EDITOR_SECTOR_MATERIAL_MAX 64
+/* A material name with its terminator: up to 255 characters, folders included. */
+#define EDITOR_SECTOR_MATERIAL_MAX 256
 /* The viewport stores positions in floats; this preserves unit precision.
  * Embedded QBSP uses a bounded winding range; leave room for walls and hulls. */
 #define EDITOR_SECTOR_COORD_LIMIT 16777216.0
@@ -24,15 +25,29 @@ typedef enum
 	EDITOR_SECTOR_PROP_DYNAMIC = 2,
 	EDITOR_SECTOR_PROP_MOVABLE = 3
 } editor_sector_prop_type_t;
+/* How a face's material is laid on it, in the terms of a Quake map file.
+ * Without any, the picture lies flat against whichever of the world's axes
+ * the face most nearly faces, one texel to the unit, from the origin. shift
+ * moves it by that many texels across and down; scale makes each texel that
+ * many units long, and a negative one mirrors it; rotation turns it by that
+ * many degrees about the axis. A scale of zero means 1, so that a zeroed
+ * face is one that has not been aligned. */
+typedef struct { double shift[2], scale[2], rotation; } editor_sector_alignment_t;
+#define EDITOR_SECTOR_SHIFT_LIMIT 65536.0
+#define EDITOR_SECTOR_SCALE_MIN	  (1.0 / 256.0)
+#define EDITOR_SECTOR_SCALE_MAX	  256.0
 typedef struct
 {
 	size_t *vertices;
 	size_t num_vertices;
-	char material[EDITOR_SECTOR_MATERIAL_MAX];
+	/* One of the owning map's material names (EditorSector_Material): each
+	 * distinct name is stored once in a map, however many faces use it. */
+	const char *material;
 	size_t portal_sector, portal_face;
 	/* Nonzero identifiers associate fragments of one authored face, scoped to
 	 * the owning sector. Zero denotes a standalone face. */
 	size_t source_group;
+	editor_sector_alignment_t alignment;
 } editor_sector_face_t;
 typedef struct
 {
@@ -43,12 +58,20 @@ typedef struct
 	bool prop_no_collision;
 	double prop_velocity[3];
 } editor_sector_t;
+typedef struct { size_t a, b; } editor_sector_edge_t;
 typedef struct
 {
 	editor_sector_vertex_t *vertices;
 	size_t num_vertices;
 	editor_sector_t *sectors;
 	size_t num_sectors;
+	/* Edges whose two faces do not share a normal, whatever their angle. */
+	editor_sector_edge_t *sharp_edges;
+	size_t num_sharp_edges;
+	/* The names its faces point to. A copy of the map carries over only the
+	 * names still in use. */
+	char **materials;
+	size_t num_materials;
 	/* Worldspawn properties and entities, preserved in the source document. */
 	editor_map_t entities;
 } editor_sector_map_t;
@@ -57,6 +80,34 @@ typedef struct
  * destination untouched on failure. Serialize allocates a NUL-terminated
  * result owned by the caller, with length excluding its terminator. */
 bool EditorSector_Init (editor_sector_map_t *map);
+/* The map's own copy of a material name, for a face of that map to point to;
+ * added to the map's names if it is new. NULL for a name a document cannot
+ * hold (empty, 256 characters or more, or with spaces, quotes, braces or
+ * parentheses) or when memory runs out. */
+const char *EditorSector_Material (editor_sector_map_t *map, const char *name);
+/* Give one face a material. The document is unchanged on failure. */
+/* A face's alignment with its zero scales read as 1, and whether that is
+ * anything other than none at all. */
+bool EditorSector_FaceAlignment (const editor_sector_face_t *face, editor_sector_alignment_t *out);
+/* Align one face. The values must be finite, a shift within
+ * EDITOR_SECTOR_SHIFT_LIMIT either way and a scale between
+ * EDITOR_SECTOR_SCALE_MIN and EDITOR_SECTOR_SCALE_MAX in size (or zero, for
+ * 1); the rotation is kept as the same turn within a whole one. The document
+ * is unchanged on failure. */
+bool EditorSector_SetFaceAlignment (editor_sector_map_t *map, size_t sector, size_t face, const editor_sector_alignment_t *alignment,
+	char *error, size_t error_size);
+/* Whether a material may go on this sector. A liquid's name (its last path
+ * part begins with '*') makes the compiler fill the whole solid with it, so a
+ * world sector, which is a room's shell, would leak. A prop is a closed solid
+ * and may be a liquid. */
+bool EditorSector_LiquidAllowed (const editor_sector_map_t *map, size_t sector, const char *material);
+bool EditorSector_SetFaceMaterial (editor_sector_map_t *map, size_t sector, size_t face, const char *material,
+	char *error, size_t error_size);
+/* A sector edge is a pair of vertices that share a face side. Marking it
+ * sharp keeps the two sides from smoothing together. */
+bool EditorSector_EdgeSharp (const editor_sector_map_t *map, size_t a, size_t b);
+bool EditorSector_SetEdgeSharp (editor_sector_map_t *map, size_t a, size_t b, bool sharp,
+	char *error, size_t error_size);
 void EditorSector_Free (editor_sector_map_t *map);
 bool EditorSector_Clone (editor_sector_map_t *dest, const editor_sector_map_t *src);
 bool EditorSector_Parse (editor_sector_map_t *map, const char *text, size_t length, char *error, size_t error_size);
@@ -109,6 +160,12 @@ bool EditorSector_UnlinkPortal (editor_sector_map_t *map, size_t sector, size_t 
  * portal, when needed to preserve planarity; face indices may then change. */
 bool EditorSector_SetVertex (editor_sector_map_t *map, size_t vertex, const double position[3], char *error, size_t error_size);
 bool EditorSector_MergeVertices (editor_sector_map_t *map, size_t source, size_t target, char *error, size_t error_size);
+/* Weld several chosen vertices into one at position. */
+bool EditorSector_MergeVerticesAt (editor_sector_map_t *map, const size_t *vertices, size_t count, const double position[3],
+	char *error, size_t error_size);
+/* The same at the selected vertices' centre, falling back to the nearest
+ * selected vertex's position when the centre cannot close the shells. */
+bool EditorSector_MergeVerticesBest (editor_sector_map_t *map, const size_t *vertices, size_t count, char *error, size_t error_size);
 /* Cleanup-only variant: merge source and linked portal aliases, without
  * changing the topology of unlinked sectors at the same position. */
 bool EditorSector_MergePortalVertices (editor_sector_map_t *map, size_t source, size_t target, char *error, size_t error_size);
@@ -116,8 +173,36 @@ bool EditorSector_MergePortalVertices (editor_sector_map_t *map, size_t source, 
  * affected shell edges and the opposite side of a portal are split too.
  * The two resulting faces are independent authored faces. */
 bool EditorSector_CutFace (editor_sector_map_t *map, size_t sector, size_t face, const double start[3], const double end[3], char *error, size_t error_size);
+/* Cut every coplanar face of the sector the segment crosses, one chord each. */
+bool EditorSector_CutFaces (editor_sector_map_t *map, size_t sector, size_t face, const double start[3], const double end[3],
+	char *error, size_t error_size);
+/* Move one source face edge's two endpoints together. */
+bool EditorSector_MoveEdge (editor_sector_map_t *map, size_t sector, size_t face, size_t edge, const double delta[3],
+	char *error, size_t error_size);
+/* Move a set of global vertices together; shared vertices move once. */
+bool EditorSector_MoveVertices (editor_sector_map_t *map, const size_t *vertices, size_t count, const double delta[3],
+	bool triangulate, char *error, size_t error_size);
 bool EditorSector_MoveFace (editor_sector_map_t *map, size_t sector, size_t face, const double delta[3], char *error, size_t error_size);
 bool EditorSector_Translate (editor_sector_map_t *map, size_t sector, const double delta[3], char *error, size_t error_size);
+/* Move several sectors as one rigid group, validating once. Rooms joined by
+ * a portal can only keep their shape when they move together like this: a
+ * room moved alone drags the shared opening and shears its neighbour. The
+ * list may repeat a sector. The document is unchanged on failure. */
+bool EditorSector_TranslateMany (editor_sector_map_t *map, const size_t *sectors, size_t count, const double delta[3],
+	char *error, size_t error_size);
+/* Remove several sectors at once; the indices are those before the call and
+ * may repeat. The document is unchanged if any is invalid. */
+bool EditorSector_RemoveMany (editor_sector_map_t *map, const size_t *sectors, size_t count, char *error, size_t error_size);
+
+/* Join rooms into one. Every room listed must be connected to the others
+ * through portals between rooms in the list; those openings disappear, and
+ * the remaining faces, with their materials and their portals to other
+ * rooms, form the shell of the lowest-numbered room, which out_sector
+ * reports. The other rooms are removed, so higher sector numbers shift down.
+ * Props cannot be merged. The list may repeat a sector. The document is
+ * unchanged on failure. */
+bool EditorSector_MergeRooms (editor_sector_map_t *map, const size_t *sectors, size_t count, size_t *out_sector,
+	char *error, size_t error_size);
 
 /* Lower sector boundary surfaces to ordinary MAP brushes. Source sectors are
  * not flattened on save. On success, out owns a complete Quake MAP document. */

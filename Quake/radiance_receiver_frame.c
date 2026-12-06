@@ -1,4 +1,5 @@
 #include "radiance_receiver_frame.h"
+#include "radiance_split.h"
 #include "radiance_receiver_forward.h"
 #include "radiance_receiver_light.h"
 #include <math.h>
@@ -120,6 +121,7 @@ bool RCReceiverFrame_Record(VkCommandBuffer command, uint64_t frame_serial)
 	}
 	world_context_t ctx={command,p};
 	VkPipeline soft=p->texture_filter && p->soft_shadows?p->soft_shadow_pipeline:VK_NULL_HANDLE;
+	RCSplit_SetPipelines(p->split);
 	if (!RCReceiver_RecordFrameSoftTimed(command,p->targets,p->pipelines,p->classify_layout,p->direct_layout,
 		p->classify_set,p->direct_set,p->cascade_set,p->lighting_set,&p->params,p->depth_clear,world_ready,world_draw,&ctx,p->timing_pool,p->timing_first_query,soft)) return false;
 	if(p->timing_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,p->timing_pool,p->timing_first_query+4);

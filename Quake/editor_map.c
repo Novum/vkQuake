@@ -72,6 +72,23 @@ const char *EditorMap_GetProperty (const editor_map_entity_t *entity, const char
 	return NULL;
 }
 
+bool EditorMap_RemoveProperty (editor_map_entity_t *entity, const char *key)
+{
+	if (!entity || !key)
+		return false;
+	for (size_t i = 0; i < entity->num_properties; ++i)
+		if (!strcmp (entity->properties[i].key, key))
+		{
+			free (entity->properties[i].key);
+			free (entity->properties[i].value);
+			/* The others keep their order, which is the order they are written in. */
+			memmove (&entity->properties[i], &entity->properties[i + 1], (entity->num_properties - i - 1) * sizeof (*entity->properties));
+			--entity->num_properties;
+			return true;
+		}
+	return false;
+}
+
 bool EditorMap_SetProperty (editor_map_entity_t *entity, const char *key, const char *value)
 {
 	if (!entity || !key || !*key || !value || strpbrk (key, "\r\n") || strpbrk (value, "\r\n"))
@@ -188,6 +205,46 @@ bool EditorMap_SetPointOrigin (editor_map_t *map, size_t index, const double ori
 	char value[160];
 	int n = snprintf (value, sizeof (value), "%.17g %.17g %.17g", origin[0], origin[1], origin[2]);
 	return n > 0 && (size_t)n < sizeof (value) && EditorMap_SetProperty (&map->entities[index], "origin", value);
+}
+
+bool EditorMap_TranslatePoints (editor_map_t *map, const size_t *indices, size_t count, const double delta[3])
+{
+	if (!map || !delta || (count && !indices)) return false;
+	/* Check everything before changing anything. */
+	for (size_t n = 0; n < count; ++n)
+	{
+		double origin[3];
+		if (!EditorMap_GetPointOrigin (map, indices[n], origin)) return false;
+		for (int i = 0; i < 3; ++i)
+			if (!isfinite (delta[i]) || !isfinite (origin[i] + delta[i]) || fabs (origin[i] + delta[i]) > EDITOR_MAP_POINT_COORD_LIMIT) return false;
+	}
+	for (size_t n = 0; n < count; ++n)
+	{
+		/* A repeated index moves once. */
+		bool repeated = false;
+		for (size_t earlier = 0; earlier < n; ++earlier) repeated = repeated || indices[earlier] == indices[n];
+		if (repeated) continue;
+		double origin[3];
+		EditorMap_GetPointOrigin (map, indices[n], origin);
+		for (int i = 0; i < 3; ++i) origin[i] += delta[i];
+		if (!EditorMap_SetPointOrigin (map, indices[n], origin)) return false; /* out of memory */
+	}
+	return true;
+}
+
+bool EditorMap_RemoveEntities (editor_map_t *map, const size_t *indices, size_t count)
+{
+	if (!map || (count && !indices)) return false;
+	for (size_t n = 0; n < count; ++n)
+		if (indices[n] == 0 || indices[n] >= map->num_entities) return false;
+	/* From the highest index down, so the lower ones keep their numbers. */
+	for (size_t entity = map->num_entities; entity-- > 1;)
+	{
+		bool doomed = false;
+		for (size_t n = 0; n < count; ++n) doomed = doomed || indices[n] == entity;
+		if (doomed && !EditorMap_RemoveEntity (map, entity)) return false;
+	}
+	return true;
 }
 
 bool EditorMap_AddLight (editor_map_t *map, const double origin[3], size_t *out_index)

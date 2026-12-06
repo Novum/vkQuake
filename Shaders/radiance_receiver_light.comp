@@ -43,13 +43,18 @@ void main() {
     bool indirectValid=false,directValid=false;
     float gain=rcLighting.bounce_parameters.x;
     bool wantIndirect=(rcLighting.counts.w&8u)==0u || isnan(gain) || isinf(gain) || gain>0.0;
-    if(!any(equal(id,uvec2(0))) && RC_LightSurface(pixel,position,normal)) {
-        RC_ReceiverLighting(pixel,id,position,normal,wantIndirect,indirect,indirectValid,direct,minimum,directValid);
-        uint miss=(wantIndirect && !indirectValid?RC_LIGHT_MISS_INDIRECT:0u)|(directValid?0u:RC_LIGHT_MISS_DIRECT);
-        if(miss!=0u) {
-            uint slot=atomicAdd(missCount,1u);
-            if((slot%uint(RC_LIGHT_MISS_GROUP))==0u) atomicAdd(dispatchGroups.x,1u);
-            misses[slot]=uint(pixel.x)|(uint(pixel.y)<<15)|miss;
+    if(RC_LightSurface(pixel,position,normal)) {
+        if(!any(equal(id,uvec2(0)))) {
+            RC_ReceiverLighting(pixel,id,position,normal,wantIndirect,indirect,indirectValid,direct,minimum,directValid);
+            uint miss=(wantIndirect && !indirectValid?RC_LIGHT_MISS_INDIRECT:0u)|(directValid?0u:RC_LIGHT_MISS_DIRECT);
+            RC_LightScheduleMiss(pixel,miss);
+        } else {
+            /* No prepass identity: the gather has nothing it could prove
+             * reusable, but the depth and normal are still the visible
+             * surface, so the miss pass can evaluate both fields. Leaving
+             * alpha zero here shades the pixel as sky ambient, which shows
+             * up as dark dashed lines along edges (trim, moldings, lips). */
+            RC_LightScheduleMiss(pixel,(wantIndirect?RC_LIGHT_MISS_INDIRECT:0u)|RC_LIGHT_MISS_DIRECT);
         }
     }
     imageStore(lightIndirect,pixel,vec4(indirect,indirectValid?1:0));

@@ -291,16 +291,17 @@ static int PR_LeaveFunction (void)
 
 /*
 ====================
-PR_ExecuteProgram
+PR_Run
 
-The interpretation main loop
+The interpretation main loop: one function, or with next a batch of calls of
+it (PR_ExecuteBatch).
 ====================
 */
 #define OPA ((eval_t *)&qcvm->globals[(unsigned short)st->a])
 #define OPB ((eval_t *)&qcvm->globals[(unsigned short)st->b])
 #define OPC ((eval_t *)&qcvm->globals[(unsigned short)st->c])
 
-void PR_ExecuteProgram (func_t fnum)
+static void PR_Run (func_t fnum, pr_batch_next_t next, void *context)
 {
 	eval_t		 *ptr;
 	dstatement_t *st;
@@ -568,7 +569,12 @@ void PR_ExecuteProgram (func_t fnum)
 			st = &qcvm->statements[PR_LeaveFunction ()];
 			if (qcvm->depth == exitdepth)
 			{ // Done
-				return;
+				if (!next || !next (context))
+					return;
+				// A batch: the same function again, for whatever next set up.
+				// Each call has the runaway allowance of a call made on its own.
+				startprofile = profile = 0;
+				st = &qcvm->statements[PR_EnterFunction (f)];
 			}
 			break;
 
@@ -588,3 +594,24 @@ void PR_ExecuteProgram (func_t fnum)
 #undef OPA
 #undef OPB
 #undef OPC
+
+void PR_ExecuteProgram (func_t fnum)
+{
+	PR_Run (fnum, NULL, NULL);
+}
+
+/*
+====================
+PR_ExecuteBatch
+
+Call one function many times without leaving the interpreter in between.
+next prepares each call (the parameters, self and so on) and says whether
+there is one to make; it is asked before the first call and after every
+return. The calls are otherwise as PR_ExecuteProgram would make them.
+====================
+*/
+void PR_ExecuteBatch (func_t fnum, pr_batch_next_t next, void *context)
+{
+	if (next && next (context))
+		PR_Run (fnum, next, context);
+}

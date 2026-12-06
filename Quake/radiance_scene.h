@@ -19,8 +19,22 @@ enum
 	/* Direct emissive proxy represents this triangle's surface. */
 	RC_SCENE_EMISSIVE_PROXY = 1u << 5,
 	/* Brush winding is oriented toward its visible, emitting side. */
-	RC_SCENE_ORIENTED = 1u << 6
+	RC_SCENE_ORIENTED = 1u << 6,
+	/* The material lets light through: a shadow ray crosses the triangle and
+	 * takes the material's colour. Every other query sees an ordinary surface. */
+	RC_SCENE_TRANSMISSIVE = 1u << 7,
+	/* The material casts no shadow: a shadow ray passes the triangle untouched.
+	 * Every other query sees an ordinary surface. */
+	RC_SCENE_NO_SHADOW = 1u << 8
 };
+
+/* Optional: whether the material of a texture (a gltexture_t) lets light
+ * through. Geometry extraction flags such triangles RC_SCENE_TRANSMISSIVE.
+ * NULL leaves every triangle opaque. */
+extern bool (*rc_scene_texture_transmits) (const void *gltexture);
+/* Optional: whether the material of a texture casts no shadow. Geometry
+ * extraction flags such triangles RC_SCENE_NO_SHADOW. NULL leaves none. */
+extern bool (*rc_scene_texture_shadowless) (const void *gltexture);
 
 typedef struct
 {
@@ -39,6 +53,9 @@ typedef struct
 	const float (*origins)[3];
 	uint32_t count;
 	uint64_t mesh_revision;
+	/* Each instance's stretch along the world's axes about its origin, or
+	 * NULL when none is stretched. */
+	const float (*stretches)[3];
 } rc_scene_rt_batch_t;
 
 typedef struct
@@ -68,6 +85,7 @@ void RCScene_Clear (rc_scene_t *scene);
 bool RCScene_AppendTriangle (rc_scene_t *scene, const rc_scene_triangle_t *triangle);
 /* Rebuild after every triangle mutation. On failure, tracing is unavailable. */
 bool RCScene_Build (rc_scene_t *scene);
+bool RCScene_BuildFast (rc_scene_t *scene);
 /* Transactionally combine two already-built, valid immutable BVHs. Triangle
  * order is first then second. A synthetic root joins their threaded trees;
  * neither source is sorted or refit. Empty sources are supported. */

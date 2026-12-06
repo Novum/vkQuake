@@ -11,6 +11,14 @@
 #include "radiance_lights.h"
 
 #define RADIANCE_INPUT_MAX_FRAMES 2u
+/* Upper bound on per-frame dirty atlas regions. If more regions change than
+ * this, the update falls back to a full-atlas upload. */
+#define RADIANCE_MAX_DIRTY_RECTS 64u
+
+typedef struct
+{
+	uint32_t page, layer, x, y, width, height;
+} radiance_dirty_rect_t;
 
 typedef struct
 {
@@ -28,6 +36,15 @@ typedef struct
 	 * produces these from the map/model textures and fullbright masks. */
 	const uint8_t *atlas_rgba;
 	uint32_t atlas_width, atlas_height, atlas_layers;
+	/* Layers used in each atlas page. Unused pages are 0 and receive a 1x1
+	 * dummy image so the descriptor array stays fully bound. */
+	uint32_t atlas_page_layers[RC_ATLAS_PAGES];
+	/* True when atlas_rgba holds BC3 blocks (4x4) rather than RGBA8 texels. */
+	bool atlas_compressed;
+	/* Bindless material textures: one image view per material id, already
+	 * streamed by the texture manager. NULL entries sample a dummy. */
+	const VkImageView *bindless_albedo, *bindless_emission;
+	size_t bindless_count;
 	/* Nonzero identifies immutable texels for this input object's lifetime;
 	 * callers increment it whenever pixels change. Zero requests bytewise
 	 * comparison for callers that cannot guarantee this contract. */
@@ -47,15 +64,25 @@ typedef struct
 	VkDescriptorSet descriptor;
 	radiance_input_buffer_t buffers[5]; /* lights, params, materials, offsets, indices */
 	radiance_input_buffer_t staging;
-	VkImage atlas;
-	VkDeviceMemory atlas_memory;
-	VkDeviceSize atlas_allocation_size;
-	VkImageView atlas_view;
+	VkImage atlas[RC_ATLAS_PAGES];
+	VkDeviceMemory atlas_memory[RC_ATLAS_PAGES];
+	VkDeviceSize atlas_allocation_size[RC_ATLAS_PAGES];
+	VkImageView atlas_view[RC_ATLAS_PAGES];
+	uint32_t page_layers[RC_ATLAS_PAGES];
 	uint32_t width, height, layers;
+	bool compressed;
+	VkImageView bindless_albedo[RC_BINDLESS_MATERIALS];
+	VkImageView bindless_emission[RC_BINDLESS_MATERIALS];
+	size_t bindless_count;
 	uint64_t atlas_revision; /* identity of texels currently in staging */
 	uint64_t grid_revision; /* identity of the coherent per-slot grid buffers */
 	size_t grid_offset_count, grid_index_count;
 	bool valid, atlas_uploaded, atlas_dirty, atlas_recorded;
+	/* Regions of the staging buffer / atlas image that changed since the last
+	 * upload. Recorded by RadianceInputs_Update and consumed by
+	 * RadianceInputs_RecordUpload. Zero count means a full-atlas upload. */
+	radiance_dirty_rect_t dirty_rects[RADIANCE_MAX_DIRTY_RECTS];
+	uint32_t dirty_rect_count;
 } radiance_input_frame_t;
 
 typedef struct
@@ -68,6 +95,13 @@ typedef struct
 	VkDescriptorPool pool;
 	VkSampler sampler;
 	uint32_t frames;
+	/* Bindless material path: descriptor indexing is available and the two
+	 * sampler arrays are part of the set layout. Dummies stand in for
+	 * materials whose texture is not resident. */
+	bool bindless;
+	VkImage dummy_image[2];
+	VkDeviceMemory dummy_memory[2];
+	VkImageView dummy_view[2];
 	radiance_input_frame_t frame[RADIANCE_INPUT_MAX_FRAMES];
 } radiance_gpu_inputs_t;
 

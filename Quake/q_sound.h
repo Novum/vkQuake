@@ -183,6 +183,13 @@ extern portable_samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
 
 extern cvar_t bgmvolume;
 
+/* For the mixer that gives each sound a place (snd_spatial.h): how loud each channel is before it is put to either ear,
+ * whether it has a place of its own, which the listener's own sounds have not, and whether it has begun another sound
+ * since it was last mixed. */
+extern float snd_channel_gain[MAX_CHANNELS];
+extern byte	 snd_channel_placed[MAX_CHANNELS];
+extern byte	 snd_channel_began[MAX_CHANNELS];
+
 void		S_LocalSound (const char *name);
 sfxcache_t *S_LoadSound (sfx_t *s);
 

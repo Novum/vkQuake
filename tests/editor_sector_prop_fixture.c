@@ -18,7 +18,7 @@ static int add_concave_prop(editor_sector_map_t *m)
     s->prop_type=EDITOR_SECTOR_PROP_MOVABLE;s->num_faces=8;s->faces=calloc(8,sizeof(*s->faces));if(!s->faces)return 0;
     for(size_t f=0;f<8;++f){editor_sector_face_t *face=&s->faces[f];face->num_vertices=f<2?6:4;
         face->vertices=calloc(face->num_vertices,sizeof(*face->vertices));if(!face->vertices)return 0;
-        strcpy(face->material,f==1?"stone2":"stone1");face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
+        face->material=EditorSector_Material(m,f==1?"stone2":"stone1");if(!face->material)return 0;face->portal_sector=face->portal_face=EDITOR_SECTOR_NO_PORTAL;}
     for(size_t i=0;i<6;++i){s->faces[0].vertices[i]=base+5-i;s->faces[1].vertices[i]=base+6+i;
         size_t *side=s->faces[i+2].vertices;side[0]=base+i;side[1]=base+(i+1)%6;side[2]=base+6+(i+1)%6;side[3]=base+6+i;}
     return 1;

@@ -44,14 +44,18 @@ float depthAt(ivec2 p, int s)
 #endif
 }
 
-vec3 normalAt(ivec2 p, int s)
+/* w: the surface's material lets light through (two-sided receiver). */
+vec4 normalAt(ivec2 p, int s)
 {
 #if RECEIVER_MSAA
-	return texelFetch(receiverNormal, p, s).xyz;
+	return texelFetch(receiverNormal, p, s);
 #else
-	return texelFetch(receiverNormal, p, 0).xyz;
+	return texelFetch(receiverNormal, p, 0);
 #endif
 }
+/* The w of the sample read last, and of the first one on a surface: the
+ * classifier's representative. */
+float lastSided = 0.0, firstSided = -1.0;
 
 uvec2 idAt(ivec2 p, int s)
 {
@@ -86,7 +90,10 @@ RCReceiverSample readSample(ivec2 pixel, int s, int sampleCount)
 	point.normal = vec3(0);
 	if (all(equal(point.id, uvec2(0)))) return point;
 	float depth = depthAt(pixel, s);
-	vec3 normal = normalAt(pixel, s);
+	vec4 guide = normalAt(pixel, s);
+	vec3 normal = guide.xyz;
+	lastSided = guide.w;
+	if (firstSided < 0.0) firstSided = guide.w;
 	vec2 ndc = (vec2(pixel) + sampleOffset(sampleCount, s)) * params.ndcTransform.xy + params.ndcTransform.zw;
 	vec4 world = params.inverseViewProjection * vec4(ndc, depth, 1.0);
 	if (isnan(depth) || isinf(depth) || any(isnan(world)) || any(isinf(world)) ||
@@ -143,6 +150,7 @@ void main()
 		blockPicks = min(blockTotal, 16);
 		uint count = uint(blockPicks);
 		status = RC_ClassifyReceivers(count, params.planeTolerance, params.normalCosine, firstPosition, firstNormal);
+		lastSided = max(firstSided, 0.0);
 #if RC_RECEIVER_TEXTURE_FILTER
 		if (status == 2u && (params.samples & 256u) != 0u)
 		{
@@ -160,5 +168,5 @@ void main()
 	}
 	imageStore(halfStatus, block, uvec4(status));
 	imageStore(halfPosition, block, vec4(firstPosition, status == 1u ? representative : 0.0));
-	imageStore(halfNormal, block, vec4(firstNormal, 0.0));
+	imageStore(halfNormal, block, vec4(firstNormal, status == 1u ? lastSided : 0.0));
 }

@@ -32,6 +32,11 @@ bool RCScene_AppendBrush (rc_scene_t *scene, const qmodel_t *model, const float 
 		if (surface->flags & SURF_DRAWSKY) flags |= RC_SCENE_SKY;
 		if ((surface->flags & SURF_DRAWTURB) || (texture && TEXTYPE_ISLIQUID (texture->type))) flags |= RC_SCENE_LIQUID;
 		if (texture && texture->fullbright) flags |= RC_SCENE_EMISSIVE;
+		/* Sky and liquids already have their own rules for shadow rays. */
+		if (texture && texture->gltexture && !(flags & (RC_SCENE_SKY | RC_SCENE_LIQUID)) &&
+			rc_scene_texture_transmits && rc_scene_texture_transmits (texture->gltexture)) flags |= RC_SCENE_TRANSMISSIVE;
+		if (texture && texture->gltexture && !(flags & (RC_SCENE_SKY | RC_SCENE_LIQUID)) &&
+			rc_scene_texture_shadowless && rc_scene_texture_shadowless (texture->gltexture)) flags |= RC_SCENE_NO_SHADOW;
 		for (const glpoly_t *poly = surface->polys; poly; poly = poly->next)
 		{
 			if (poly->numverts < 3) continue;

@@ -105,6 +105,11 @@ def mesh_text(model):
             for weight in vertex.weights:
                 lines.append(f"    weight {index} {weight.joint} {_number(weight.bias)} {_vector(weight.position)}")
                 index += 1
+        if surface.vertices[0].normal is not None:
+            # Quiver's addition to the format; without it the engine makes normals up from the shape.
+            lines.extend(["", f"    numnormals {len(surface.vertices)}"])
+            for i, vertex in enumerate(surface.vertices):
+                lines.append(f"    normal {i} {_vector(vertex.normal)}")
         lines.extend(["}", ""])
     return "\n".join(lines)
 

@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 #ifdef RC_HARDWARE_RAY_QUERY
 #extension GL_EXT_ray_query : require
@@ -87,17 +88,17 @@ void main()
     light.position_radius.w=-1; float negativeRadius=RC_LightFalloff(light,0);
     result[31]=vec4(beyond,zeroRadius,negativeRadius,0);
     RCLight emitter = RCLight(vec4(1.5,.4,6,100), vec4(1), vec4(0,0,1,.2), uvec4(RC_LIGHT_EMISSIVE,0,0,0), vec4(1,0,0,1));
-    float partial = RC_EmissiveVisibility(emitter, vec3(.5,.4,10), vec3(0,0,-1));
-    float clear = RC_EmissiveVisibility(emitter, vec3(3,3,10), vec3(0,0,-1));
+    float partial = RC_EmissiveVisibility(emitter, vec3(.5,.4,10), vec3(0,0,-1)).x;
+    float clear = RC_EmissiveVisibility(emitter, vec3(3,3,10), vec3(0,0,-1)).x;
     emitter.position_radius.xyz = vec3(1.6,.1,6);
     emitter.area_axis.w = .3; emitter.direction_cone.w = .1;
-    float blocked = RC_EmissiveVisibility(emitter, vec3(1.6,.1,10), vec3(0,0,-1));
+    float blocked = RC_EmissiveVisibility(emitter, vec3(1.6,.1,10), vec3(0,0,-1)).x;
     result[11] = vec4(partial, clear, blocked, 0);
-    float singleBlocked = RC_EmissiveVisibilitySamples(emitter, vec3(1.6,.1,10), vec3(0,0,-1), true);
+    float singleBlocked = RC_EmissiveVisibilitySamples(emitter, vec3(1.6,.1,10), vec3(0,0,-1), true).x;
     emitter.position_radius.xyz = vec3(1.5,.4,6);
     emitter.area_axis.w = 1; emitter.direction_cone.w = .2;
-    float singlePartial = RC_EmissiveVisibilitySamples(emitter, vec3(.5,.4,10), vec3(0,0,-1), true);
-    float singleClear = RC_EmissiveVisibilitySamples(emitter, vec3(3,3,10), vec3(0,0,-1), true);
+    float singlePartial = RC_EmissiveVisibilitySamples(emitter, vec3(.5,.4,10), vec3(0,0,-1), true).x;
+    float singleClear = RC_EmissiveVisibilitySamples(emitter, vec3(3,3,10), vec3(0,0,-1), true).x;
     result[20] = vec4(singlePartial, singleClear, singleBlocked, 0);
     /* The cutout at z=8 has a transparent left half and an opaque right
      * half. These long horizontal emitters deliberately put the center and
@@ -106,19 +107,19 @@ void main()
     emitter.direction_cone = vec4(0,0,1,.1);
     emitter.area_axis = vec4(1,0,0,2);
     vec3 edgeReceiver = vec3(.4,.1,10);
-    float edgeVisible = RC_EmissiveVisibilitySamples(emitter, edgeReceiver, vec3(0,0,-1), true);
+    float edgeVisible = RC_EmissiveVisibilitySamples(emitter, edgeReceiver, vec3(0,0,-1), true).x;
     vec3 deltaToCenter = emitter.position_radius.xyz + vec3(0,0,.1) - edgeReceiver;
     float hiddenCenter = float(RC_LightVisible(edgeReceiver, vec3(0,0,-1), normalize(deltaToCenter), length(deltaToCenter), false));
     emitter.area_axis.xyz = vec3(-1,0,0);
-    float edgeVisibleReversed = RC_EmissiveVisibilitySamples(emitter, edgeReceiver, vec3(0,0,-1), true);
+    float edgeVisibleReversed = RC_EmissiveVisibilitySamples(emitter, edgeReceiver, vec3(0,0,-1), true).x;
     emitter.position_radius.x = .2;
     emitter.area_axis.xyz = vec3(1,0,0);
     vec3 blockedReceiver = vec3(1.6,.1,10);
-    float edgeBlocked = RC_EmissiveVisibilitySamples(emitter, blockedReceiver, vec3(0,0,-1), true);
+    float edgeBlocked = RC_EmissiveVisibilitySamples(emitter, blockedReceiver, vec3(0,0,-1), true).x;
     deltaToCenter = emitter.position_radius.xyz + vec3(0,0,.1) - blockedReceiver;
     float visibleCenter = float(RC_LightVisible(blockedReceiver, vec3(0,0,-1), normalize(deltaToCenter), length(deltaToCenter), false));
     emitter.area_axis.xyz = vec3(-1,0,0);
-    float edgeBlockedReversed = RC_EmissiveVisibilitySamples(emitter, blockedReceiver, vec3(0,0,-1), true);
+    float edgeBlockedReversed = RC_EmissiveVisibilitySamples(emitter, blockedReceiver, vec3(0,0,-1), true).x;
     result[28] = vec4(edgeVisible, hiddenCenter, edgeBlocked, visibleCenter);
     result[96] = vec4(edgeVisibleReversed, edgeBlockedReversed, 0, 0);
     /* Elongated emitters: rotating the actual source plane changes which
@@ -126,14 +127,14 @@ void main()
     emitter.position_radius.xyz = vec3(1.3,.3,6);
     emitter.direction_cone = vec4(0,0,1,.1);
     emitter.area_axis = vec4(1,0,0,2);
-    float wideX = RC_EmissiveVisibility(emitter, vec3(.5,.3,10), vec3(0,0,-1));
+    float wideX = RC_EmissiveVisibility(emitter, vec3(.5,.3,10), vec3(0,0,-1)).x;
     emitter.area_axis = vec4(0,1,0,2);
-    float wideY = RC_EmissiveVisibility(emitter, vec3(.5,.3,10), vec3(0,0,-1));
+    float wideY = RC_EmissiveVisibility(emitter, vec3(.5,.3,10), vec3(0,0,-1)).x;
     emitter.position_radius.xyz = vec3(.5,.5,3);
     emitter.direction_cone = vec4(0,0,1,.2); emitter.area_axis = vec4(1,0,0,.2);
-    float selfFront = RC_EmissiveVisibility(emitter, vec3(.5,.5,3.5), vec3(0,0,-1));
+    float selfFront = RC_EmissiveVisibility(emitter, vec3(.5,.5,3.5), vec3(0,0,-1)).x;
     emitter.direction_cone.xyz = vec3(0,0,-1);
-    float selfBack = RC_EmissiveVisibility(emitter, vec3(.5,.5,3.5), vec3(0,0,-1));
+    float selfBack = RC_EmissiveVisibility(emitter, vec3(.5,.5,3.5), vec3(0,0,-1)).x;
     result[12] = vec4(wideX, wideY, selfFront, selfBack);
     RCSceneHit hit; hit.position=vec3(3,3,10); hit.normal=vec3(0,0,-1); hit.uv=vec2(0); hit.material=1; hit.flags=0;
     vec3 unrepresented=RC_ShadeHit(hit,vec3(0,0,1));

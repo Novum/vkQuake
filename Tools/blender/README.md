@@ -1,6 +1,6 @@
 # Quiver / vkQuake MD5 exporter
 
-A Blender 4.2+ exporter for vkQuake's Quake rerelease variant of MD5 version 10. Version 0.5 exports meshes and skins with automatic material baking, area-based texture sizing, a persistent bake cache, temporary geometry cleanup, and bake UV generation, plus optional rest skeletons and skin weights. Animation clips are a later step.
+A Blender 4.2+ exporter for vkQuake's Quake rerelease variant of MD5 version 10. Version 0.6 exports meshes with their materials as authored: source textures with the mesh's own UVs, which may repeat outside the 0–1 tile, plus an OpenPBR material file and its normal and roughness/metalness maps for `r_openpbr`. Material baking onto generated UVs remains as a legacy option for procedural materials. Rest skeletons and skin weights are optional; animation clips are a later step.
 
 ## Install
 
@@ -23,7 +23,7 @@ Install that archive through the same **Install from Disk** command. Use either 
 ## Export a model
 
 1. Model your mesh and assign materials. If you have existing texture UVs, set the intended map as the render UV map (camera icon). The exporter can generate separate bake UVs without editing this source map.
-2. Use a **Principled BSDF** material. Image textures, constant colors, and procedural color networks are supported. Leave **Material Baking → Automatic** enabled to bake channels that need evaluation during export.
+2. Use a **Principled BSDF** material with image textures or constant colors. Procedural color networks have no source image; export those with **Material Baking → Procedural Only (Legacy)**.
 3. Select the mesh objects to include.
 4. Choose **File → Export → Quiver / vkQuake MD5**.
 5. Set **Game Model Directory** to the model's eventual directory inside your Quake game directory, for example `progs` or `progs/props`.
@@ -48,7 +48,16 @@ The exporter also keeps a hidden `.crate.md5mesh.quiver.json` ownership file bes
 
 ## Skins and fullbright textures
 
-By default, the exporter copies directly usable Principled base-color images and emission images, and converts constant colors to flat-color skins. It automatically bakes materials that use procedural colors, Mapping nodes, alternate source UV maps, or linked opacity/emission strength. PNGs support packed and generated source images. Principled Alpha determines diffuse coverage independently of Base Color's alpha channel.
+By default, the exporter copies Principled base-color images and emission images, and converts constant colors to flat-color skins. Nothing is baked: the surface keeps the UVs its textures were authored for, including coordinates below zero and above one. PNGs support packed and generated source images. Principled Alpha determines diffuse coverage independently of Base Color's alpha channel.
+
+These node setups are resolved without baking:
+
+- A **Mix (Multiply)** of the base-color image with a constant color, as glTF imports create for the base color factor. The factor is multiplied into the exported skin.
+- **Alpha** from the base-color image's alpha, directly or through glTF's mask nodes (`1 - (alpha < cutoff)`, Greater Than, Round). A mask is written as binary alpha.
+- A **Mapping** node (Point type, constant scale, location and Z rotation) in front of the textures. Its transform is applied to the exported UVs.
+- A **UV Map** node naming another UV map. The surface is exported with that map.
+
+All textures of one material must share the same UV map and Mapping. A material with **Casts Shadow** turned off is written with `casts_shadow 0` in its `.openpbr` file: Quiver's lighting then lets light pass it, which is what a decal lying on a wall needs. A material with **Leave Out of Export** set (Material properties > Quiver MD5 Skins) has none of its faces written: the engine turns every glowing surface into a light source, which is wrong for painted effect cards such as light shafts. The glow carries the surface's opacity in its alpha, which the engine's lighting weighs emission by, so the clear part of a card does not shine. An emission image may be multiplied by a constant colour, and a constant Emission Strength is folded into the glow, which as an 8-bit image is cut off at white. Emission Strength may also be one channel of an image (directly or through Separate Color) on those same UVs: an emission mask, multiplied into the glow texel by texel. Procedural colors, other projections and any other linked emission strength have no source image and are refused with **Material Baking → Off**.
 
 For explicit control, use the material's **Quiver MD5 Skins** panel. Add skins in index order, starting with skin `0`, and assign their diffuse and optional fullbright images. An explicit list overrides automatic material-node discovery. Every exported surface must have the same number of skins, with no gaps, so QuakeC's `self.skin` selects a consistent variant across the model.
 
@@ -63,15 +72,37 @@ vkQuake loads textures using these names:
 | Skin 2 | `<surface-stem>_02_00.png` |
 | Skin 0 fullbright | `<surface-stem>_00_00_glow.png` |
 
-The first number selects the skin; the second is the texture-animation frame and is `00` in this exporter. MD5 does not use MD3-style `.skin` mapping files. Fullbright images are separate glow masks, not PBR emission shaders. Roughness, metallic, and normal maps are not exported; procedural color networks are flattened to PNGs. If texture copying is disabled, supply the correctly named textures yourself.
+The first number selects the skin; the second is the texture-animation frame and is `00` in this exporter. MD5 does not use MD3-style `.skin` mapping files. Fullbright images are separate glow masks, not PBR emission shaders. If texture copying is disabled, supply the correctly named textures yourself.
 
-## Automatic material baking
+## OpenPBR materials
 
-The export dialog's **Material Baking** controls offer:
+With **Export OpenPBR Materials** (default on), each surface with a Principled BSDF also gets the files vkQuake's `r_openpbr 1` reads (see `docs/openpbr.md`):
 
-- **Automatic** (default): preserve directly usable image textures and constant colors; bake other supported material channels as needed.
-- **Always Bake**: bake every node material without an explicit MD5 skin list, including directly usable textures.
-- **Off**: require directly usable image textures and constant colors, with a clear error when a channel needs baking.
+| Purpose | Filename |
+| --- | --- |
+| Material parameters | `<surface-stem>_00_00.openpbr` (one per skin) |
+| Tangent-space normal map | `<surface-stem>_00_00_normal.png` |
+| Roughness (green) and metalness (blue) | `<surface-stem>_00_00_orm.png` |
+
+| Principled BSDF | OpenPBR |
+| --- | --- |
+| Metallic, Roughness, IOR | `base_metalness`, `specular_roughness`, `specular_ior` |
+| Specular IOR Level × 2, Specular Tint | `specular_weight`, `specular_color` |
+| Anisotropic, Diffuse Roughness | `specular_roughness_anisotropy`, `base_diffuse_roughness` |
+| Coat Weight, Roughness, IOR, Tint | `coat_weight`, `coat_roughness`, `coat_ior`, `coat_color` |
+| Sheen Weight, Roughness, Tint | `fuzz_weight`, `fuzz_roughness`, `fuzz_color` |
+| Thin Film Thickness (nm), IOR | `thin_film_weight 1`, `thin_film_thickness` (µm), `thin_film_ior` |
+| Subsurface Weight, Transmission Weight | `subsurface_weight`, `transmission_weight` |
+
+Roughness and Metallic may each be a constant or one channel of an image (directly or through Separate Color); the exporter packs them into the `_orm.png` map. Normal must come from a tangent-space **Normal Map** node; its Strength becomes `normal_scale`. Maps must use the same UVs as the base color. Any other linked input exports its unlinked value and is named in a warning. Base Color and Emission are not repeated in the material: they are the skin and its fullbright image. A baked surface gets the constants only, because its generated UVs do not fit the source maps.
+
+## Material baking (legacy)
+
+Baking flattens a material onto a generated UV layout inside the 0–1 tile. It discards the authored UVs and texel density, so it is off by default and is being phased out; use it only for materials without a source image. The export dialog's **Material Baking** controls offer:
+
+- **Off** (default): export source images and constant colors with the mesh's own UVs, with a clear error when a channel has no source image.
+- **Procedural Only (Legacy)**: as Off, but bake the materials that would otherwise be refused.
+- **Always Bake (Legacy)**: bake every node material without an explicit MD5 skin list, including directly usable textures.
 
 **Bake Margin** pads UV islands (default 8 pixels, limited to half a small texture), and **Bake Samples** controls Cycles sampling (default 16). Each material slot on each object gets its own texture rather than sharing the entire object's texture space. Enable **Export PNG Skins** for baking. Cycles must be available; baking uses the CPU independently of your configured GPU renderer.
 
@@ -134,11 +165,11 @@ After each export, the status bar shows how many surfaces were baked, cached, an
 - **Cleanup:** zero-area faces are removed from temporary mesh copies before baking and export. The saved mesh stays unchanged, and the export report gives the number removed. Large surfaces are split automatically to fit vkQuake's 16-bit vertex indices; chunks keep the same skin textures.
 - **Coordinates:** Blender `+Z` remains up. The default forward direction is Blender `-Y`, which becomes Quake `+X`. Scale `1` means one Blender unit equals one Quake game unit; use the export scale to fit your asset to the game.
 - **Origin:** world origin becomes model origin, with object transforms baked in. Position the asset around world origin before exporting.
-- **UVs:** uses the render UV layer for copied skins, and the selected or generated bake layout for baked skins. Automatic baking handles Mapping nodes and alternate source UV maps; copying an image directly requires Flat projection, Repeat extension, and the exported render UV map.
+- **UVs:** exported as authored, unclamped, from the render UV layer or the UV map the material's textures name, with any Mapping node applied. Copying an image requires Flat projection and Repeat extension. Baked skins use the selected or generated bake layout instead.
 - **Rest rig:** enable rig export to preserve an armature's rest skeleton and vertex-group weights. All armature bones, including parent and control bones, are included in parent-first order. Mesh geometry is evaluated without armature deformation for this mode, and temporary evaluation changes are restored. The strongest four bone influences per vertex are normalized before writing.
 - **Rig scope:** every mesh must share one enabled Armature modifier using vertex groups. Disable envelopes, Preserve Volume, masks, and multi-modifier blending. Bone parenting, unweighted vertices, reflected armatures, and nonuniform or sheared joint transforms are rejected. This exports a bind skeleton and a single matching bind frame. It does not export actions, NLA strips, constraints as runtime behavior, animated scale, or animation clips.
 
-MD5 does not store authored normals. vkQuake reconstructs smooth normals from positions, so Blender's custom split normals, sharp-edge shading, and normal maps cannot be preserved by this format.
+The rerelease's MD5 does not store normals, and an engine that reads only that makes them up from positions, smoothing every hard edge. With **Export Normals** on (the default) each mesh ends with a `numnormals` block: one `normal <vertex> ( x y z )` line per vertex, unit length, in the bind pose's model space. Quiver reads it, so custom split normals, sharp edges and flat faces are shaded as authored; vertices are doubled where normals differ. Turn the option off for engines that refuse anything beyond the rerelease's format.
 
 ## Engine integration
 

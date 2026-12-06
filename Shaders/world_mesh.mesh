@@ -26,6 +26,7 @@ layout (location = 1) out float out_fog_frag_coord[];
 #if RADIANCE_LIGHTING
 layout (location = 2) out vec3 out_world_position[];
 #endif
+layout (location = 3) out vec3 out_normal[];
 struct meshlet_t { vec3 mins; uint material; vec4 maxs; uvec4 ranges; };
 shared vec4 corners_lo[8], corners_hi[8];
 shared uint hidden;
@@ -136,11 +137,12 @@ void main ()
 	SetMeshOutputsEXT (m.ranges.y, m.ranges.w);
 	for (uint i = lane; i < m.ranges.y; i += 32u)
 	{
-		uint base = data[m.ranges.x + i] * 7u;
+		uint base = data[m.ranges.x + i] * 10u;
 		vec3 position = vec3 (vertices[base], vertices[base + 1u], vertices[base + 2u]);
 		vec4 clip = pc.mvp * vec4 (position, 1.0);
 		gl_MeshVerticesEXT[i].gl_Position = clip;
 		out_texcoords[i] = vec4 (vertices[base + 3u], vertices[base + 4u], vertices[base + 5u], vertices[base + 6u]);
+		out_normal[i] = vec3 (vertices[base + 7u], vertices[base + 8u], vertices[base + 9u]);
 		out_fog_frag_coord[i] = clip.w;
 #if RADIANCE_LIGHTING
 		out_world_position[i] = position;

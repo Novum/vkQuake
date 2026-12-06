@@ -18,17 +18,25 @@ void *Mod_Extradata_CheckSkin (qmodel_t *model, int skin)
 }
 void *Mod_Extradata_Exact (qmodel_t *model, int skin)
 { return Mod_Extradata_CheckSkin(model,skin); }
+/* Which poses a skeletal model that moves is between, and how far. */
+static int animated_pose1, animated_pose2; static float animated_blend;
 void R_SetupAliasFrame (const entity_t *entity, aliashdr_t *hdr, lerpdata_t *lerp)
 {
 	(void)entity; lerp->pose1=0;
 	const bool skeletal = hdr->poseverttype == PV_MD5 || hdr->poseverttype == PV_MD5_8;
 	lerp->pose2=skeletal ? 0 : 1; lerp->blend=skeletal ? 0 : .5f;
+	if (skeletal && hdr->numframes > 1) { lerp->pose1=animated_pose1; lerp->pose2=animated_pose2; lerp->blend=animated_blend; }
 }
 void R_GetEntityLerpedTransform (const entity_t *entity, vec3_t origin, vec3_t angles)
 {
 	(void)entity; origin[0]=30; origin[1]=40; origin[2]=50; angles[0]=angles[1]=angles[2]=0;
 }
 void IdentityMatrix (float m[16]) { memset (m,0,16*sizeof(*m)); m[0]=m[5]=m[10]=m[15]=1; }
+/* The joints of an entity's ragdoll, if it is one. */
+static const entity_t *ragdoll_entity;
+static const jointpose_t *ragdoll_joints;
+const jointpose_t *CL_RagdollPose (const entity_t *e, int numjoints)
+{ (void)numjoints; return e == ragdoll_entity ? ragdoll_joints : NULL; }
 void R_RotateForEntityScale (float m[16], vec3_t origin, vec3_t angles, float scale)
 {
 	(void)angles;for(unsigned a=0;a<3;++a)m[a*5]*=scale;
@@ -152,6 +160,62 @@ static void test_static_md5_surfaces (gltexture_t *texture)
 	assert(RCAlias_TotalBytes()==0);
 }
 
+/* A skeletal model that moves casts: it is skinned to the pose it is between when the scene is made, and put
+ * where the entity is; a ragdoll is skinned with its body's joints, which are in the world already. */
+static void test_animated_md5 (gltexture_t *texture)
+{
+	md5vert_t vertices[3] = {0};
+	for (unsigned i = 0; i < 3; ++i) { vertices[i].joint_weights[0] = 255; vertices[i].st[0] = i == 1; vertices[i].st[1] = i == 2; }
+	vertices[1].joint_position_x[0] = 1; vertices[2].joint_position_y[0] = 1;
+	uint16_t indices[3] = {0, 1, 2};
+	aliashdr_t hdr = {0};
+	hdr.poseverttype = PV_MD5; hdr.numframes = hdr.numposes = 2; hdr.numjoints = 1; hdr.numskins = 1; hdr.gltextures[0][0] = texture;
+	hdr.radiance_mesh = RCAlias_CreateSkinned (3, 3, vertices, sizeof (*vertices), 4, 1, indices);
+	assert (hdr.radiance_mesh);
+	/* In its first pose the joint is where the mesh was made; in its second, eight up. */
+	jointpose_t poses[2] = {{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}}, {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 8}}};
+	alias_skeleton_t skeleton = {0};
+	skeleton.numjoints = 1; skeleton.numposes = 2; skeleton.poses = poses;
+	qmodel_t model = {0}; model.type = mod_alias; model.extradata[PV_MD5] = (byte *)&hdr;
+	entity_t entity = {0}; entity.model = &model; entity.netstate.scale = ENTSCALE_DEFAULT;
+	uint32_t no_failure = UINT32_MAX;
+	rc_scene_t scene; RCScene_Init (&scene);
+	/* Without the skeleton the model keeps there is nothing to skin it with. */
+	assert (!RCScene_AliasSupported (&entity) && !RCScene_AppendAliasLerped (&scene, &entity, 7, material_for_skin, &no_failure) && !scene.triangle_count);
+	hdr.skeleton = &skeleton;
+	assert (RCScene_AliasSupported (&entity) && !RCScene_AliasPersistent (&entity));
+	/* Half way from the first pose to the second it is four up, where the entity is: at 30 40 50. */
+	animated_pose1 = 0; animated_pose2 = 1; animated_blend = .5f;
+	assert (RCScene_AppendAliasLerped (&scene, &entity, 7, material_for_skin, &no_failure) && scene.triangle_count == 1);
+	assert (scene.triangles[0].position[0][0] == 30 && scene.triangles[0].position[0][1] == 40 && scene.triangles[0].position[0][2] == 54);
+	assert (scene.triangles[0].position[1][0] == 31 && scene.triangles[0].position[2][1] == 41 && scene.triangles[0].metadata[3] == 7);
+	/* Another pose is another scene: what keeps track of it sees that. */
+	const uint64_t between = RCScene_AliasRevision (&entity);
+	animated_blend = .75f;
+	assert (between != RCScene_AliasRevision (&entity));
+	animated_blend = .5f;
+	assert (between == RCScene_AliasRevision (&entity));
+	/* A pose that is not there makes nothing. */
+	animated_pose2 = 2;
+	assert (!RCScene_AppendAliasLerped (&scene, &entity, 7, material_for_skin, &no_failure) && scene.triangle_count == 1);
+	animated_pose2 = 1;
+	/* As a ragdoll it is where its body's joints are, in the world, whatever frame it is in and wherever the entity is. */
+	const jointpose_t body = {{1, 0, 0, 500, 0, 1, 0, 600, 0, 0, 1, 700}};
+	ragdoll_entity = &entity; ragdoll_joints = &body;
+	assert (RCScene_AppendAliasLerped (&scene, &entity, 8, material_for_skin, &no_failure) && scene.triangle_count == 2);
+	assert (scene.triangles[1].position[0][0] == 500 && scene.triangles[1].position[0][1] == 600 && scene.triangles[1].position[0][2] == 700 &&
+		scene.triangles[1].position[1][0] == 501);
+	const uint64_t lying = RCScene_AliasRevision (&entity);
+	assert (lying != between);
+	const jointpose_t fallen = {{1, 0, 0, 500, 0, 1, 0, 600, 0, 0, 1, 690}};
+	ragdoll_joints = &fallen;
+	assert (lying != RCScene_AliasRevision (&entity));
+	ragdoll_entity = NULL; ragdoll_joints = NULL;
+	RCScene_Clear (&scene);
+	RCScene_DetachAliasModel (&model);
+	assert (!hdr.radiance_mesh && RCAlias_TotalBytes () == 0);
+}
+
 int main (void)
 {
 	struct vertex { uint16_t xyz[4]; unsigned char normal[4]; } xyz[2][3] = {0};
@@ -224,6 +288,16 @@ int main (void)
 	assert(snapshot.origins[32767][0]==32767 && snapshot.origins[32767][1]==-32767);
 	assert(snapshot.triangles[0].position[0][0]==0 && snapshot.triangles[0].position[0][2]==0);
 	uint64_t revision=snapshot.mesh_revision;
+	/* No instance stretched: no stretches. One stretched: its own for it, ones for the rest, the mesh as it was. */
+	assert(!snapshot.stretches);
+	entities[9].stretch[0]=2; entities[9].stretch[1]=3; entities[9].stretch[2]=4;
+	assert(RCScene_ECSBatchPrepare(&batch,entities,batch_count,&snapshot) && snapshot.stretches && snapshot.mesh_revision==revision);
+	assert(snapshot.stretches[9][0]==2 && snapshot.stretches[9][1]==3 && snapshot.stretches[9][2]==4);
+	assert(snapshot.stretches[8][0]==1 && snapshot.stretches[8][2]==1 && snapshot.stretches[32767][1]==1 && snapshot.origins[9][0]==9);
+	/* Stretched along two axes only is not stretched. */
+	entities[9].stretch[1]=0;
+	assert(RCScene_ECSBatchPrepare(&batch,entities,batch_count,&snapshot) && !snapshot.stretches);
+	memset(entities[9].stretch,0,sizeof(entities[9].stretch));
 	entities[4].origin[2]=7; assert(RCScene_ECSBatchPrepare(&batch,entities,batch_count,&snapshot));
 	assert(snapshot.mesh_revision==revision && snapshot.origins[4][2]==7);
 	/* Each ineligible instance leaves alone; the rest of the batch stays. */
@@ -259,6 +333,7 @@ int main (void)
 	assert (!first.radiance_mesh && !second.radiance_mesh);
 	assert (RCAlias_TotalBytes()==0);
 	test_static_md5_surfaces(&texture);
-	puts ("PASS: alias materials, cutout flags, static MD5 surfaces, animated fallback and repeated cleanup");
+	test_animated_md5(&texture);
+	puts ("PASS: alias materials, cutout flags, static MD5 surfaces, MD5 that moves and ragdolls, and repeated cleanup");
 	return 0;
 }

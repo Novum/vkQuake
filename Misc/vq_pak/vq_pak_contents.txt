@@ -11,6 +11,11 @@ gfx/p_skill.lmp
 gfx/skillmenu.lmp
 maps/ecs32768.bsp
 maps/ecs1024.bsp
+maps/ecschase.bsp
+progs/quiver_blood.mdl
+progs/quiver_blood.mdl_0.openpbr
+progs/quiver_blood_lying.mdl
+progs/quiver_blood_lying.mdl_0.openpbr
 progs/quiver_ripple.mdl
 maps/e1m1@c49d.ent
 maps/e1m2@0caa.ent
@@ -20,4 +25,9 @@ maps/e2m3@237a.ent
 maps/e2m7@10a8.ent
 maps/r2m3@63f4.ent
 maps/r2m3@76ec.ent
+textures/stone1.openpbr
+textures/stone1_normal.png
+textures/stone1_orm.png
+fonts/quiver_ui.png
+fonts/quiver_ui.json
 default.cfg

@@ -23,6 +23,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "q_ctype.h"
+#include "sv_dialogue.h"
+#include "sv_carry.h"
+#include "sv_character.h"
 #include "json.h"
 #include <sys/stat.h>
 #ifndef _WIN32
@@ -1639,6 +1642,8 @@ static void Host_Map_f (void)
 	}
 
 	svs.serverflags = 0; // haven't completed an episode yet
+	SV_Story_Clear ();	 // nor said or done anything the game remembers
+	SV_Carry_Clear ();	 // and nothing comes with it from a level before
 	q_strlcpy (name, Cmd_Argv (1), sizeof (name));
 	// remove (any) trailing ".bsp" from mapname -- S.A.
 	p = strrchr (name, '.');
@@ -1746,6 +1751,7 @@ static void Host_Changelevel_f (void)
 	key_dest = key_game; // remove console or menu
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
+	SV_Carry_Take (); // what the game keeps from this level for the next
 	q_strlcpy (level, Cmd_Argv (1), sizeof (level));
 	SV_SpawnServer (level, false);
 	PR_SwitchQCVM (NULL);
@@ -2084,6 +2090,11 @@ void Host_CheckSaveResult (void)
 Host_Savegame_f
 ===============
 */
+static void Host_SaveDataLine (void *context, const char *line)
+{
+	Host_SaveDataAppend ((char **)context, line);
+}
+
 static void Host_Savegame_f (void)
 {
 	char		relname[MAX_OSPATH];
@@ -2217,6 +2228,15 @@ static void Host_Savegame_f (void)
 		if (svs.clients->spawn_parms[i])
 			Host_SaveDataPrintf (&save_data.trailer, "spawnparm %i \"%f\"\n", i + 1, svs.clients->spawn_parms[i]);
 	}
+
+	/* What game code keeps in the ECS rather than in entity fields. */
+	SV_ECS_WriteSave (Host_SaveDataLine, &save_data.trailer);
+	/* And what the game remembers of what has been said and done. */
+	SV_Story_WriteSave (Host_SaveDataLine, &save_data.trailer);
+	/* And what this level was entered with, for when it is begun again. */
+	SV_Carry_WriteSave (Host_SaveDataLine, &save_data.trailer);
+	/* And the animations characters are in the middle of. */
+	SV_Character_WriteSave (Host_SaveDataLine, &save_data.trailer);
 
 	cmd = Fog_GetFogCommand (true);
 	if (cmd)
@@ -2540,6 +2560,10 @@ static void Host_Loadgame_f (void)
 	if (fastload) // can be done for normal loads too, but keep the previous behavior
 		PR_ClearEdictStrings ();
 
+	SV_ECS_ClearSave ();
+	SV_Story_Clear (); /* a game that is loaded remembers what it was saved remembering, and nothing else */
+	SV_Carry_Clear ();
+
 	// load the edicts out of the savegame file
 	entnum = -1; // -1 is the globals
 	while (*data)
@@ -2620,6 +2644,14 @@ static void Host_Loadgame_f (void)
 					if (idx >= 1 && idx <= NUM_TOTAL_SPAWN_PARMS)
 						spawn_parms[idx - 1] = atof (com_token);
 				}
+				else if (!strcmp (com_token, "ecs.c"))
+					SV_ECS_ReadSave (ext);
+				else if (!strcmp (com_token, "story.v"))
+					SV_Story_ReadSave (ext);
+				else if (!strcmp (com_token, "carry.l"))
+					SV_Carry_ReadSave (ext);
+				else if (!strcmp (com_token, "chr.m"))
+					SV_Character_ReadSave (ext);
 				else if (!strcmp (com_token, "fog") && fastload)
 				{
 					float d, r, g, b;
@@ -2710,6 +2742,9 @@ static void Host_Loadgame_f (void)
 	// usage, so rebuild it now
 	ED_RebuildFreeList (true);
 	ED_ECSReset ();
+	/* The entities are in place in their new world: what a saved game kept
+	 * of game code's components goes back on them. */
+	SV_ECS_WorldRebuilt ();
 
 	if (fastload)
 	{
@@ -3116,6 +3151,9 @@ static void Host_Spawn_f (void)
 					qcvm->globals[g->ofs] = host_client->spawn_parms[i];
 			}
 		}
+		/* What the player brought from the level before is on them before the game code hears of them. */
+		SV_Carry_PlayerEnters ((int)(host_client - svs.clients), ent);
+
 		// call the spawn function
 		pr_global_struct->time = qcvm->time;
 		pr_global_struct->self = EDICT_TO_PROG (sv_player);

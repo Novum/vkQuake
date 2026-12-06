@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_ARB_separate_shader_objects : enable
 #extension GL_ARB_shading_language_420pack : enable
 #extension GL_GOOGLE_include_directive : enable
@@ -39,8 +40,10 @@ layout (location = 0) in vec2 in_texcoord;
 layout (location = 1) in vec4 in_color;
 layout (location = 2) in float in_fog_frag_coord;
 #if RADIANCE_LIGHTING
-layout (location = 3) in vec3 in_world_position;
-layout (location = 4) in vec3 in_world_normal;
+/* Centroid: under MSAA the pixel centre can lie outside a small triangle, and
+ * lighting must not start from an extrapolated point. */
+layout (location = 3) centroid in vec3 in_world_position;
+layout (location = 4) centroid in vec3 in_world_normal;
 #define RC_SET 5
 #define RC_SCENE_SET 5
 #define RC_SCENE_BINDING_BASE 9
@@ -54,6 +57,15 @@ layout (location = 4) in vec3 in_world_normal;
 #if RC_RECEIVER_REUSE
 #define RC_RECEIVER_MINIMUM_LIGHTS ((rcLighting.counts.w&128u)!=0u)
 #include "radiance_receiver_resolve.glsl"
+#endif
+#if RC_OPENPBR
+/* The material set follows the last set of this variant's pipeline layout. */
+#if RC_RECEIVER_REUSE
+#define RC_OPENPBR_SET 7
+#else
+#define RC_OPENPBR_SET 6
+#endif
+#include "openpbr_surface.glsl"
 #endif
 #endif
 

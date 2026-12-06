@@ -1,5 +1,8 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+/* Receivers lie on visible front faces: skip PVS-hidden lights' rays. */
+#define RC_LIGHT_GRID_HIDDEN 1
 #ifdef RC_HARDWARE_RAY_QUERY
 #extension GL_EXT_ray_query : require
 #endif
@@ -31,7 +34,8 @@ void main() {
     }
     if((packed&RC_LIGHT_MISS_DIRECT)!=0u) {
         vec3 direct,minimum;
-        RC_EvaluateDirectComponents(position,normal,direct,minimum);
+        /* The prepass marks the receivers of transmissive materials. */
+        RC_EvaluateDirectSided(position,normal,texelFetch(fullNormal,pixel,0).w>0.5,direct,minimum);
         bool valid=RC_LightFinite(direct) && RC_LightFinite(minimum);
         imageStore(lightDirect,pixel,vec4(valid?direct:vec3(0),2));
         imageStore(lightMinimum,pixel,vec4(valid?minimum:vec3(0),2));

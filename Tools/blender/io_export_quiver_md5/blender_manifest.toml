@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "quiver_md5_exporter"
-version = "0.5.0"
+version = "0.6.0"
 name = "Quiver / vkQuake MD5 Exporter"
 tagline = "Export Quake MD5 meshes, bind skeletons, and PNG skins"
 maintainer = "Quiver contributors"

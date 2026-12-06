@@ -107,6 +107,7 @@ typedef enum
 typedef struct texture_s
 {
 	char				name[16];
+	char				material[256]; // the name its files are looked for under: name, unless the map's Q_TEXTURE_NAMES lump gives a longer one
 	unsigned			width, height;
 	unsigned			shift; // Q64
 	textype_t			type;
@@ -155,13 +156,13 @@ typedef struct
 	int		   tex_idx;
 } mtexinfo_t;
 
-#define VERTEXSIZE 7
+#define VERTEXSIZE 10
 
 typedef struct glpoly_s
 {
 	struct glpoly_s *next;
 	int				 numverts;
-	float			 verts[4][VERTEXSIZE]; // variable sized (xyz s1t1 s2t2)
+	float			 verts[4][VERTEXSIZE]; // variable sized (xyz s1t1 s2t2 normal)
 } glpoly_t;
 
 typedef struct msurface_s
@@ -377,6 +378,8 @@ typedef struct aliashdr_s
 	int					numposes;
 	aliashdr_t		   *nextsurface; // spike
 	int					numjoints;	 // spike -- for md5
+	float				uv_density;	 // how much of a texture's side one unit of the surface covers, on average; 0 when not known
+	float				uv_center[3], uv_radius; // with uv_density: a sphere around the surface as it is loaded, for how near it is drawn
 	poseverttype_t		poseverttype;
 	struct gltexture_s *gltextures[MAX_SKINS][MAX_FRAMEGROUPS]; // johnfitz
 	struct gltexture_s *fbtextures[MAX_SKINS][MAX_FRAMEGROUPS]; // johnfitz
@@ -396,6 +399,7 @@ typedef struct aliashdr_s
 	VkBuffer			skeleton_index_buffer;
 	glheapallocation_t *skeleton_index_allocation;
 	struct rc_alias_mesh_s *radiance_mesh; // optional retained MDL/MD3 source
+	struct alias_skeleton_s *skeleton;	   // MD5, first surface only: the joints, kept for what moves them besides animation
 	maliasframedesc_t	frames[1]; // variable sized
 } aliashdr_t;
 
@@ -474,6 +478,20 @@ typedef struct jointpose_s
 {
 	float mat[12];
 } jointpose_t; // pose data for a single joint.
+
+/* An MD5 model's skeleton as the loader read it, kept on the processor's
+ * side: the server makes ragdolls of it. One block of memory, freed with the
+ * model's buffers. Transforms are in the model's space. */
+typedef struct alias_skeleton_s
+{
+	int			 numjoints, numposes;
+	short		*parents;	   /* a joint's parent comes before it; -1 for none */
+	byte		*skinned;	   /* nonzero for a joint some of the mesh is weighted to */
+	jointpose_t *bind;		   /* each joint in the pose the mesh was made in */
+	jointpose_t *inverse_bind; /* and back from it */
+	jointpose_t *poses;		   /* numposes times numjoints: each joint in each pose of the animation */
+	char (*names)[32];		   /* what each joint is called, cut short if it was longer */
+} alias_skeleton_t;
 
 /*
 ==============================================================================
@@ -695,6 +713,10 @@ typedef struct qmodel_s
 	soa_plane_t *soa_surfplanes;
 
 	hull_t hulls[MAX_MAP_HULLS];
+	/* The solid parts of the first hull as convex pieces, for moving boxes of
+	 * sizes the other hulls were not cut for: made when first wanted. */
+	struct boxw_s *box_world;
+	qboolean	   box_world_tried;
 
 	int			numtextures;
 	texture_t **textures;
@@ -736,6 +758,7 @@ void	  Mod_Init (void);
 void	  Mod_ClearAll (void);
 void	  Mod_ResetAll (void); // for gamedir changes (Host_Game_f)
 qmodel_t *Mod_ForName (const char *name, qboolean crash);
+qboolean  Mod_Reload (const char *name);
 void	 *Mod_Extradata_CheckSkin (qmodel_t *mod, int skinnum);
 void	 *Mod_Extradata_Exact (qmodel_t *mod, int skinnum);
 void	 *Mod_Extradata (qmodel_t *mod);

@@ -21,6 +21,20 @@ is an angular **radius** in degrees, clamped to 0–15. Emissive rectangles reta
 their actual emitting geometry. Quality 0 emitters can use this path; higher
 quality emitters keep their existing four-sample visibility.
 
+A map can give a light its own size, which takes the place of the setting
+for that light:
+
+| Key | On | Meaning |
+| --- | --- | --- |
+| `_light_size` (also `light_size`, and the light compiler's `_deviance`) | a point or spot light | Its radius as a source of shadows, in world units, up to 64. Larger is softer; `0` gives it hard shadows whatever the setting. |
+| `_sunlight_penumbra` (also `sunlight_penumbra`) | `worldspawn` | The width of the sun's disc in degrees, up to 30: twice the angular radius that `r_radiance_shadow_sun_angle` sets. `0` gives the sun hard shadows. |
+
+A light without the key has the setting's size, as before. In the map editor
+these are **Size** on a light and **Sun size** on the map. An authored size
+shows only while `r_radiance_soft_shadows` is on, and only in the shadows of
+the light that is brightest at a surface, as described next; where two
+lights are near equal the softening fades out.
+
 The brightest eligible positive additive source retains its original
 centre/closest visibility sample and receives three stable, balanced outer samples.
 The correction fades to zero when the two strongest candidates approach equal

@@ -60,20 +60,22 @@ static bool RCGraphics_Layouts (rc_graphics_t *g, VkDescriptorSetLayout receiver
 {
 	VkDescriptorSetLayoutCreateInfo empty = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	if (vkCreateDescriptorSetLayout (vulkan_globals.device, &empty, NULL, &g->empty_layout) != VK_SUCCESS) return false;
-	VkDescriptorSetLayout layouts[3][6] = {
+	/* Set 6 is the OpenPBR material, read only by the r_openpbr shader variants. */
+	const VkDescriptorSetLayout material = OpenPBR_SetLayout ();
+	VkDescriptorSetLayout layouts[3][7] = {
 		{vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle,
-		 vulkan_globals.mboit_input_attachment_set_layout.handle, vulkan_globals.bmodel_instances_set_layout.handle, receiver},
+		 vulkan_globals.mboit_input_attachment_set_layout.handle, vulkan_globals.bmodel_instances_set_layout.handle, receiver, material},
 		{vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle, vulkan_globals.ubo_set_layout.handle,
-		 vulkan_globals.mboit_input_attachment_set_layout.handle, g->empty_layout, receiver},
+		 vulkan_globals.mboit_input_attachment_set_layout.handle, g->empty_layout, receiver, material},
 		{vulkan_globals.single_texture_set_layout.handle, vulkan_globals.single_texture_set_layout.handle, vulkan_globals.ubo_set_layout.handle,
-		 vulkan_globals.joints_buffer_set_layout.handle, vulkan_globals.mboit_input_attachment_set_layout.handle, receiver}};
+		 vulkan_globals.joints_buffer_set_layout.handle, vulkan_globals.mboit_input_attachment_set_layout.handle, receiver, material}};
 	vulkan_pipeline_layout_t *dst[] = {&g->world_layout, &g->alias_layout, &g->md5_layout};
 	for (int i = 0; i < 3; ++i)
 	{
 		dst[i]->push_constant_range = (VkPushConstantRange){VK_SHADER_STAGE_ALL_GRAPHICS, 0, 22 * sizeof (float)};
 		dst[i]->mboit_input_attachment_set = i == 2 ? 4 : 3;
 		VkPipelineLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-			.setLayoutCount = 6, .pSetLayouts = layouts[i], .pushConstantRangeCount = 1, .pPushConstantRanges = &dst[i]->push_constant_range};
+			.setLayoutCount = material ? 7 : 6, .pSetLayouts = layouts[i], .pushConstantRangeCount = 1, .pPushConstantRanges = &dst[i]->push_constant_range};
 		if (vkCreatePipelineLayout (vulkan_globals.device, &info, NULL, &dst[i]->handle) != VK_SUCCESS) return false;
 	}
 	return true;
@@ -120,6 +122,23 @@ static bool RCGraphics_Shaders (rc_graphics_shaders_t *s, bool hardware)
 	RC_MODULE(s->world, world_radiance_vert); RC_MODULE(s->alias, alias_radiance_vert);
 	RC_MODULE(s->instanced, alias_instanced_radiance_vert); RC_MODULE(s->md5, md5_radiance_vert); RC_MODULE(s->md5_8, md5_8_radiance_vert);
 	if (hardware) { RC_FRAGMENTS(rt); } else { RC_FRAGMENTS(sw); }
+	if (OpenPBR_PipelineVariants ())
+	{
+		/* Opaque world and model surfaces; blended passes keep their variants. */
+		vkDestroyShaderModule (vulkan_globals.device, s->wf[0], NULL); s->wf[0] = VK_NULL_HANDLE;
+		vkDestroyShaderModule (vulkan_globals.device, s->af[0], NULL); s->af[0] = VK_NULL_HANDLE;
+		vkDestroyShaderModule (vulkan_globals.device, s->af[1], NULL); s->af[1] = VK_NULL_HANDLE;
+		if (hardware)
+		{
+			RC_MODULE(s->wf[0], world_radiance_rt_pbr_frag); RC_MODULE(s->af[0], alias_radiance_rt_pbr_frag);
+			RC_MODULE(s->af[1], alias_radiance_rt_alphatest_pbr_frag);
+		}
+		else
+		{
+			RC_MODULE(s->wf[0], world_radiance_sw_pbr_frag); RC_MODULE(s->af[0], alias_radiance_sw_pbr_frag);
+			RC_MODULE(s->af[1], alias_radiance_sw_alphatest_pbr_frag);
+		}
+	}
 	return true;
 }
 #undef RC_FRAGMENTS
@@ -132,7 +151,7 @@ static bool RCGraphics_World (rc_graphics_t *g, const rc_graphics_shaders_t *s, 
 	base.depth_stencil_state.depthTestEnable = VK_TRUE; base.depth_stencil_state.depthWriteEnable = VK_TRUE;
 	base.rasterization_state.depthBiasEnable = VK_TRUE;
 	base.dynamic_states[base.dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
-	base.vertex_input_state.vertexAttributeDescriptionCount = 3; base.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
+	base.vertex_input_state.vertexAttributeDescriptionCount = 4; base.vertex_input_state.pVertexAttributeDescriptions = world_vertex_input_attribute_descriptions;
 	base.vertex_input_state.vertexBindingDescriptionCount = 1; base.vertex_input_state.pVertexBindingDescriptions = &world_vertex_binding_description;
 	base.shader_stages[0].module = s->world;
 	VkSpecializationMapEntry entries[5]; uint32_t values[5] = {0, 0, 0, 0, vulkan_globals.color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32};
@@ -177,6 +196,8 @@ static bool RCGraphics_Model (rc_graphics_family_t *family, vulkan_pipeline_layo
 {
 	pipeline_create_infos_t base, info;
 	R_InitDefaultStates (&base); base.depth_stencil_state.depthTestEnable = VK_TRUE; base.depth_stencil_state.depthWriteEnable = VK_TRUE;
+	/* Model submeshes may be thin and two-sided: draw both faces. */
+	base.rasterization_state.cullMode = VK_CULL_MODE_NONE;
 	base.vertex_input_state.vertexAttributeDescriptionCount = attr_count; base.vertex_input_state.pVertexAttributeDescriptions = attrs;
 	base.vertex_input_state.vertexBindingDescriptionCount = binding_count; base.vertex_input_state.pVertexBindingDescriptions = bindings;
 	base.shader_stages[0].module = vertex;
@@ -214,12 +235,13 @@ static bool RCGraphics_Model (rc_graphics_family_t *family, vulkan_pipeline_layo
 
 static bool RCGraphics_Instances (rc_graphics_t *g, const rc_graphics_shaders_t *s, int variant)
 {
-	VkVertexInputAttributeDescription attrs[7]; VkVertexInputBindingDescription bindings[4];
+	VkVertexInputAttributeDescription attrs[8]; VkVertexInputBindingDescription bindings[4];
 	memcpy (attrs, alias_vertex_input_attribute_descriptions, sizeof (alias_vertex_input_attribute_descriptions));
 	memcpy (bindings, alias_vertex_binding_descriptions, sizeof (alias_vertex_binding_descriptions));
 	attrs[5] = (VkVertexInputAttributeDescription){5, 3, VK_FORMAT_R32G32B32_SFLOAT, 0};
 	attrs[6] = (VkVertexInputAttributeDescription){6, 3, VK_FORMAT_R32G32B32_SFLOAT, 3 * sizeof (float)};
-	bindings[3] = (VkVertexInputBindingDescription){3, 6 * sizeof (float), VK_VERTEX_INPUT_RATE_INSTANCE};
+	attrs[7] = (VkVertexInputAttributeDescription){7, 3, VK_FORMAT_R32G32B32_SFLOAT, 6 * sizeof (float)};
+	bindings[3] = (VkVertexInputBindingDescription){3, 9 * sizeof (float), VK_VERTEX_INPUT_RATE_INSTANCE};
 	{
 		const int v = variant;
 		pipeline_create_infos_t info; R_InitDefaultStates (&info); R_SetPipelineRenderPassVariant (&info, SUBPASS_MAIN, v);
@@ -343,7 +365,18 @@ const rc_graphics_t *RCGraphics_Frame (void)
 	return RCGraphics_Active () ? rc_graphics_frame : NULL;
 }
 
+bool RCGraphics_BindMaterial (cb_context_t *context, VkDescriptorSet material)
+{
+	if (!context || !context->current_pipeline.handle || !material || !OpenPBR_Active ()) return false;
+	vulkan_globals.vk_cmd_bind_descriptor_sets (context->cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		context->current_pipeline.layout.handle, 6, 1, &material, 0, NULL);
+	return true;
+}
+
 bool RCGraphics_BindFrame (cb_context_t *context)
 {
-	return RCGraphics_Active () && RCGraphics_BindReceiver (context, rc_graphics_descriptor);
+	if (!RCGraphics_Active () || !RCGraphics_BindReceiver (context, rc_graphics_descriptor)) return false;
+	/* Every draw then has a material; texture draws bind their own after this. */
+	if (OpenPBR_Active ()) RCGraphics_BindMaterial (context, OpenPBR_TextureSet (NULL));
+	return true;
 }

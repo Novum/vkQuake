@@ -25,6 +25,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "q_ctype.h"
+#include "sv_dialogue.h"
+#include "sv_carry.h"
+#include "sv_character.h"
 
 extern void PF_bprint (void);
 extern void PF_sprint (void);
@@ -5543,6 +5546,31 @@ static struct
 #define PF_NoCSQC NULL
 {
 	{"vectoangles2",				PF_ext_vectoangles,				PF_ext_vectoangles,				51,	    D("vector(vector fwd, optional vector up)", "Returns the angles (+x=UP) required to orient an entity to look in the given direction. The 'up' argument is required if you wish to set a roll angle, otherwise it will be limited to just monster-style turning.")},
+	{"dialogue_start",				PF_dialogue_start,				PF_NoCSQC,						0,		D("float(entity player, entity with, string file, string node)", "Begins a talk for the player with another entity (or world for nobody), from dialogue/<file>.dlg in the game's folders, at the node named, or at 'start' for an empty name. Returns 1 if it began. The player stands still while it lasts and answers with the number keys; game code is told of what the file marks with '@ name' through a function quiver_on_<name>, with the player as self and whom they talk with as other, and of its beginning and end as dialogue_start and dialogue_end.")},
+	{"dialogue_active",				PF_dialogue_active,				PF_NoCSQC,						0,		D("float(entity player)", "Whether the player is in a talk.")},
+	{"dialogue_end",				PF_dialogue_end,				PF_NoCSQC,						0,		D("void(entity player)", "Ends the talk the player is in, if any.")},
+	{"persist_get_f",				PF_persist_get_f,				PF_NoCSQC,						0,		D("float(string name, float otherwise)", "A number game code kept from the level before under this name, or the second argument if it kept none. For game code to call as it is loaded; QuiverScript writes the call for a 'persist' variable.")},
+	{"persist_get_v",				PF_persist_get_v,				PF_NoCSQC,						0,		"vector(string name, vector otherwise)"},
+	{"persist_get_s",				PF_persist_get_s,				PF_NoCSQC,						0,		"string(string name, string otherwise)"},
+	{"persist_put_f",				PF_persist_put_f,				PF_NoCSQC,						0,		D("void(string name, float value)", "Keeps a number for the next level under a name. Heeded only in the game code's quiver_persist_save function, which the engine calls as a level is left by changelevel.")},
+	{"persist_put_v",				PF_persist_put_v,				PF_NoCSQC,						0,		"void(string name, vector value)"},
+	{"persist_put_s",				PF_persist_put_s,				PF_NoCSQC,						0,		"void(string name, string value)"},
+	{"persist_component",			PF_persist_component,			PF_NoCSQC,						0,		D("void(float component)", "Has a component stay on a player from one level into the next, with its fields as they were; an entity field comes through as world.")},
+	{"character_tell",				PF_character_tell,				PF_NoCSQC,						0,		D("float(entity e, string names)", "Tells an entity whose model was built from a .chr file a pose, an animation or an expression of its by name: it takes the pose, begins the animation or shows the face. Several names divided by commas or blanks are all told. Returns 1 if the one name was something it has; for several, if the entity is a character at all.")},
+	{"character_name",				PF_character_name,				PF_NoCSQC,						0,		D("string(entity e)", "The name a character's .chr gives it, as people are to read it; empty for an entity that is not a character.")},
+	{"story_get",					PF_story_get,					PF_NoCSQC,						0,		D("float(string name)", "A number the game remembers by name: 0 for one it has never been given. The same numbers the dialogue files test and change. They are kept from map to map and in saved games.")},
+	{"story_set",					PF_story_set,					PF_NoCSQC,						0,		D("void(string name, float value)", "Has the game remember a number by name.")},
+	{"ecs_component",				PF_ecs_component,				PF_NoCSQC,						0,		D("float(string name, string layout)", "Declares a component for the server's entities and returns its number for the other ecs_ builtins. The layout has a letter for each field: f for a float, v for a vector, e for an entity; an empty layout is a tag. Declaring the same component again returns the same number. Its data is kept by the engine's ECS, saved with the game, and dropped when the entity is removed.")},
+	{"ecs_add",						PF_ecs_add,						PF_NoCSQC,						0,		D("void(entity e, float component)", "Gives the entity the component, with its fields zero, unless it has it already.")},
+	{"ecs_remove",					PF_ecs_remove,					PF_NoCSQC,						0,		D("void(entity e, float component)", "Takes the component from the entity.")},
+	{"ecs_has",						PF_ecs_has,						PF_NoCSQC,						0,		D("float(entity e, float component)", "Whether the entity has the component.")},
+	{"ecs_get_f",					PF_ecs_get,						PF_NoCSQC,						0,		D("float(entity e, float component, float word)", "A float field of a component the entity has. A field is named by the number of words before it: one for each float or entity, three for each vector.")},
+	{"ecs_get_e",					PF_ecs_get,						PF_NoCSQC,						0,		"entity(entity e, float component, float word)"},
+	{"ecs_get_v",					PF_ecs_get_v,					PF_NoCSQC,						0,		"vector(entity e, float component, float word)"},
+	{"ecs_set_f",					PF_ecs_set,						PF_NoCSQC,						0,		"void(entity e, float component, float word, float value)"},
+	{"ecs_set_e",					PF_ecs_set,						PF_NoCSQC,						0,		"void(entity e, float component, float word, entity value)"},
+	{"ecs_set_v",					PF_ecs_set_v,					PF_NoCSQC,						0,		"void(entity e, float component, float word, vector value)"},
+	{"ecs_system",					PF_ecs_system,					PF_NoCSQC,						0,		D("void(string name, void(entity e, float time) fn, string with, optional string without)", "Registers a system: a function the server calls once each physics tick for every entity that has all of the components named in 'with' (separated by spaces or commas) and none of those named in 'without'. Systems run in the order they are registered, after the map's own tick script and before entity physics.")},
 	{"sin",							PF_Sin,							PF_Sin,							60,		"float(float angle)"},	//60
 	{"cos",							PF_Cos,							PF_Cos,							61,		"float(float angle)"},	//61
 	{"sqrt",						PF_Sqrt,						PF_Sqrt,						62,		"float(float value)"},	//62

@@ -1,0 +1,43 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#ifdef RC_HARDWARE_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
+#include "radiance_scene_trace.glsl"
+#include "radiance_lighting.glsl"
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer Results { vec4 result[]; };
+
+void main()
+{
+	const vec3 up = vec3 (0, 0, 1);
+	/* From the floor of each column, up to a light at z = 10 and to the sun. */
+	for (uint column = 0u; column < 7u; ++column)
+	{
+		vec3 floor = vec3 (float (column) * 10.0 + 0.5, 0.5, 0);
+		result[column] = vec4 (RC_LightTransmittance (floor, up, up, 10.0, false), 0);
+		result[7u + column] = vec4 (RC_LightTransmittance (floor, up, up, 1e30, true), 0);
+	}
+	RCSceneHit hit;
+	bool found = RC_SceneTrace (vec3 (0.5, 0.5, 0), up, 0.01, 100.0, hit);
+	result[14] = found ? vec4 (hit.distance, float (hit.material), float (hit.flags), RC_MaterialDiffuse (hit).r) : vec4 (-1);
+	/* A receiver below the light that faces down. */
+	vec3 receiver = vec3 (100.5, 0.5, 0), direct, minimum;
+	RC_EvaluateDirectSided (receiver, -up, false, direct, minimum); float away = direct.r;
+	RC_EvaluateDirectSided (receiver, -up, true, direct, minimum); float both = direct.r;
+	RC_EvaluateDirectSided (receiver, up, false, direct, minimum); float toward = direct.r;
+	float visible = float (RC_LightVisible (vec3 (0.5, 0.5, 0), up, up, 10.0, false)) +
+		2.0 * float (RC_LightVisible (vec3 (20.5, 0.5, 0), up, up, 10.0, false)) +
+		4.0 * float (RC_LightVisible (vec3 (0.5, 0.5, 0), up, up, 1e30, true));
+	result[15] = vec4 (away, both, toward, visible);
+	/* Columns 7 and 8: a surface that casts no shadow, alone and with something opaque above it. */
+	for (uint column = 7u; column < 9u; ++column)
+	{
+		vec3 floor = vec3 (float (column) * 10.0 + 0.5, 0.5, 0);
+		result[9u + column] = vec4 (RC_LightTransmittance (floor, up, up, 10.0, false), 0);
+		result[11u + column] = vec4 (RC_LightTransmittance (floor, up, up, 1e30, true), 0);
+	}
+	found = RC_SceneTrace (vec3 (70.5, 0.5, 0), up, 0.01, 100.0, hit);
+	result[20] = found ? vec4 (hit.distance, float (hit.material), float (hit.flags), 0) : vec4 (-1);
+}

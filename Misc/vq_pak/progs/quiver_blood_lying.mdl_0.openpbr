@@ -1,0 +1,10 @@
+// A drop of blood lying on something: Misc/make_blood_model.py
+// As the drop in the air, but no light comes through it: what is behind it
+// is the floor or the wall it lies on.
+base_color 0.62 0.03 0.03
+specular_roughness 0.08
+specular_ior 1.36
+// the wet highlight is blood, not the white of water
+specular_color 0.7 0.02 0.02
+emission_luminance 0.02
+emission_color 0.8 0.04 0.03

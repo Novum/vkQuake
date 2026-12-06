@@ -22,8 +22,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "sv_dialogue.h"
 #include "in_sdl.h"
 #include "editor_ui.h"
+#include "model_editor.h"
 
 static qboolean textmode;
 
@@ -429,7 +431,8 @@ extern cvar_t scr_fov;
 
 void IN_MouseMotion (float dx, float dy)
 {
-	if (EditorUI_IsActive () || cls.state != ca_connected || cls.signon != SIGNONS || key_dest != key_game || CL_AngleLocked ())
+	/* The mouse does not turn the view while the editor has it, or while someone is talking to the player. */
+	if (EditorUI_IsActive () || ModelEditor_IsActive () || CL_Dialogue_Showing () || cls.state != ca_connected || cls.signon != SIGNONS || key_dest != key_game || CL_AngleLocked ())
 	{
 		total_dx = 0;
 		total_dy = 0;
@@ -903,6 +906,26 @@ void IN_MouseMove (usercmd_t *cmd)
 	if (cl.paused || key_dest != key_game)
 		return;
 
+	if (CL_Leaning ())
+	{
+		/* Leaning, a slow mouse leans the player and the view stays where
+		 * it looks; a quick one turns the view as ever. */
+		float aim[2];
+		CL_LeanMouse (m_yaw.value * dmx, m_pitch.value * dmy, (float)host_frametime, aim);
+		cl.viewangles[YAW] -= aim[0];
+		cl.viewangles[PITCH] = CLAMP (cl_minpitch.value, cl.viewangles[PITCH] + aim[1], cl_maxpitch.value);
+		if (aim[0] || aim[1]) V_StopPitchDrift ();
+		return;
+	}
+	else
+	{
+		/* What leaning still owed the view when the button was let go. */
+		float aim[2];
+		CL_LeanSettle ((float)host_frametime, aim);
+		cl.viewangles[YAW] -= aim[0];
+		cl.viewangles[PITCH] = CLAMP (cl_minpitch.value, cl.viewangles[PITCH] + aim[1], cl_maxpitch.value);
+	}
+
 	if ((in_strafe.state & 1) || (lookstrafe.value && (in_mlook.state & 1)))
 		cmd->sidemove_accumulator += m_side.value * dmx;
 	else
@@ -948,8 +971,10 @@ void IN_ClearStates (void) {}
 
 void IN_UpdateInputMode (void)
 {
+	/* The editor has a free mouse while the game has the keys, and so does a talk: its replies can be pointed at. */
 	static qboolean editor_cursor = false;
-	qboolean want_editor_cursor = EditorUI_IsActive () && key_dest == key_game;
+	const qboolean	talking = !EditorUI_IsActive () && !ModelEditor_IsActive () && CL_Dialogue_Showing ();
+	qboolean		want_editor_cursor = (EditorUI_IsActive () || ModelEditor_IsActive () || talking) && key_dest == key_game;
 	if (want_editor_cursor != editor_cursor)
 	{
 		editor_cursor = want_editor_cursor;
@@ -961,6 +986,13 @@ void IN_UpdateInputMode (void)
 			SDL_SetRelativeMouseMode (SDL_FALSE);
 #endif
 			IN_EndIgnoringMouseEvents ();
+			if (talking && !no_mouse)
+			{
+				/* It starts in the middle of the window, over the game and not over a reply. */
+				int width, height;
+				SDL_GetWindowSize ((SDL_Window *)VID_GetWindow (), &width, &height);
+				SDL_WarpMouseInWindow ((SDL_Window *)VID_GetWindow (), width / 2, height / 2);
+			}
 		}
 		else if (key_dest == key_game && cls.state == ca_connected)
 			IN_Activate ();

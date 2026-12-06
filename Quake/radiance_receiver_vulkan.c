@@ -1,6 +1,7 @@
 #include "radiance_receiver_vulkan.h"
 #include "radiance_matrix.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static bool RCReceiverVk_Buffer (rc_receiver_vk_t *receiver, rc_vk_buffer_t *buffer)
@@ -28,7 +29,7 @@ static bool RCReceiverVk_Buffer (rc_receiver_vk_t *receiver, rc_vk_buffer_t *buf
 
 static bool RCReceiverVk_Layout (rc_receiver_vk_t *receiver, bool hardware, VkDescriptorSetLayout *layout)
 {
-	VkDescriptorSetLayoutBinding bindings[21] = {0};
+	VkDescriptorSetLayoutBinding bindings[23] = {0};
 	uint32_t count = 0;
 	for (uint32_t binding = 0; binding <= 20; ++binding)
 	{
@@ -45,10 +46,22 @@ static bool RCReceiverVk_Layout (rc_receiver_vk_t *receiver, bool hardware, VkDe
 #endif
 		}
 		bindings[count++] = (VkDescriptorSetLayoutBinding){.binding = binding, .descriptorType = type,
-			.descriptorCount = 1, .stageFlags = binding == 20 ? VK_SHADER_STAGE_VERTEX_BIT : (VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT)};
+			.descriptorCount = binding == 17 ? RC_ATLAS_PAGES : 1,
+			.stageFlags = binding == 20 ? VK_SHADER_STAGE_VERTEX_BIT : (VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT)};
 	}
+	/* Bindless material textures (base 14 + 8/9). */
+	for (uint32_t binding = 22; binding <= 23; ++binding)
+		bindings[count++] = (VkDescriptorSetLayoutBinding){.binding = binding,
+			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = RC_BINDLESS_MATERIALS,
+			.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT};
+	VkDescriptorBindingFlags binding_flags[24] = {0};
+	binding_flags[22] = binding_flags[23] =
+		VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+	VkDescriptorSetLayoutBindingFlagsCreateInfo flags = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+		.bindingCount = 24, .pBindingFlags = binding_flags};
 	VkDescriptorSetLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-		.bindingCount = count, .pBindings = bindings};
+		.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
+		.bindingCount = count, .pBindings = bindings, .pNext = &flags};
 	return vkCreateDescriptorSetLayout (receiver->device, &info, NULL, layout) == VK_SUCCESS;
 }
 
@@ -56,13 +69,15 @@ static bool RCReceiverVk_Pool (rc_receiver_vk_t *receiver, bool hardware, VkDesc
 	VkDescriptorPool *pool, VkDescriptorSet sets[RC_VK_MAX_FRAMES])
 {
 	VkDescriptorPoolSize sizes[4] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, receiver->frames * 16},
-		{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, receiver->frames * 3}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, receiver->frames}, {0, 0}};
+		{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, receiver->frames * 3},
+		{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, receiver->frames * (RC_ATLAS_PAGES + 2u * RC_BINDLESS_MATERIALS)}, {0, 0}};
 #ifdef VK_KHR_acceleration_structure
 	if (hardware) sizes[3] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, receiver->frames};
 #else
 	if (hardware) return false;
 #endif
 	VkDescriptorPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
 		.maxSets = receiver->frames, .poolSizeCount = hardware ? 4u : 3u, .pPoolSizes = sizes};
 	if (vkCreateDescriptorPool (receiver->device, &info, NULL, pool) != VK_SUCCESS) return false;
 	for (uint32_t frame = 0; frame < receiver->frames; ++frame)
@@ -98,7 +113,7 @@ bool RCReceiverVk_Create (rc_receiver_vk_t *receiver, VkDevice device,
 	if (!receiver || !device || !memory_properties || !limits || !frames || frames > RC_VK_MAX_FRAMES ||
 		limits->maxBoundDescriptorSets < 6 || limits->maxPerStageDescriptorStorageBuffers < 16 ||
 		limits->maxDescriptorSetStorageBuffers < 18 || limits->maxPerStageDescriptorUniformBuffers < 3 ||
-		limits->maxPerStageDescriptorSampledImages < 4 || limits->maxUniformBufferRange < 16 * sizeof (float)) return false;
+		limits->maxPerStageDescriptorSampledImages < RC_ATLAS_PAGES || limits->maxUniformBufferRange < 16 * sizeof (float)) return false;
 	memset (receiver, 0, sizeof (*receiver));
 	receiver->device = device; receiver->memory_properties = *memory_properties; receiver->frames = frames;
 	for (uint32_t frame = 0; frame < frames; ++frame)
@@ -128,7 +143,7 @@ bool RCReceiverVk_Update (rc_receiver_vk_t *receiver, uint32_t frame, const rc_v
 	receiver->software_ready[frame] = receiver->hardware_ready[frame] = false;
 	if (!cascades || !scene || !lighting || frame >= cascades->frames || frame >= scene->frames || frame >= lighting->frames ||
 		!cascades->snapshot_ready[frame] || !scene->software_ready[frame] || !lighting->frame[frame].valid ||
-		!lighting->sampler || !lighting->frame[frame].atlas_view || !view_projection) return false;
+		!lighting->sampler || !lighting->frame[frame].atlas_view[0] || !view_projection) return false;
 	float inverse[16];
 	if (!Radiance_InvertMatrix (view_projection, inverse)) return false;
 	memcpy (receiver->inverse_view_projection[frame].mapped, inverse, sizeof (inverse));
@@ -147,12 +162,30 @@ bool RCReceiverVk_Update (rc_receiver_vk_t *receiver, uint32_t frame, const rc_v
 	buffers[18] = (VkDescriptorBufferInfo){input->buffers[3].buffer, 0, input->buffers[3].size};
 	buffers[19] = (VkDescriptorBufferInfo){input->buffers[4].buffer, 0, input->buffers[4].size};
 	buffers[20] = (VkDescriptorBufferInfo){receiver->inverse_view_projection[frame].buffer, 0, 16 * sizeof (float)};
-	VkDescriptorImageInfo image = {lighting->sampler, input->atlas_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	VkDescriptorImageInfo images[RC_ATLAS_PAGES];
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p)
+		images[p] = (VkDescriptorImageInfo){lighting->sampler, input->atlas_view[p], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	VkDescriptorImageInfo *bindless_albedo = NULL, *bindless_emission = NULL;
+	if (input->bindless_count)
+	{
+		bindless_albedo = malloc (input->bindless_count * sizeof (*bindless_albedo));
+		bindless_emission = malloc (input->bindless_count * sizeof (*bindless_emission));
+		if (!bindless_albedo || !bindless_emission)
+		{
+			free (bindless_albedo); free (bindless_emission);
+			return false;
+		}
+		for (size_t i = 0; i < input->bindless_count; ++i)
+		{
+			bindless_albedo[i] = (VkDescriptorImageInfo){lighting->sampler, input->bindless_albedo[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+			bindless_emission[i] = (VkDescriptorImageInfo){lighting->sampler, input->bindless_emission[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		}
+	}
 	for (uint32_t pass = 0; pass < 2; ++pass)
 	{
 		VkDescriptorSet set = pass ? receiver->hardware_sets[frame] : receiver->software_sets[frame];
 		if (!set || (pass && !scene->hardware_ready[frame])) continue;
-		VkWriteDescriptorSet writes[21] = {0};
+		VkWriteDescriptorSet writes[23] = {0};
 		uint32_t count = 0;
 #ifdef VK_KHR_acceleration_structure
 		VkWriteDescriptorSetAccelerationStructureKHR acceleration = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
@@ -169,13 +202,27 @@ bool RCReceiverVk_Update (rc_receiver_vk_t *receiver, uint32_t frame, const rc_v
 				write->descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; write->pNext = &acceleration;
 #endif
 			}
-			else if (binding == 17) { write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; write->pImageInfo = &image; }
+			else if (binding == 17) {
+				write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				write->descriptorCount = RC_ATLAS_PAGES;
+				write->pImageInfo = images;
+			}
 			else { write->descriptorType = binding == 0 || binding == 15 || binding == 20 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 				write->pBufferInfo = &buffers[binding]; }
 		}
+		if (input->bindless_count)
+			for (uint32_t binding = 22; binding <= 23; ++binding)
+			{
+				VkWriteDescriptorSet *write = &writes[count++];
+				write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; write->dstSet = set; write->dstBinding = binding;
+				write->descriptorCount = (uint32_t)input->bindless_count;
+				write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				write->pImageInfo = binding == 22 ? bindless_albedo : bindless_emission;
+			}
 		vkUpdateDescriptorSets (receiver->device, count, writes, 0, NULL);
 		if (pass) receiver->hardware_ready[frame] = true; else receiver->software_ready[frame] = true;
 	}
+	free (bindless_albedo); free (bindless_emission);
 	return receiver->software_ready[frame];
 }
 

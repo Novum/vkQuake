@@ -30,6 +30,7 @@ void  Fog_GetColor (float *c);
 
 extern atomic_uint32_t rs_skypolys; // for scr_speeds readout
 static float		   skyflatcolor[3];
+static float		   skybackcolor[3]; /* the colour the far layer of a map's sky is on the whole: the sky behind its clouds */
 static float sky_texture_radiance[3];
 static qboolean sky_texture_radiance_valid;
 static float		   skymins[2][6], skymaxs[2][6];
@@ -180,6 +181,23 @@ Sky_LoadTexture
 A sky texture is 256*128, with the left side being a masked overlay
 ==============
 */
+/* The colour the far layer of a sky is on the whole, from its texels in the palette. */
+static void Sky_AverageBack (const byte *texels, unsigned count)
+{
+	unsigned r = 0, g = 0, b = 0;
+	for (unsigned i = 0; i < count; ++i)
+	{
+		const byte *rgba = (const byte *)&d_8to24table[texels[i]];
+		r += rgba[0];
+		g += rgba[1];
+		b += rgba[2];
+	}
+	if (!count) return;
+	skybackcolor[0] = (float)r / (count * 255);
+	skybackcolor[1] = (float)g / (count * 255);
+	skybackcolor[2] = (float)b / (count * 255);
+}
+
 void Sky_LoadTexture (qmodel_t *mod, texture_t *mt, int tex_index)
 {
 	char	 texturename[64];
@@ -241,6 +259,7 @@ void Sky_LoadTexture (qmodel_t *mod, texture_t *mt, int tex_index)
 		skyflatcolor[0] = (float)r / (count * 255);
 		skyflatcolor[1] = (float)g / (count * 255);
 		skyflatcolor[2] = (float)b / (count * 255);
+		Sky_AverageBack (back_data, halfwidth * mt->height);
 	}
 	SDL_UnlockMutex (load_skytexture_mutex);
 
@@ -313,6 +332,7 @@ void Sky_LoadTextureQ64 (qmodel_t *mod, texture_t *mt, int tex_index)
 		skyflatcolor[0] = (float)r / (count * 255);
 		skyflatcolor[1] = (float)g / (count * 255);
 		skyflatcolor[2] = (float)b / (count * 255);
+		Sky_AverageBack (back, mt->width * halfheight);
 	}
 	SDL_UnlockMutex (load_skytexture_mutex);
 
@@ -1374,6 +1394,8 @@ void Sky_DrawSky (cb_context_t *cbx)
 	R_BeginDebugUtilsLabel (cbx, "Sky");
 
 	const qboolean flat_color = r_fastsky.value || (Fog_GetDensity () > 0 && skyfog >= 1);
+	/* A map's own sky of two painted layers has clouds that are a volume in the place of both, if there are any. */
+	const qboolean cloudy = !flat_color && !skybox.cubemap && !skybox.name[0] && solidskytexture && CL_Clouds_Ready ();
 	need_bounds = Sky_NeedStencil ();
 
 	//
@@ -1428,10 +1450,22 @@ void Sky_DrawSky (cb_context_t *cbx)
 			R_EndDebugUtilsLabel (cbx);
 			return;
 		}
-		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect]);
-		VkDescriptorSet descriptor_sets[2] = {solidskytexture->descriptor_set, alphaskytexture->descriptor_set};
-		vkCmdBindDescriptorSets (
-			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect].layout.handle, 0, 2, descriptor_sets, 0, NULL);
+		if (cloudy)
+		{
+			/* A plain sky the colour the far layer is, and clouds that are a volume: neither of the two painted layers is drawn. */
+			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_cloud_pipeline[variant][indirect]);
+			vkCmdBindDescriptorSets (
+				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_cloud_pipeline[variant][indirect].layout.handle, 0, 1, &solidskytexture->descriptor_set, 0,
+				NULL);
+			CL_Clouds_Bind (cbx, skyflatcolor, skybackcolor);
+		}
+		else
+		{
+			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect]);
+			VkDescriptorSet descriptor_sets[2] = {solidskytexture->descriptor_set, alphaskytexture->descriptor_set};
+			vkCmdBindDescriptorSets (
+				cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect].layout.handle, 0, 2, descriptor_sets, 0, NULL);
+		}
 		memcpy (&constant_values[20], r_refdef.vieworg, sizeof (r_refdef.vieworg));
 		constant_values[23] = cl.time - (int)cl.time / 16 * 16;
 		constant_values[24] = r_skyalpha.value;
@@ -1459,7 +1493,7 @@ void Sky_DrawSky (cb_context_t *cbx)
 		else if (skybox.cubemap)
 			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_cube_pipeline[variant][0]);
 		else if (!skybox.name[0])
-			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][0]);
+			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, cloudy ? vulkan_globals.sky_cloud_pipeline[variant][0] : vulkan_globals.sky_layer_pipeline[variant][0]);
 		else
 			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_stencil_pipeline[variant][0]);
 	}

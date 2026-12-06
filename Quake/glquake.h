@@ -31,6 +31,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 void		  GL_WaitForDeviceIdle (void);
 void		  VID_Restart (qboolean set_mode);
+/* How many times the screen's size the picture is drawn each way to be brought down through the tent (r_tent): 1 for not at all. */
+float		  VID_TentScale (void);
+/* And how many times the size its lighting is found at: the same, unless r_tent_lighting has the lighting drawn larger too. */
+float		  VID_TentLightingScale (void);
 // Current command-buffer slot, valid after the begin-rendering task has waited for its fence.
 uint32_t	  GL_RenderFrameSlot (void);
 // Optional frame-slot timestamp pair for the selected world draw commands.
@@ -300,6 +304,7 @@ typedef enum
 	PIPELINE_BASIC_NOTEX_BLEND,
 	PIPELINE_EDITOR_DEPTH,
 	PIPELINE_EDITOR_DEPTH_READ,
+	PIPELINE_EDITOR_TEXTURED,
 	PIPELINE_EDITOR_ALIAS,
 	PIPELINE_EDITOR_ALIAS_ALPHATEST,
 	PIPELINE_EDITOR_MD5,
@@ -308,6 +313,7 @@ typedef enum
 	PIPELINE_EDITOR_MD5_8_ALPHATEST,
 	PIPELINE_MENU_XBR,
 	PIPELINE_MENU_XBR_BLEND,
+	PIPELINE_BASIC_MSDF_BLEND,
 	GRAPHICS_PIPELINE_COUNT,
 } graphics_pipeline_t;
 
@@ -355,6 +361,8 @@ typedef struct cb_context_s
 	const float *receiver_mvp;
 	uint32_t receiver_instance_base;
 	VkDescriptorSet receiver_diffuse, receiver_fullbright;
+	/* OpenPBR material of the texture being batched (openpbr.h). */
+	VkDescriptorSet openpbr_set;
 } cb_context_t;
 
 typedef struct
@@ -377,6 +385,11 @@ typedef struct
 	VkPhysicalDeviceMemoryProperties memory_properties;
 	uint32_t						 gfx_queue_family_index;
 	VkFormat						 color_format;
+	/* What is drawn over the picture, and the picture under it at the window's size: color_format, or floating point when
+	 * the picture has light brighter than white for a screen that can show it. */
+	VkFormat						 ui_color_format;
+	/* The swap chain is HDR10: the last pass sends it light in nits through the curve of ST 2084. */
+	qboolean						 hdr_output;
 	/* Scene may be floating point; native UI and lightmaps retain color_format. */
 	VkFormat                         scene_color_format;
 	qboolean                         scene_hdr_active;
@@ -400,12 +413,19 @@ typedef struct
 	// Instance extensions
 	qboolean get_surface_capabilities_2;
 	qboolean get_physical_device_properties_2;
+	qboolean swapchain_colorspace; /* a swap chain may be for a screen that shows more light than white */
 	qboolean vulkan_1_1_available;
 
 	// Device extensions
 	qboolean dedicated_allocation;
+	qboolean memory_budget; /* VK_EXT_memory_budget: GL_QueryMemoryBudget has the device's own figures */
+	qboolean texture_compression_bc; /* the BC formats: the textures of image files are stored in blocks (gl_texmgr.c) */
 	qboolean full_screen_exclusive;
 	qboolean ray_query;
+	/* VK_EXT_descriptor_indexing features needed for bindless radiance
+	 * material textures: non-uniform sampled-image indexing and
+	 * update-after-bind/partially-bound descriptor arrays. */
+	qboolean descriptor_indexing;
 	qboolean present_wait;
 
 	// Buffers
@@ -428,6 +448,9 @@ typedef struct
 	// Pipelines
 	vulkan_pipeline_layout_t basic_pipeline_layout;
 	vulkan_pipeline_layout_t fte_particle_pipeline_layout;
+	vulkan_pipeline_layout_t volume_pipeline_layout;
+	vulkan_pipeline_layout_t flare_pipeline_layout;
+	vulkan_pipeline_layout_t dof_depth_pipeline_layout;
 	VkDescriptorSet			 particle_depth_descriptor_set;
 	vulkan_pipeline_layout_t gui_pipeline_layout;
 	vulkan_pipeline_t		 world_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT][WORLD_PIPELINE_COUNT];
@@ -455,11 +478,13 @@ typedef struct
 	vulkan_pipeline_t		 sprite_mboit_moment_pipeline;
 	vulkan_pipeline_t		 sprite_mboit_composite_pipeline;
 	vulkan_pipeline_layout_t sky_pipeline_layout[2]; // one texture (cubemap-like), two textures (animated layers)
+	vulkan_pipeline_layout_t sky_cloud_pipeline_layout; // the far layer, and clouds that are a volume
 	vulkan_pipeline_t		 sky_stencil_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT][2];
 	vulkan_pipeline_t		 sky_color_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT][2];
 	vulkan_pipeline_t		 sky_box_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT];
 	vulkan_pipeline_t		 sky_cube_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT][2];
 	vulkan_pipeline_t		 sky_layer_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT][2];
+	vulkan_pipeline_t		 sky_cloud_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT][2];
 	vulkan_pipeline_t		 alias_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT][MODEL_PIPELINE_COUNT];
 	vulkan_pipeline_t		 alias_instanced_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 	vulkan_pipeline_t		 alias_wboit_pipelines[MODEL_PIPELINE_COUNT];
@@ -477,6 +502,9 @@ typedef struct
 	vulkan_pipeline_t		 wboit_resolve_pipeline;
 	vulkan_pipeline_t		 mboit_resolve_pipeline;
 	vulkan_pipeline_t		 screen_effects_pipeline;
+	vulkan_pipeline_t		 post_bloom_pipeline;
+	vulkan_pipeline_t		 post_dof_pipeline;
+	vulkan_pipeline_t		 post_tent_pipeline; /* its layout is the glow's: one picture read, one written */
 	vulkan_pipeline_t		 cs_tex_warp_pipeline;
 	vulkan_pipeline_t		 showtris_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT];
 	vulkan_pipeline_t		 showtris_indirect_pipeline[MAIN_RENDER_PASS_VARIANT_COUNT];
@@ -496,6 +524,11 @@ typedef struct
 	vulkan_pipeline_t		 skinning_pipeline;
 	vulkan_pipeline_t		 skinning_8_pipeline;
 	vulkan_pipeline_t		 fte_particle_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT][FTE_PARTICLE_PIPELINE_COUNT];
+	vulkan_pipeline_t		 volume_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
+	vulkan_pipeline_layout_t godray_pipeline_layout;
+	vulkan_pipeline_t		 godray_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
+	vulkan_pipeline_t		 flare_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
+	vulkan_pipeline_t		 dof_depth_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 
 	// Descriptors
 	VkDescriptorPool		 descriptor_pool;
@@ -509,6 +542,8 @@ typedef struct
 	VkDescriptorSet			 mboit_input_attachment_descriptor_set;
 	VkDescriptorSet			 screen_effects_desc_set;
 	vulkan_desc_set_layout_t screen_effects_set_layout;
+	vulkan_desc_set_layout_t post_bloom_set_layout;
+	vulkan_desc_set_layout_t post_dof_set_layout;
 	vulkan_desc_set_layout_t single_texture_cs_write_set_layout;
 	vulkan_desc_set_layout_t lightmap_compute_set_layout;
 	VkDescriptorSet			 indirect_compute_desc_set;
@@ -605,6 +640,7 @@ extern cvar_t r_pos;
 extern cvar_t r_waterwarp;
 extern cvar_t r_fullbright;
 extern cvar_t r_lightmap;
+extern cvar_t r_screenshot_after;
 extern cvar_t r_wateralpha;
 extern cvar_t r_oit;
 extern cvar_t r_lavaalpha;
@@ -909,6 +945,7 @@ float GL_WaterAlphaForTextureType (textype_t type);
 float GL_WaterAlphaForEntityTextureType (entity_t *ent, textype_t type);
 
 int GL_MemoryTypeFromProperties (uint32_t type_bits, VkFlags requirements_mask, VkFlags preferred_mask);
+qboolean GL_QueryMemoryBudget (uint32_t memory_type_index, VkDeviceSize *size, VkDeviceSize *budget, VkDeviceSize *usage);
 int GL_TryMemoryTypeFromProperties (uint32_t type_bits, VkFlags requirements_mask, VkFlags preferred_mask);
 
 void R_CreateDescriptorPool ();
@@ -1011,6 +1048,29 @@ void			R_FreeDescriptorSet (VkDescriptorSet desc_set, vulkan_desc_set_layout_t *
 void  R_InitStagingBuffers (void);
 void  R_SubmitStagingBuffers (void);
 byte *R_StagingAllocate (int size, int alignment, VkCommandBuffer *cb_context, VkBuffer *buffer, int *buffer_offset);
+
+/* What is done to the picture after it is drawn: r_post.c. */
+void	 R_Post_Init (void);
+void	 R_Post_Create (VkImageView scene, int width, int height);
+void	 R_Post_Destroy (void);
+/* The picture drawn larger than it is wanted, brought down through the 2x2 tent (r_tent). `picture` is the larger
+ * one as it is when all is done to it; the size is the one wanted. Made after R_Post_Create. False if it cannot be. */
+qboolean R_Post_CreateTent (VkImageView picture, VkImage picture_image, int width, int height);
+VkImageView R_Post_TentView (void); /* the smaller picture, to be put on the screen; none without the tent */
+void	 R_Post_RecordTent (cb_context_t *cbx); /* when the larger picture is done */
+qboolean R_Post_BloomTexture (VkImageView *view, VkSampler *sampler);
+float	 R_Post_BloomAmount (void);
+float	 R_Post_GhostAmount (void);
+float	 R_Post_GhostLeast (void);
+float	 R_Post_GhostBlur (void);
+float	 R_Post_GhostPanini (void);
+int		 R_Post_Tonemap (void);
+float	 R_Post_Exposure (void);
+void	 R_Post_RecordBloom (cb_context_t *cbx, int scene_width, int scene_height);
+qboolean R_Post_DofTexture (VkImageView *view, VkSampler *sampler);
+qboolean R_Post_DofActive (void); /* what is out of focus is to be so this frame */
+void	 R_Post_DrawDepth (cb_context_t *cbx); /* last in the scene: how far each point is, for the lens */
+void	 R_Post_RecordDof (cb_context_t *cbx, int scene_width, int scene_height);
 void  R_StagingBeginCopy (void);
 void  R_StagingEndCopy (void);
 void  R_StagingUploadBuffer (const VkBuffer buffer, const size_t size, const byte *data);
@@ -1027,6 +1087,12 @@ byte		 *R_VertexAllocate (int size, VkBuffer *buffer, VkDeviceSize *buffer_offse
 byte		 *R_IndexAllocate (int size, VkBuffer *buffer, VkDeviceSize *buffer_offset);
 byte		 *R_UniformAllocate (int size, VkBuffer *buffer, uint32_t *buffer_offset, VkDescriptorSet *descriptor_set);
 byte		 *R_StorageAllocate (int size, VkBuffer *buffer, VkDeviceSize *buffer_offset, VkDeviceAddress *device_address);
+/* Joints for something drawn this frame that are in no model's own buffer: a
+ * ragdoll's. Returns where to write `count` joint transforms, or NULL; with
+ * them the descriptor set to bind in the place of a model's joints, the
+ * number of the first of them in it, and where they are for a shader that
+ * goes by address. Good for this frame only. */
+struct jointpose_s *R_JointsAllocate (int count, VkDescriptorSet *set, uint32_t *first, VkDeviceAddress *address);
 
 void R_AllocateLightmapComputeBuffers ();
 

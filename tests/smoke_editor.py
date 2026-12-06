@@ -42,8 +42,13 @@ Uint32 SDL_GetMouseState(int *x, int *y) {
 #endif
     if (!real_mouse) real_mouse = dlsym(RTLD_NEXT, "SDL_GetMouseState");
     if (!mouse_mode) return real_mouse(x, y);
-    if (x) *x = mouse_mode == 1 ? atoi(getenv("SMOKE_WIDTH")) / 2 : -1000;
-    if (y) *y = mouse_mode == 1 ? atoi(getenv("SMOKE_HEIGHT")) / 2 : -1000;
+    /* The scene lies between the editor's bars and panels (24 above, 22
+     * below, 68 left, 240 right). Mode 1 points just above its middle, inside
+     * the starter room; mode 2 points beside the room, which leaks. A pointer
+     * off the scene would place at the middle of the view instead. */
+    int cx = (68 + atoi(getenv("SMOKE_WIDTH")) - 240) / 2, cy = (24 + atoi(getenv("SMOKE_HEIGHT")) - 22) / 2;
+    if (x) *x = mouse_mode == 1 ? cx : cx + 400;
+    if (y) *y = mouse_mode == 1 ? cy - 8 : cy;
     return 0;
 }
 poll_result SDL_PollEvent(SDL_Event *event) {
@@ -87,8 +92,8 @@ def main():
     p.add_argument('--basedir', type=Path, required=True)
     p.add_argument('--qbsp', type=Path, help='override compiler (default: bundled compiler discovery)')
     p.add_argument('--timeout', type=int, default=60)
-    p.add_argument('--width', type=int, default=800)
-    p.add_argument('--height', type=int, default=600)
+    p.add_argument('--width', type=int, default=1588)  # a scene of 1280 by 640 between the editor's bars and panels
+    p.add_argument('--height', type=int, default=686)
     p.add_argument('--validation', action='store_true')
     args = p.parse_args()
     args.binary = args.binary.resolve()

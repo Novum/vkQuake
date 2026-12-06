@@ -4,6 +4,7 @@ void RCReceiverResources_Destroy(rc_receiver_resources_t *r)
 {
 	if (!r || !r->device) return;
 	RCReceiverLight_Destroy(&r->light);
+	RCSplit_DestroyPipelines(&r->split);
 	RCReceiverModelPipelines_Destroy(&r->models);
 	for(unsigned i=0;i<4;++i)if(r->forward[i])vkDestroyPipeline(r->device,r->forward[i],NULL);
 	if(r->prepass_cutout)vkDestroyPipeline(r->device,r->prepass_cutout,NULL);

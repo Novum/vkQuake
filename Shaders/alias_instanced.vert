@@ -29,6 +29,8 @@ layout (location = 3) in vec4 in_pose2_position;
 layout (location = 4) in vec3 in_pose2_normal;
 layout (location = 5) in vec3 in_instance_origin;
 layout (location = 6) in vec3 in_instance_light;
+// Along each world axis, about the instance's origin; ones for no stretch.
+layout (location = 7) in vec3 in_instance_stretch;
 
 layout (location = 0) out vec2 out_texcoord;
 layout (location = 1) out vec4 out_color;
@@ -74,11 +76,12 @@ void main ()
 	const vec4 lerped_position =
 		vec4 (mix (in_pose1_position.xyz, in_pose2_position.xyz, ubo.blend_factor) * to_world_coords_factor + to_world_coords_shift, 1.0f);
 	vec4 model_space_position = ubo.model_matrix * lerped_position;
-	model_space_position.xyz += in_instance_origin;
+	model_space_position.xyz = model_space_position.xyz * in_instance_stretch + in_instance_origin;
 	gl_Position = push_constants.view_projection_matrix * model_space_position;
 #if RADIANCE_LIGHTING
 	out_world_position = model_space_position.xyz;
-	out_world_normal = RC_TransformModelNormal (ubo.model_matrix, mix (in_pose1_normal, in_pose2_normal, ubo.blend_factor));
+	// A stretched surface's normal leans away from the axis it was stretched along.
+	out_world_normal = normalize (RC_TransformModelNormal (ubo.model_matrix, mix (in_pose1_normal, in_pose2_normal, ubo.blend_factor)) / in_instance_stretch);
 #endif
 
 	if ((ubo.flags & 0x2) == 0)

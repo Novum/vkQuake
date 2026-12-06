@@ -22,8 +22,9 @@ vec4 AliasFragmentColor ()
 #endif
 
 #if RC_RECEIVER_MODEL_CULL
-	/* The shared prepass already knows a nearer opaque surface. Do not run
-	 * costly full-fragment fallback for this hidden earlier model surface. */
+	/* The shared prepass can prove a nearer opaque surface hides this model
+	 * fragment. The check fails open for the model's own draw, so a shared
+	 * triangle edge cannot discard a visible fragment. */
 	if (RC_ReceiverOccluded (ivec2(gl_FragCoord.xy), uvec2(push_constants.receiver_token, uint(gl_PrimitiveID) + 1u), gl_FragCoord.z))
 		discard;
 #endif
@@ -38,6 +39,13 @@ vec4 AliasFragmentColor ()
 	{
 		vec3 normal = RC_ModelReceiverNormal (in_world_normal, gl_FrontFacing);
 		vec3 indirect = vec3 (0.0);
+#if RC_OPENPBR
+		/* A transmissive material's receivers are lit on both sides, here as
+		 * in the shared prepass. */
+		bool two_sided = OpenPBR_Transmissive ();
+#else
+		bool two_sided = false;
+#endif
 		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (in_world_position);
 #if RC_RECEIVER_FULL_LIGHT
 		vec3 direct, minimum;
@@ -58,21 +66,44 @@ vec4 AliasFragmentColor ()
 		}
 #if RC_RECEIVER_REUSE
 		if (!reused_direct && RC_NoteFallback (2u))
-			RC_EvaluateDirectComponents (in_world_position, normal, direct, minimum);
+			RC_EvaluateDirectSided (in_world_position, normal, two_sided, direct, minimum);
 #endif
 #endif
 #if RC_RECEIVER_REUSE
-		vec3 light = RC_CombineDirectIndirect (direct, minimum, indirect * bounce_gain);
+		vec3 light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
 		/* Debug view: green reused, red direct missed, blue indirect missed, magenta both. */
 		if ((rcLighting.counts.w & 64u) != 0u)
 			return vec4 ((rcFallbackMask & 2u) != 0u ? 1.0 : 0.0, rcFallbackMask == 0u ? 1.0 : 0.0, (rcFallbackMask & 1u) != 0u ? 1.0 : 0.0, 1.0);
 #else
-		vec3 light = RC_EvaluateLighting (in_world_position, normal, indirect * bounce_gain);
+#if RC_OPENPBR
+		/* RC_EvaluateLighting, keeping the direct term for the material. */
+		vec3 direct, minimum;
+		RC_EvaluateDirectSided (in_world_position, normal, two_sided, direct, minimum);
+		vec3 light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
+#else
+		vec3 light = RC_EvaluateLighting (in_world_position, normal, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
+#endif
 #endif
 		/* Quake's viewmodel/player minimums keep them visible in dark areas. */
 		float minimum_sum = ((ubo.flags & 0x8u) != 0u) ? 0.72 : (((ubo.flags & 0x10u) != 0u) ? 0.24 : 0.0);
 		float deficit = max (0.0, minimum_sum - (light.r + light.g + light.b));
 		light += vec3 (deficit / 3.0);
+#if RC_OPENPBR
+		if (OpenPBR_Enabled ())
+		{
+			/* The model works in scene-linear radiance; the texture and the
+			 * scene target are sRGB-encoded, so convert at the boundaries. */
+			vec2 pbr_uv = in_texcoord.xy;
+			if (OpenPBR_HasParallax ())
+			{
+				pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
+				result.rgb = texture (diffuse_tex, pbr_uv).rgb;
+			}
+			vec3 linear = OpenPBR_Shade (OPBR_SRGBToLinear (result.rgb), pbr_uv, in_world_position, normal, direct, light - direct, two_sided);
+			result.rgb = OPBR_LinearToSRGB (linear);
+		}
+		else
+#endif
 		result.rgb *= light;
 		if (rcLighting.bounce_parameters.w > 0.0 && rcLighting.bounce_parameters.w < 1.5)
 			result.rgb = RC_CompressHighlights (result.rgb, rcLighting.bounce_parameters.z);

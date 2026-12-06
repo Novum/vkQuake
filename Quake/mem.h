@@ -31,6 +31,12 @@ void *Mem_Alloc (const size_t size);
 void *Mem_AllocNonZero (const size_t size);
 void *Mem_Realloc (void *ptr, const size_t size);
 void  Mem_Free (const void *ptr);
+/* Zeroed memory for an array sized by a limit that is rarely reached: the
+ * address range is the whole size, and a page of it takes memory only once
+ * something is written there. Give it back with Mem_Release and the same
+ * size; it is not Mem_Free's. NULL when the range cannot be had. */
+void *Mem_Reserve (const size_t size);
+void  Mem_Release (void *ptr, const size_t size);
 
 // clang-format off
 
@@ -91,6 +97,16 @@ extern size_t			   max_thread_stack_alloc_size;
 #define TEMP_ALLOC_ASSIGN_ZEROED(var, size)                TEMP_ALLOC_ASSIGN_IMPL (var, size, true, true)
 #define TEMP_ALLOC_ASSIGN_COND(var, size, cond)            TEMP_ALLOC_ASSIGN_IMPL (var, size, false, cond)
 #define TEMP_ALLOC_ASSIGN_ZEROED_COND(var, size, cond)     TEMP_ALLOC_ASSIGN_IMPL (var, size, true, cond)
+
+// For a buffer allocated on every pass of a loop: what alloca takes is only given back when the
+// function returns, so the stack would grow by every pass's buffers. These always use the heap.
+#define TEMP_ALLOC_ASSIGN_HEAP_ZEROED(var, size)              \
+	do                                                        \
+	{                                                         \
+		temp_alloc_##var##_size = sizeof (*var) * (size);     \
+		var = Mem_Alloc (temp_alloc_##var##_size);            \
+		temp_alloc_##var##_on_heap = true;                    \
+	} while (false)
 
 #define TEMP_FREE(var)                                              \
 	do                                                              \

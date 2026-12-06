@@ -1,4 +1,5 @@
 #include "radiance_receiver_record.h"
+#include "radiance_split.h"
 #include <math.h>
 #include <stddef.h>
 
@@ -69,6 +70,8 @@ static bool RCReceiver_RecordComputeTimed(VkCommandBuffer command, const rc_rece
 	int32_t extent[2]={(int32_t)width,(int32_t)height};
 	vkCmdPushConstants(command,direct_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(extent),extent);
 	vkCmdDispatch(command,groups_x,groups_y,1);
+	/* r_radiance 2: Split Radiance Cascades replace the indirect light. */
+	RCSplit_Record(command,direct_set,cascade_set,width,height,params->inverse_view_projection,params->viewport,params->divisor);
 	VkImageMemoryBarrier final[6]={
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_INDIRECT].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_STATUS].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),

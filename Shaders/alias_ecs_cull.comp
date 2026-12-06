@@ -1,12 +1,13 @@
 #version 460
 
-// The source and destination records deliberately match the 24-byte vertex
-// instance layout (vec3 origin followed by vec3 light). Scalars avoid std430's
-// 16-byte vec3 alignment.
+// The source and destination records deliberately match the 36-byte vertex
+// instance layout (vec3 origin, vec3 light, vec3 stretch). Scalars avoid
+// std430's 16-byte vec3 alignment.
 struct Instance
 {
 	float x, y, z;
 	float r, g, b;
+	float sx, sy, sz;
 };
 
 layout (local_size_x = 64) in;
@@ -36,8 +37,9 @@ void main ()
 		return;
 	Instance instance = input_instances[i];
 	vec3 origin = vec3 (instance.x, instance.y, instance.z);
-	vec3 mins = origin + params.model_mins_count.xyz;
-	vec3 maxs = origin + params.model_maxs.xyz;
+	vec3 stretch = vec3 (instance.sx, instance.sy, instance.sz);
+	vec3 mins = origin + params.model_mins_count.xyz * stretch;
+	vec3 maxs = origin + params.model_maxs.xyz * stretch;
 	for (uint p = 0; p < 4; ++p)
 	{
 		vec3 normal = params.planes[p].xyz;

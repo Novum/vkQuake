@@ -191,9 +191,12 @@ int main (void)
 	assert(collect.atlas.rgba==stable_pixels && collect.atlas.bytes==stable_bytes &&
 		collect.atlas_upload_generation==stable_upload && collect.atlas_revision!=stable_atlas);
 	const radiance_material_t *active=&collect.atlas.materials[0];
-	const uint8_t *active_pixel=collect.atlas.rgba+(((size_t)active->layers_flags[0]*collect.atlas.height+
-		active->albedo_rect[1])*collect.atlas.width+active->albedo_rect[0])*4;
-	assert(!memcmp(active_pixel,next_pixels,4));
+	uint32_t active_layer=0;
+	for(uint32_t p=0;p<Radiance_AtlasPage(active->layers_flags[0]);++p) active_layer+=collect.atlas.page_layers[p];
+	active_layer+=Radiance_AtlasLayer(active->layers_flags[0]);
+	uint8_t active_pixel[4];
+	assert(RadianceMaterialAtlas_Texel(&collect.atlas,active_layer,active->albedo_rect[0],active->albedo_rect[1],active_pixel));
+	for(int ch=0;ch<4;++ch){int d=(int)active_pixel[ch]-(int)next_pixels[ch];assert((d<0?-d:d)<=16);}
 	assert(vkResetCommandPool(device,pool,0)==VK_SUCCESS);assert(vkBeginCommandBuffer(command,&begin)==VK_SUCCESS);
 	assert(RCCollect_RecordPrepared(&collect,0,fence,command,&lighting,false,&result));
 	assert(!collect.inputs.frame[0].atlas_dirty && collect.inputs.frame[0].atlas_revision==stable_upload);
@@ -309,7 +312,7 @@ int main (void)
 	assert(RCCollect_SetWorld(&collect,&sky_world));
 	assert(RadianceCoordinator_PrepareLights(&coordinator,styles,3,NULL,0,0,&grid,&lighting));
 	assert(RCCollect_PrepareScene(&collect,NULL,0,camera,4,NULL,0,&emission_stats));
-	assert(collect.atlas.width==1 && collect.atlas.height==1 && collect.atlas.layers==1 && collect.atlas.bytes==4);
+	assert(collect.atlas.width==4 && collect.atlas.height==4 && collect.atlas.layers==1 && collect.atlas.bytes==16);
 	assert((collect.runtime.scene.triangles[0].metadata[1]&RC_SCENE_SKY)!=0);
 	assert(vkBeginCommandBuffer(command,&begin)==VK_SUCCESS);
 	assert(RCCollect_RecordPrepared(&collect,0,fence,command,&lighting,false,&result));

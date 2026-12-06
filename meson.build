@@ -35,6 +35,10 @@ shaders = [
     'Shaders/radiance_trace_sw.comp',
     'Shaders/radiance_trace_rt.comp',
     'Shaders/radiance_merge.comp',
+    'Shaders/radiance_split_build.comp',
+    'Shaders/radiance_split_trace_sw.comp',
+    'Shaders/radiance_split_trace_rt.comp',
+    'Shaders/radiance_split_resolve.comp',
     'Shaders/radiance_receiver_world.frag',
     'Shaders/radiance_receiver_half.comp',
     'Shaders/radiance_receiver_depth_resolve.frag',
@@ -45,9 +49,14 @@ shaders = [
     'Shaders/md5.vert',
     'Shaders/basic.vert',
     'Shaders/fte_particles.frag',
+    'Shaders/volume.frag',
+    'Shaders/godray.frag',
+    'Shaders/godray_msaa.frag',
     'Shaders/fte_particles_msaa.frag',
+    'Shaders/volume_msaa.frag',
     'Shaders/basic_alphatest.frag',
     'Shaders/basic_notex.frag',
+    'Shaders/basic_msdf.frag',
     'Shaders/draw_pic.frag',
     'Shaders/draw_pic_alphatest.frag',
     'Shaders/draw_pic_xbr.frag',
@@ -56,6 +65,9 @@ shaders = [
     'Shaders/cs_tex_warp.comp',
     'Shaders/indirect.comp',
     'Shaders/indirect_clear.comp',
+    'Shaders/post_bloom.comp',
+    'Shaders/post_dof.comp',
+    'Shaders/post_tent.comp',
     'Shaders/meshlet_cull.comp',
     'Shaders/meshlet_hiz.comp',
     'Shaders/meshlet_hiz_raster.comp',
@@ -77,6 +89,8 @@ shaders = [
     'Shaders/ssao_filter_fp16.comp',
     'Shaders/ssao_composite_msaa.frag',
     'Shaders/postprocess.vert',
+    'Shaders/volume.vert',
+    'Shaders/flare.vert',
     'Shaders/showtris.frag',
     'Shaders/showtris.vert',
     'Shaders/md5_debug.vert',
@@ -84,6 +98,10 @@ shaders = [
     'Shaders/sky_cube.frag',
     'Shaders/sky_cube.vert',
     'Shaders/sky_layer.frag',
+    'Shaders/sky_cloud.frag',
+    'Shaders/flare.frag',
+    'Shaders/dof_depth_msaa.frag',
+    'Shaders/dof_depth.frag',
     'Shaders/sky_layer.vert',
     'Shaders/world.vert',
     'Shaders/ray_debug.comp',
@@ -270,10 +288,18 @@ shader_variants += [
     ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_sw.comp', []],
     ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_rt.comp', ['-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/world.frag', 'world_receiver_forward_lit.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1']],
+    ['Shaders/world.frag', 'world_receiver_forward_lit_rt.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/alias.frag', 'alias_receiver_forward_lit.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1']],
+    ['Shaders/alias.frag', 'alias_receiver_forward_lit_rt.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/alias.frag', 'alias_receiver_forward_lit_alphatest.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1', '-DALIAS_ALPHA_TEST=1']],
+    ['Shaders/alias.frag', 'alias_receiver_forward_lit_rt_alphatest.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1', '-DALIAS_ALPHA_TEST=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_soft_sw.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_SOFT_SHADOWS=1']],
     ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_soft_rt.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_SOFT_SHADOWS=1', '-DRC_HARDWARE_RAY_QUERY=1']],
+    # r_radiance_light_loop 1: restructured light loop (RC_LIGHT_LOOP_V2).
+    ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_direct_fast_v2_sw.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_LIGHT_LOOP_V2=1']],
+    ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_direct_fast_v2_rt.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_LIGHT_LOOP_V2=1', '-DRC_HARDWARE_RAY_QUERY=1']],
+    ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_soft_v2_sw.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_SOFT_SHADOWS=1', '-DRC_LIGHT_LOOP_V2=1']],
+    ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_soft_v2_rt.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_SOFT_SHADOWS=1', '-DRC_LIGHT_LOOP_V2=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/radiance_receiver_model.frag', 'radiance_receiver_model.frag', []],
     ['Shaders/radiance_receiver_model.frag', 'radiance_receiver_model_alphatest.frag', ['-DALIAS_ALPHA_TEST=1']],
     ['Shaders/alias.frag', 'alias_receiver_forward_fast_sw.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_GAUSSIAN_FALLBACK=1']],
@@ -305,8 +331,23 @@ md5_radiance_modes = [
     ['_mboit_composite_msaa', ['-DMBOIT=1', '-DMBOIT_COMPOSITE=1', '-DMSAA=1', '-DMBOIT_INPUT_SET=4']],
     ['_alphatest_mboit_composite_msaa', ['-DALIAS_ALPHA_TEST=1', '-DMBOIT=1', '-DMBOIT_COMPOSITE=1', '-DMSAA=1', '-DMBOIT_INPUT_SET=4']],
 ]
+# r_openpbr 1: every opaque forward variant again with OpenPBR materials. The
+# default variants stay free of the material code and its register cost.
+openpbr_variants = []
+foreach variant : shader_variants
+    name = variant[1]
+    if name.startswith('world_receiver_forward') or name.startswith('alias_receiver_forward')
+        openpbr_variants += [[variant[0], name.replace('.frag', '_pbr.frag'), variant[2] + ['-DRC_OPENPBR=1']]]
+    endif
+endforeach
+shader_variants += openpbr_variants
 foreach backend : ['sw', 'rt']
     backend_flags = backend == 'rt' ? ['-DRC_HARDWARE_RAY_QUERY=1'] : []
+    shader_variants += [
+        ['Shaders/world.frag', 'world_radiance_' + backend + '_pbr.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_OPENPBR=1'] + backend_flags],
+        ['Shaders/alias.frag', 'alias_radiance_' + backend + '_pbr.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_OPENPBR=1'] + backend_flags],
+        ['Shaders/alias.frag', 'alias_radiance_' + backend + '_alphatest_pbr.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_OPENPBR=1', '-DALIAS_ALPHA_TEST=1'] + backend_flags],
+    ]
     foreach mode : world_radiance_modes
         shader_variants += [['Shaders/world.frag', 'world_radiance_' + backend + mode[0] + '.frag', ['-DRADIANCE_LIGHTING=1'] + backend_flags + mode[1]]]
     endforeach
@@ -356,6 +397,9 @@ foreach job : shader_jobs
     endif
     if source in ['Shaders/radiance_receiver_model.frag', 'Shaders/alias.frag']
         filter_dependencies += files('Shaders/radiance_model_normal.glsl', 'Shaders/alias_common.inc')
+    endif
+    if name.endswith('_pbr.frag')
+        filter_dependencies += files('Shaders/openpbr.glsl', 'Shaders/openpbr_surface.glsl')
     endif
     if source in ['Shaders/radiance_receiver_light.comp', 'Shaders/radiance_receiver_light_miss.comp']
         filter_dependencies += files('Shaders/radiance_receiver_light_common.glsl')
@@ -447,6 +491,7 @@ srcs = [
     'Quake/radiance_receiver_stage.c',
     'Quake/radiance_receiver_alternates.c',
     'Quake/radiance_receiver_shaders.c',
+    'Quake/radiance_split.c',
     'Quake/radiance_receiver_slot.c',
     'Quake/radiance_receiver_live.c',
     'Quake/radiance_scene.c',
@@ -461,15 +506,22 @@ srcs = [
     'Quake/radiance_vulkan.c',
     'Quake/radiance_engine.c',
     'Quake/radiance_runtime.c',
+    'Quake/openpbr.c',
+    'Quake/openpbr_material.c',
+    'Quake/materialx.c',
     'Quake/r_ssao.c',
     'Quake/gl_screen.c',
     'Quake/gl_sky.c',
     'Quake/gl_texmgr.c',
+    'Quake/texture_stream.c',
+    'Quake/texture_codec.c',
+    'Quake/bc7enc.c',
     'Quake/gl_vidsdl.c',
     'Quake/gl_warp.c',
     'Quake/host.c',
     'Quake/host_cmd.c',
     'Quake/image.c',
+    'Quake/exr_image.c',
     'Quake/json.c',
     'Quake/in_sdl.c',
     'Quake/in_sdl2.c',
@@ -498,11 +550,19 @@ srcs = [
     'Quake/editor_process.c',
     'Quake/editor_tools.c',
     'Quake/editor_ui.c',
+    'Quake/editor_actions.c',
+    'Quake/editor_selection.c',
+    'Quake/editor_schema.c',
+    'Quake/editor_materials.c',
+    'Quake/editor_material_assets.c',
+    'Quake/editor_dialogs.c',
     'Quake/editor_model_preview.c',
     'Quake/ui_control.c',
+    'Quake/ui_font.c',
     'Quake/ecs.c',
     'Quake/editor_controls.c',
     'Quake/static_models.c',
+    'Quake/texture_names.c',
     'Quake/static_models_collision.c',
     'Quake/static_models_engine.c',
     'Quake/meshlet_hiz.c',
@@ -522,6 +582,48 @@ srcs = [
     'Quake/steam.c',
     'Quake/strlcat.c',
     'Quake/strlcpy.c',
+    'Quake/sv_ecs.c',
+    'Quake/sv_nav.c',
+    'Quake/nav_tile.c',
+    'Quake/nav_graph.c',
+    'Quake/nav_search.c',
+    'Quake/nav_build.c',
+    'Quake/nav_world.c',
+    'Quake/nav_crowd.c',
+    'Quake/blood_sim.c',
+    'Quake/volume_sim.c',
+    'Quake/volume_clouds.c',
+    'Quake/flare_layout.c',
+    'Quake/hdr_output.c',
+    'Quake/snd_spatial.c',
+    'Quake/dialogue.c',
+    'Quake/sv_dialogue.c',
+    'Quake/sv_carry.c',
+    'Quake/character.c',
+    'Quake/character_tint.c',
+    'Quake/sv_character.c',
+    'Quake/model_editor.c',
+    'Quake/mesh_edit.c',
+    'Quake/cl_dialogue.c',
+    'Quake/box_world.c',
+    'Quake/cl_blood.c',
+    'Quake/r_volume.c',
+    'Quake/r_godrays.c',
+    'Quake/r_flare.c',
+    'Quake/r_post.c',
+    'Quake/cl_volume.c',
+    'Quake/phys_body.c',
+    'Quake/stance.c',
+    'Quake/sv_stance.c',
+    'Quake/phys_ragdoll.c',
+    'Quake/sv_ragdoll.c',
+    'Quake/mannequin.c',
+    'Quake/mannequin_bridge.c',
+    'Quake/sv_mannequin.c',
+    'Quake/articulated.c',
+    'Quake/articulated_humanoid.c',
+    'Quake/humanoid_bridge.c',
+    'Quake/sv_humanoid.c',
     'Quake/sv_main.c',
     'Quake/sv_move.c',
     'Quake/sv_phys.c',
@@ -530,6 +632,7 @@ srcs = [
     'Quake/tasks.c',
     'Quake/view.c',
     'Quake/view_motion.c',
+    'Quake/view_spring.c',
     'Quake/wad.c',
     'Quake/world.c',
 	'Quake/hash_map.c',
@@ -580,6 +683,33 @@ deps = [
     dependency('threads'),
     sdl_dep,
 ]
+
+# Steam Audio, if its SDK is there: the release's include folder and the library for this machine. It is not in this
+# repository: see docs/steam-audio.md. Everything that links it is told where to find it when it runs.
+steam_audio_root = get_option('steam_audio_sdk')
+if steam_audio_root == ''
+    steam_audio_root = meson.project_source_root() / 'ThirdParty' / 'steamaudio'
+endif
+steam_audio_lib_dirs = {
+    'linux-x86_64' : 'linux-x64', 'linux-x86' : 'linux-x86', 'windows-x86_64' : 'windows-x64', 'windows-x86' : 'windows-x86',
+    'darwin-x86_64' : 'osx', 'darwin-aarch64' : 'osx'}
+steam_audio_lib_dir = steam_audio_root / 'lib' / steam_audio_lib_dirs.get(host_machine.system() + '-' + host_machine.cpu_family(), 'none')
+steam_audio_found = false
+if not get_option('steam_audio').disabled()
+    steam_audio_lib = cc.find_library('phonon', dirs : steam_audio_lib_dir, required : false)
+    steam_audio_found = steam_audio_lib.found() and import('fs').exists(steam_audio_root / 'include' / 'phonon.h')
+    if get_option('steam_audio').enabled() and not steam_audio_found
+        error('Steam Audio was asked for and its SDK is not at ' + steam_audio_root)
+    endif
+endif
+if steam_audio_found
+    steam_audio_dep = declare_dependency(
+        compile_args : ['-DUSE_STEAM_AUDIO', '-isystem', steam_audio_root / 'include'],
+        link_args : host_machine.system() == 'windows' ? [] : ['-Wl,-rpath,' + steam_audio_lib_dir],
+        dependencies : steam_audio_lib)
+    deps += steam_audio_dep
+    message('Steam Audio: ' + steam_audio_root)
+endif
 
 if host_machine.system() == 'darwin' and use_sdl3
     srcs += 'Quake/in_mac.m'
@@ -783,6 +913,12 @@ view_motion_test = executable('view_motion_test',
     dependencies : cc.find_library('m', required : false),
     override_options : ['b_ndebug=false'])
 test('View breathing and gait motion', view_motion_test)
+view_spring_test = executable('view_spring_test',
+    ['tests/view_spring_test.c', 'Quake/view_spring.c'],
+    include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('View weapon on a spring, recoil and field of view', view_spring_test)
 
 # Bundle the GPL-licensed ericw QBSP compiler for editor playtesting. A C++
 # compiler with a working standard library is optional for engine-only builds.
@@ -856,6 +992,10 @@ static_models_test = executable('static_models_test',
     ['tests/static_models_test.c', 'Quake/static_models.c'],
     include_directories : include_directories('Quake'), override_options : ['b_ndebug=false'])
 test('Compiled static model format and BSPX', static_models_test)
+texture_names_test = executable('texture_names_test',
+    ['tests/texture_names_test.c', 'Quake/texture_names.c', 'Quake/static_models.c'],
+    include_directories : include_directories('Quake'), override_options : ['b_ndebug=false'])
+test('Full texture names: stand-ins and the BSPX lump', texture_names_test)
 
 static_models_collision_test = executable('static_models_collision_test',
     ['tests/static_models_collision_test.c', 'Quake/static_models_collision.c', 'Quake/radiance_scene.c'],
@@ -918,24 +1058,54 @@ editor_tools_test = executable('editor_tools_test',
 test('Editor embedded tool dispatch', editor_tools_test)
 
 editor_ui_test = executable('editor_ui_test',
-    ['tests/editor_ui_test.c', 'Quake/editor_ui.c', 'Quake/ui_control.c', 'Quake/editor_controls.c'],
+    ['tests/editor_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c'],
     include_directories : 'Quake',
     dependencies : deps,
     c_args : cflags,
     override_options : ['b_ndebug=false'])
 test('Editor viewport interaction', editor_ui_test)
+editor_actions_test = executable('editor_actions_test',
+    ['tests/editor_actions_test.c', 'Quake/editor_actions.c'],
+    include_directories : 'Quake',
+    override_options : ['b_ndebug=false'])
+test('Editor action registry', editor_actions_test)
+editor_selection_test = executable('editor_selection_test',
+    ['tests/editor_selection_test.c', 'Quake/editor_selection.c'],
+    include_directories : 'Quake',
+    override_options : ['b_ndebug=false'])
+test('Editor selection set', editor_selection_test)
+editor_schema_test = executable('editor_schema_test',
+    ['tests/editor_schema_test.c', 'Quake/editor_schema.c', 'Quake/editor_map.c'],
+    include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('Editor entity properties', editor_schema_test)
+editor_materials_test = executable('editor_materials_test',
+    ['tests/editor_materials_test.c', 'Quake/editor_materials.c', 'Quake/texture_names.c'],
+    include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('Editor material library', editor_materials_test)
+editor_multiselect_test = executable('editor_multiselect_test',
+    ['tests/editor_multiselect_test.c', 'Quake/editor_ui.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c'],
+    include_directories : 'Quake',
+    dependencies : deps,
+    c_args : cflags,
+    override_options : ['b_ndebug=false'])
+test('Editor multiple selection', editor_multiselect_test)
 test('Editor textured model preview projection and lifecycle', python,
     args : files('tests/editor_model_preview_test.py'))
 test('Editor scripted playtest inherited game arguments', python,
     args : [files('tests/smoke_scripted_editor.py'), '--check-arguments'])
 
 editor_orthographic_ui_test = executable('editor_orthographic_ui_test',
-    ['tests/editor_orthographic_ui_test.c', 'Quake/editor_ui.c', 'Quake/ui_control.c', 'Quake/editor_controls.c'],
+    ['tests/editor_orthographic_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c'],
     include_directories : 'Quake',
     dependencies : deps,
     c_args : cflags,
     override_options : ['b_ndebug=false'])
-test('Editor orthographic view interaction', editor_orthographic_ui_test)
+test('Editor orthographic view interaction', editor_orthographic_ui_test,
+    args : ['--check-shortcuts', files('docs/editor-shortcuts.md')])
 
 ui_control_test = executable('ui_control_test',
     ['tests/ui_control_test.c', 'Quake/ui_control.c'],
@@ -943,7 +1113,90 @@ ui_control_test = executable('ui_control_test',
     dependencies : cc.find_library('m', required : false),
     override_options : ['b_ndebug=false'])
 test('Retained UI controls', ui_control_test)
+ui_font_test = executable('ui_font_test',
+    ['tests/ui_font_test.c', 'Quake/ui_font.c'],
+    include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('UI font metrics and layout', ui_font_test)
 
+nav_tile_test = executable('nav_tile_test', ['tests/nav_tile_test.c', 'Quake/nav_tile.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation tile floors', nav_tile_test)
+nav_search_test = executable('nav_search_test', ['tests/nav_search_test.c', 'Quake/nav_graph.c', 'Quake/nav_search.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation graph and searches', nav_search_test)
+nav_build_test = executable('nav_build_test',
+    ['tests/nav_build_test.c', 'Quake/nav_build.c', 'Quake/nav_tile.c', 'Quake/nav_graph.c', 'Quake/nav_search.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation from triangles to paths', nav_build_test)
+nav_world_test = executable('nav_world_test',
+    ['tests/nav_world_test.c', 'Quake/nav_world.c', 'Quake/nav_build.c', 'Quake/nav_tile.c', 'Quake/nav_graph.c', 'Quake/nav_search.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation world, steps and stamps', nav_world_test)
+nav_crowd_test = executable('nav_crowd_test', ['tests/nav_crowd_test.c', 'Quake/nav_crowd.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation agents making room for each other', nav_crowd_test)
+blood_sim_test = executable('blood_sim_test', ['tests/blood_sim_test.c', 'Quake/blood_sim.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Blood as drops', blood_sim_test)
+volume_sim_test = executable('volume_sim_test', ['tests/volume_sim_test.c', 'Quake/volume_sim.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Smoke on a grid', volume_sim_test)
+volume_clouds_test = executable('volume_clouds_test', ['tests/volume_clouds_test.c', 'Quake/volume_clouds.c', 'Quake/volume_sim.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('A sky of clouds', volume_clouds_test, timeout : 120)
+flare_layout_test = executable('flare_layout_test', ['tests/flare_layout_test.c', 'Quake/flare_layout.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('A lens flare laid out', flare_layout_test)
+hdr_output_test = executable('hdr_output_test', ['tests/hdr_output_test.c', 'Quake/hdr_output.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('What an HDR10 screen is sent', hdr_output_test)
+dialogue_test = executable('dialogue_test', ['tests/dialogue_test.c', 'Quake/dialogue.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Talk read from text and run', dialogue_test)
+if steam_audio_found
+    snd_spatial_test = executable('snd_spatial_test', ['tests/snd_spatial_test.c', 'Quake/snd_spatial.c'],
+        include_directories : 'Quake', dependencies : [steam_audio_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+    test('Sound as two ears hear it, by Steam Audio', snd_spatial_test, timeout : 120)
+    snd_placed_mix_test = executable('snd_placed_mix_test', ['tests/snd_placed_mix_test.c', 'Quake/snd_mix.c', 'Quake/snd_spatial.c'],
+        include_directories : 'Quake', dependencies : [steam_audio_dep, sdl_dep, vulkan_dep, cc.find_library('m', required : false)],
+        c_args : ['-ffunction-sections', '-fdata-sections'], link_args : ['-Wl,--gc-sections'], override_options : ['b_ndebug=false'])
+    test('The mixer with sounds that have places', snd_placed_mix_test, timeout : 120)
+endif
+box_world_test = executable('box_world_test', ['tests/box_world_test.c', 'Quake/box_world.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Boxes of any size moved through a map', box_world_test)
+stance_test = executable('stance_test', ['tests/stance_test.c', 'Quake/stance.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Player wind, pace and lean', stance_test)
+phys_body_test = executable('phys_body_test', ['tests/phys_body_test.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Physics bodies of particles and links', phys_body_test)
+phys_ragdoll_test = executable('phys_ragdoll_test', ['tests/phys_ragdoll_test.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Physics ragdolls from skeletons', phys_ragdoll_test)
+mannequin_test = executable('mannequin_test', ['tests/mannequin_test.c', 'Quake/mannequin.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('A mannequin that stands free and is shoved', mannequin_test)
+mannequin_bridge_test = executable('mannequin_bridge_test', ['tests/mannequin_bridge_test.c', 'Quake/mannequin_bridge.c', 'Quake/mannequin.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('The mannequin bridge protocol', mannequin_bridge_test)
+articulated_test = executable('articulated_test', ['tests/articulated_test.c', 'Quake/articulated.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('The articulated rigid body', articulated_test)
+articulated_humanoid_test = executable('articulated_humanoid_test', ['tests/articulated_humanoid_test.c', 'Quake/articulated_humanoid.c', 'Quake/articulated.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('A humanoid stands on the articulated solver', articulated_humanoid_test)
+humanoid_bridge_test = executable('humanoid_bridge_test', ['tests/humanoid_bridge_test.c', 'Quake/humanoid_bridge.c', 'Quake/articulated_humanoid.c', 'Quake/articulated.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('The humanoid bridge protocol', humanoid_bridge_test)
+mannequin_server = executable('mannequin_server', ['Tools/mannequin_server.c', 'Quake/mannequin_bridge.c', 'Quake/mannequin.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('SMP mannequin bridge over TCP', python, args : [files('tests/smp_bridge_test.py'), mannequin_server])
+humanoid_server = executable('humanoid_server', ['Tools/humanoid_server.c', 'Quake/humanoid_bridge.c', 'Quake/articulated_humanoid.c', 'Quake/articulated.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('The humanoid bridge over TCP', python, args : [files('tests/smp_humanoid_bridge_test.py'), humanoid_server])
 ecs_test = executable('ecs_test', ['tests/ecs_test.c', 'Quake/ecs.c'],
     include_directories : 'Quake', override_options : ['b_ndebug=false'])
 test('ECS lifecycle and ordered iteration', ecs_test)
@@ -1030,14 +1283,14 @@ foreach receiver_test : [
     ['receiver_world', 'radiance_receiver_world'],
 ]
     candidate = executable(receiver_test[0] + '_test',
-        ['tests/' + receiver_test[1] + '_test.c', 'Quake/' + receiver_test[1] + '.c'],
+        ['tests/' + receiver_test[1] + '_test.c', 'Quake/' + receiver_test[1] + '.c', 'tests/radiance_split_stub.c'],
         include_directories : 'Quake', dependencies : radiance_math_dep,
         override_options : ['b_ndebug=false'])
     test('Prototype ' + receiver_test[0], candidate)
 endforeach
 foreach receiver_test : ['descriptors', 'layouts', 'select', 'resources', 'stage', 'shaders', 'slot', 'live']
     candidate = executable('receiver_' + receiver_test + '_test',
-        ['tests/radiance_receiver_' + receiver_test + '_test.c', 'Quake/radiance_receiver_' + receiver_test + '.c'],
+        ['tests/radiance_receiver_' + receiver_test + '_test.c', 'Quake/radiance_receiver_' + receiver_test + '.c', 'tests/radiance_split_stub.c'],
         include_directories : 'Quake', override_options : ['b_ndebug=false'])
     test('Prototype receiver ' + receiver_test, candidate)
 endforeach
@@ -1062,7 +1315,7 @@ test('Radiance native alias zero-alpha flags', python,
 receiver_integration_test = executable('receiver_integration_test',
     ['tests/radiance_receiver_integration_test.c', 'Quake/radiance_receiver_snapshot.c',
      'Quake/radiance_receiver_frame.c', 'Quake/radiance_receiver_record.c',
-     'Quake/radiance_receiver_world.c', 'Quake/radiance_receiver_forward.c'],
+     'Quake/radiance_receiver_world.c', 'Quake/radiance_receiver_forward.c', 'tests/radiance_split_stub.c'],
     include_directories : 'Quake', dependencies : radiance_math_dep, override_options : ['b_ndebug=false'])
 test('Prototype receiver integration', receiver_integration_test)
 receiver_snapshot_test = executable('receiver_snapshot_test',
@@ -1074,7 +1327,7 @@ receiver_forward_test = executable('receiver_forward_test',
     include_directories : 'Quake', dependencies : radiance_math_dep, override_options : ['b_ndebug=false'])
 test('Prototype receiver forward', receiver_forward_test)
 receiver_frame_test = executable('receiver_frame_test',
-    ['tests/radiance_receiver_frame_test.c', 'Quake/radiance_receiver_frame.c'],
+    ['tests/radiance_receiver_frame_test.c', 'Quake/radiance_receiver_frame.c', 'tests/radiance_split_stub.c'],
     include_directories : 'Quake', override_options : ['b_ndebug=false'])
 test('Prototype receiver frame gate', receiver_frame_test)
 receiver_reconstruct_equivalence_spv = custom_target('receiver_reconstruct_equivalence_spv',
@@ -1287,6 +1540,96 @@ radiance_filter_spv = custom_target('radiance_filter_test_spv',
 radiance_filter_test = executable('radiance_filter_gpu_test', 'tests/radiance_filter_gpu_test.c',
     dependencies : [vulkan_dep, radiance_math_dep], c_args : cflags, override_options : ['b_ndebug=false'])
 test('Radiance filter GPU', radiance_filter_test, args : [radiance_filter_spv, '--gated'], timeout : 240)
+openpbr_material_test = executable('openpbr_material_test',
+    ['tests/openpbr_material_test.c', 'Quake/openpbr_material.c'],
+    include_directories : 'Quake', dependencies : radiance_math_dep, override_options : ['b_ndebug=false'])
+test('OpenPBR material files', openpbr_material_test)
+materialx_test = executable('materialx_test',
+    ['tests/materialx_test.c', 'Quake/materialx.c', 'Quake/openpbr_material.c'],
+    include_directories : 'Quake', override_options : ['b_ndebug=false'])
+test('MaterialX materials', materialx_test)
+exr_image_test = executable('exr_image_test',
+    ['tests/exr_image_test.c', 'Quake/exr_image.c', 'Quake/miniz.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('EXR images', exr_image_test,
+    args : [meson.current_source_dir() / 'tests/fixtures/exr/zip16_rgba.exr',
+            meson.current_source_dir() / 'tests/fixtures/exr/piz16_rgba.exr',
+            meson.current_source_dir() / 'tests/fixtures/exr/piz16_float_rgba.exr',
+            meson.current_source_dir() / 'tests/fixtures/exr/zip16_gray.exr',
+            meson.current_source_dir() / 'tests/fixtures/exr/dwaa_gray_2048x32.exr'])
+texture_stream_test = executable('texture_stream_test',
+    ['tests/texture_stream_test.c', 'Quake/texture_stream.c'],
+    include_directories : 'Quake', override_options : ['b_ndebug=false'])
+test('Texture streaming decisions', texture_stream_test)
+texture_codec_test = executable('texture_codec_test',
+    ['tests/texture_codec_test.c', 'Quake/texture_codec.c', 'Quake/texture_stream.c', 'Quake/bc7enc.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Texture block encoding and files of mips', texture_codec_test)
+openpbr_furnace_spv = custom_target('openpbr_furnace_spv',
+    input : 'tests/openpbr_furnace_test.comp', output : 'openpbr_furnace_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/openpbr.glsl'), build_by_default : true)
+openpbr_furnace_test = executable('openpbr_furnace_gpu_test', 'tests/openpbr_furnace_gpu_test.c',
+    dependencies : [vulkan_dep, radiance_math_dep], c_args : cflags, override_options : ['b_ndebug=false'])
+test('OpenPBR white furnace GPU', openpbr_furnace_test, args : [openpbr_furnace_spv, '--gated'], timeout : 240)
+volume_march_spv = custom_target('volume_march_spv',
+    input : 'tests/volume_march_gpu_test.comp', output : 'volume_march_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/volume.inc'), build_by_default : true)
+volume_march_test = executable('volume_march_gpu_test', ['tests/volume_march_gpu_test.c', 'Quake/volume_sim.c'],
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Smoke looked through GPU', volume_march_test, args : [volume_march_spv, '--gated'], timeout : 240)
+volume_cloud_spv = custom_target('volume_cloud_spv',
+    input : 'tests/volume_cloud_gpu_test.comp', output : 'volume_cloud_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/volume_cloud.inc'), build_by_default : true)
+volume_cloud_test = executable('volume_cloud_gpu_test', ['tests/volume_cloud_gpu_test.c', 'Quake/volume_clouds.c', 'Quake/volume_sim.c'],
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Clouds looked up through GPU', volume_cloud_test, args : [volume_cloud_spv, '--gated'], timeout : 240)
+flare_spv = custom_target('flare_spv',
+    input : 'tests/flare_gpu_test.comp', output : 'flare_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/flare.inc'), build_by_default : true)
+flare_gpu_test = executable('flare_gpu_test', ['tests/flare_gpu_test.c', 'Quake/flare_layout.c'],
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Lens flare drawn GPU', flare_gpu_test, args : [flare_spv, '--gated'], timeout : 240)
+post_bloom_test_spv = custom_target('post_bloom_test_spv',
+    input : 'Shaders/post_bloom.comp', output : 'post_bloom_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    build_by_default : true)
+post_show_spv = custom_target('post_show_spv',
+    input : 'tests/post_gpu_test.comp', output : 'post_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/agx.glsl', 'Shaders/lens_ghost.glsl'), build_by_default : true)
+post_gpu_test = executable('post_gpu_test', 'tests/post_gpu_test.c',
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Glow and AgX GPU', post_gpu_test, args : [post_bloom_test_spv, post_show_spv, '--gated'], timeout : 240)
+hdr_gpu_spv = custom_target('hdr_gpu_spv',
+    input : 'tests/hdr_gpu_test.comp', output : 'hdr_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/agx.glsl', 'Shaders/hdr_output.glsl'), build_by_default : true)
+hdr_gpu_test = executable('hdr_gpu_test', ['tests/hdr_gpu_test.c', 'Quake/hdr_output.c'],
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Light brighter than white for an HDR10 screen GPU', hdr_gpu_test, args : [hdr_gpu_spv, '--gated'], timeout : 240)
+tent_gpu_spv = custom_target('tent_gpu_spv',
+    input : 'tests/tent_gpu_test.comp', output : 'tent_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/tent_resolve.glsl'), build_by_default : true)
+tent_gpu_test = executable('tent_gpu_test', 'tests/tent_gpu_test.c',
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('A picture brought down through the 2x2 tent GPU', tent_gpu_test, args : [tent_gpu_spv, '--gated'], timeout : 240)
+post_dof_test_spv = custom_target('post_dof_test_spv',
+    input : 'Shaders/post_dof.comp', output : 'post_dof_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    build_by_default : true)
+dof_show_spv = custom_target('dof_show_spv',
+    input : 'tests/dof_gpu_test.comp', output : 'dof_gpu_test.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    build_by_default : true)
+dof_gpu_test = executable('dof_gpu_test', 'tests/dof_gpu_test.c',
+    include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
+test('Depth of field through an old lens GPU', dof_gpu_test, args : [post_dof_test_spv, dof_show_spv, '--gated'], timeout : 240)
 radiance_test_bounce_spv = custom_target('radiance_test_bounce_spv',
     input : 'tests/radiance_bounce_test.comp', output : 'radiance_test_bounce.spv',
     command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
@@ -1329,6 +1672,24 @@ test('Radiance omitted emission gain zero software GPU', brush_emission_sw_test,
     args : [brush_emission_sw_spv, '--gated'], env : ['QUIVER_TEST_EMISSIVE_GAIN=0'], timeout : 240)
 test('Radiance omitted emission gain two software GPU', brush_emission_sw_test,
     args : [brush_emission_sw_spv, '--gated'], env : ['QUIVER_TEST_EMISSIVE_GAIN=2'], timeout : 240)
+transmission_gpu_sw_spv = custom_target('radiance_transmission_gpu_sw_spv',
+    input : 'tests/radiance_transmission_gpu_test.comp', output : 'radiance_transmission_gpu_sw.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : brush_emission_shader_dependencies, build_by_default : true)
+transmission_gpu_rt_spv = custom_target('radiance_transmission_gpu_rt_spv',
+    input : 'tests/radiance_transmission_gpu_test.comp', output : 'radiance_transmission_gpu_rt.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.2', '-DRC_HARDWARE_RAY_QUERY=1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : brush_emission_shader_dependencies, build_by_default : true)
+transmission_gpu_sources = ['tests/radiance_transmission_gpu_test.c', 'Quake/radiance_scene_vulkan.c', 'Quake/radiance_scene.c',
+    'Quake/radiance_gpu_inputs.c']
+transmission_gpu_sw_test = executable('radiance_transmission_gpu_sw_test', transmission_gpu_sources,
+    include_directories : ['Quake', 'Quake/mimalloc'], dependencies : [sdl_dep, vulkan_dep, radiance_math_dep],
+    c_args : cflags, override_options : ['b_ndebug=false'])
+transmission_gpu_rt_test = executable('radiance_transmission_gpu_rt_test', transmission_gpu_sources + ['Quake/radiance_scene_rt.c'],
+    include_directories : ['Quake', 'Quake/mimalloc'], dependencies : [sdl_dep, vulkan_dep, radiance_math_dep],
+    c_args : cflags + ['-DRC_TEST_HARDWARE'], override_options : ['b_ndebug=false'])
+test('Radiance transmissive shadow rays software GPU', transmission_gpu_sw_test, args : [transmission_gpu_sw_spv, '--gated'])
+test('Radiance transmissive shadow rays ray-query GPU', transmission_gpu_rt_test, args : [transmission_gpu_rt_spv, '--gated'])
 radiance_scene_runtime_test = executable('radiance_scene_runtime_test',
     ['tests/radiance_scene_runtime_test.c', 'Quake/radiance_scene_runtime.c', 'Quake/radiance_scene_bsp.c', 'Quake/radiance_scene.c'],
     include_directories : ['Quake', 'Quake/mimalloc'], dependencies : [sdl_dep, vulkan_dep, radiance_math_dep],
@@ -1358,6 +1719,14 @@ if host_machine.system() == 'linux' and cc.get_id() in ['gcc', 'clang'] and \
         link_args : ['-Wl,--gc-sections'],
         override_options : ['b_ndebug=false'])
     test('ECS isolated QuakeC VM lifecycle', ecs_qcvm_test)
+    pr_exec_test = executable('pr_exec_test',
+        ['tests/pr_exec_test.c', 'Quake/pr_exec.c', 'Quake/pr_edict.c', 'Quake/ecs.c'],
+        include_directories : 'Quake',
+        dependencies : [sdl_dep, vulkan_dep, cc.find_library('m', required : false)],
+        c_args : ['-ffunction-sections', '-fdata-sections'],
+        link_args : ['-Wl,--gc-sections'],
+        override_options : ['b_ndebug=false'])
+    test('QuakeC interpreter', pr_exec_test)
 
     ecs_client_relink_test = executable('ecs_client_relink_test',
         ['tests/ecs_client_relink_test.c', 'Quake/ecs.c', 'Quake/mathlib.c'],
@@ -1367,6 +1736,14 @@ if host_machine.system() == 'linux' and cc.get_id() in ['gcc', 'clang'] and \
         link_args : ['-Wl,--gc-sections'],
         override_options : ['b_ndebug=false'])
     test('ECS client relink behavior', ecs_client_relink_test)
+    sv_stance_test = executable('sv_stance_test',
+        ['tests/sv_stance_test.c', 'Quake/stance.c', 'Quake/mathlib.c'],
+        include_directories : 'Quake',
+        dependencies : [sdl_dep, vulkan_dep, cc.find_library('m', required : false)],
+        c_args : ['-ffunction-sections', '-fdata-sections'],
+        link_args : ['-Wl,--gc-sections'],
+        override_options : ['b_ndebug=false'])
+    test('Server players crouching, tiring and leaning', sv_stance_test)
     radiance_temp_entity_identity_test = executable('radiance_temp_entity_identity_test',
         ['tests/radiance_temp_entity_identity_test.c', 'Quake/cl_tent.c'],
         include_directories : 'Quake',
@@ -1435,4 +1812,39 @@ ripple_package = custom_target('quiverscript-ripple-package', output : 'quiversc
         files('Misc/scripts/ecs_ripple.qs'), meson.project_source_root() / 'ThirdParty/id1-quakec',
         meson.project_build_root() / 'quiver_ripple', '@OUTPUT@'],
     depend_files : qc_source_deps, build_by_default : true)
+# The talking prototype: run with -game quiver_beloved, map beloved. Its map and its dialogue files go in with its code.
+# People are built from parts by the character builder: see docs/characters.md.
+quivercharacter_tool = executable('quivercharacter', ['Tools/quivercharacter.c', 'Quake/character.c', 'Quake/character_tint.c'], include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false), install : true)
+character_test = executable('character_test', ['tests/character_test.c', 'Quake/character.c', 'Quake/character_tint.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Characters read, written and built from parts', character_test)
+mesh_edit_test = executable('mesh_edit_test', ['tests/mesh_edit_test.c', 'Quake/mesh_edit.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('A model\'s shape changed and written', mesh_edit_test, args : files('Misc/beloved/parts/top_coat.md5mesh'))
+beloved_data = files('Misc/beloved/maps/beloved.bsp', 'Misc/beloved/maps/beloved.lit', 'Misc/beloved/dialogue/wren.dlg',
+    'Misc/beloved/dialogue/corvin.dlg', 'Misc/beloved/dialogue/yours.dlg', 'Misc/beloved/quake.rc', 'Misc/beloved/everylove.cfg',
+    'Misc/beloved/characters/wren.chr', 'Misc/beloved/characters/corvin.chr', 'Misc/beloved/characters/yours.chr',
+    'Misc/beloved/parts/extra_crown.md5mesh', 'Misc/beloved/parts/extra_glasses.md5mesh', 'Misc/beloved/parts/hair_bob.md5mesh',
+    'Misc/beloved/parts/hair_long.md5mesh', 'Misc/beloved/parts/hair_short.md5mesh', 'Misc/beloved/parts/head_long.md5mesh',
+    'Misc/beloved/parts/head_mask.md5mesh', 'Misc/beloved/parts/head_round.md5mesh', 'Misc/beloved/parts/legs_greaves.md5mesh',
+    'Misc/beloved/parts/legs_skirt.md5mesh', 'Misc/beloved/parts/legs_trousers.md5mesh', 'Misc/beloved/parts/top_armour.md5mesh',
+    'Misc/beloved/parts/top_coat.md5mesh', 'Misc/beloved/parts/top_shirt.md5mesh', 'Misc/beloved/parts/top_shroud.md5mesh',
+    'Misc/beloved/parts/human.md5anim', 'Misc/beloved/parts/human.poses')
+beloved_package = custom_target('quiverscript-beloved-package', output : 'quiverscript-beloved-package.stamp',
+    command : [python, files('Tools/build_script_package.py'), quiverscript_tool, fteqcc,
+        files('Misc/scripts/beloved.qs'), meson.project_source_root() / 'ThirdParty/id1-quakec',
+        meson.project_build_root() / 'quiver_beloved', '@OUTPUT@', meson.project_source_root() / 'Misc/beloved', quivercharacter_tool],
+    depend_files : [qc_source_deps, beloved_data, files('Misc/scripts/beloved.qs')], depends : [quiverscript_tool, fteqcc, quivercharacter_tool], build_by_default : true)
+dialogue_files_test = executable('dialogue_files_test', ['tests/dialogue_files_test.c', 'Quake/dialogue.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('The prototype\'s dialogue files', dialogue_files_test,
+    args : files('Misc/beloved/dialogue/wren.dlg', 'Misc/beloved/dialogue/corvin.dlg', 'Misc/beloved/dialogue/yours.dlg'))
+# The navigation showcase's game code: run with -game quiver_chase, map ecschase.
+chase_package = custom_target('quiverscript-chase-package', output : 'quiverscript-chase-package.stamp',
+    command : [python, files('Tools/build_ripple_package.py'), quiverscript_tool, fteqcc,
+        files('Misc/scripts/ecs_chase.qs'), meson.project_source_root() / 'ThirdParty/id1-quakec',
+        meson.project_build_root() / 'quiver_chase', '@OUTPUT@'],
+    depend_files : qc_source_deps, build_by_default : true)
 test('Ripple marker model', python, args : files('tests/ripple_model_test.py'))
+test('Blood drop model and material', python, args : files('tests/blood_model_test.py'))

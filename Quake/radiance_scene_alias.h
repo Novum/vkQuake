@@ -42,6 +42,7 @@ typedef struct
 {
 	rc_scene_t mesh;
 	float (*origins)[3];
+	float (*stretches)[3];
 	uint32_t capacity;
 	const qmodel_t *model;
 	const aliashdr_t *header;

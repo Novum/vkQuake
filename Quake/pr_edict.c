@@ -1372,8 +1372,11 @@ void ED_WriteGlobals (savedata_t *save)
 			continue;
 		type &= ~DEF_SAVEGLOBAL;
 
+		/* Vectors too. Quake left them out because its compiler gave each a float of its own for x, y and z, and
+		 * those were written; the compiler game code is built with here gives a vector no such floats, and a
+		 * vector left out would be forgotten by a saved game. */
 		if (type != ev_string && type != ev_float && type != ev_ext_double && type != ev_ext_integer && type != ev_ext_uint32 && type != ev_ext_sint64 &&
-			type != ev_ext_uint64 && type != ev_entity)
+			type != ev_ext_uint64 && type != ev_entity && type != ev_vector)
 			continue;
 
 		name = PR_GetSaveString (save, def->s_name);
@@ -1967,7 +1970,7 @@ void PR_ClearProgs (qcvm_t *vm)
 	}
 	ECS_DestroyWorld (qcvm->ecs_world);
 	Mem_Free (qcvm->free_list.circular_buffer);
-	Mem_Free (qcvm->edicts); // ericw -- sv.edicts switched to use malloc()
+	Mem_Release (qcvm->edicts, qcvm->edicts_reserved); // room for max_edicts, in use up to num_edicts
 	if (qcvm->fielddefs != (ddef_t *)((byte *)qcvm->progs + qcvm->progs->ofs_fielddefs))
 		Mem_Free (qcvm->fielddefs);
 	Mem_Free (qcvm->entityfieldofs);
@@ -2299,10 +2302,16 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 	}
 	qcvm->globaldefs_map = HashMap_Create (const char *, ddef_t *, &HashStr, &HashStrCmp);
 	HashMap_Reserve (qcvm->globaldefs_map, qcvm->progs->numglobaldefs);
+	/* A name finds the first thing called it, but a global a saved game holds before anything that is not one: a
+	 * function's local of the same name may come earlier in the list, and a saved game that found the local would
+	 * put the global's value in it and leave the global as it was. */
 	for (i = qcvm->progs->numglobaldefs - 1; i >= 0; --i)
 	{
 		const char	 *globaldef_name = PR_GetString (qcvm->globaldefs[i].s_name);
 		const ddef_t *def_ptr = &qcvm->globaldefs[i];
+		ddef_t		**known = HashMap_Lookup (ddef_t *, qcvm->globaldefs_map, &globaldef_name);
+		if (known && ((*known)->type & DEF_SAVEGLOBAL) && !(def_ptr->type & DEF_SAVEGLOBAL))
+			continue;
 		HashMap_Insert (qcvm->globaldefs_map, &globaldef_name, &def_ptr);
 	}
 

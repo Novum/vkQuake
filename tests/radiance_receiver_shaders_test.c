@@ -15,12 +15,18 @@ BLOB(radiance_receiver_soft_sw_comp,15); BLOB(radiance_receiver_soft_rt_comp,16)
 BLOB(radiance_receiver_half_msaa_comp,17); BLOB(radiance_receiver_half_fast_msaa_comp,18);
 BLOB(postprocess_vert,19); BLOB(radiance_receiver_depth_resolve_frag,20);
 BLOB(world_receiver_forward_lit_frag,21);
+BLOB(radiance_receiver_direct_fast_v2_sw_comp,22); BLOB(radiance_receiver_direct_fast_v2_rt_comp,23);
+BLOB(radiance_receiver_soft_v2_sw_comp,24); BLOB(radiance_receiver_soft_v2_rt_comp,25);
+BLOB(world_receiver_forward_sw_pbr_frag,26); BLOB(world_receiver_forward_rt_pbr_frag,27);
+BLOB(world_receiver_forward_fast_sw_pbr_frag,28); BLOB(world_receiver_forward_fast_rt_pbr_frag,29);
+BLOB(world_receiver_forward_lit_pbr_frag,30);
+BLOB(world_receiver_forward_lit_rt_frag,31); BLOB(world_receiver_forward_lit_rt_pbr_frag,32);
 #define H(type,n) ((type)(uintptr_t)(n))
 static unsigned calls,fail,destroyed; static bool hardware,texture_filter;
 static bool soft_creation,fail_compute,partial_compute,any_module;
-static unsigned pipeline_calls,pipeline_destroyed;
+static unsigned pipeline_calls,pipeline_destroyed,last_module;
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(VkDevice d,const VkShaderModuleCreateInfo *i,const VkAllocationCallbacks *a,VkShaderModule *out)
-{ (void)d;(void)a; ++calls; if(calls==fail)return VK_ERROR_OUT_OF_HOST_MEMORY; assert(i->codeSize==4 && ((uintptr_t)i->pCode%4)==0); unsigned id=*(const unsigned char*)i->pCode; const unsigned expected[]={1,2,texture_filter?14u:3u,texture_filter?(hardware?10u:9u):(hardware?5u:4u),texture_filter?13u:8u,texture_filter?(hardware?12u:11u):(hardware?7u:6u)}; assert(any_module || id==(soft_creation?(hardware?16u:15u):expected[(calls-1)%6])); *out=H(VkShaderModule,calls);return VK_SUCCESS; }
+{ (void)d;(void)a; ++calls; if(calls==fail)return VK_ERROR_OUT_OF_HOST_MEMORY; assert(i->codeSize==4 && ((uintptr_t)i->pCode%4)==0); unsigned id=*(const unsigned char*)i->pCode; const unsigned expected[]={1,2,texture_filter?14u:3u,texture_filter?(hardware?10u:9u):(hardware?5u:4u),texture_filter?13u:8u,texture_filter?(hardware?12u:11u):(hardware?7u:6u)}; assert(any_module || id==(soft_creation?(hardware?16u:15u):expected[(calls-1)%6])); last_module=id; *out=H(VkShaderModule,calls);return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyShaderModule(VkDevice d,VkShaderModule s,const VkAllocationCallbacks *a)
 { (void)d;(void)s;(void)a;++destroyed; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice d,VkPipelineCache c,uint32_t count,const VkComputePipelineCreateInfo *i,const VkAllocationCallbacks *a,VkPipeline *out)
@@ -72,6 +78,20 @@ int main(void)
 		soft_creation=false; calls=0;
 		assert(RCReceiverShaders_Create(&multisampled,device,false,true,true,true) && multisampled.classify);
 		RCReceiverShaders_Destroy(&multisampled);
+		/* OpenPBR variants replace only the forward module, for every mode. */
+		for(unsigned mode=0;mode<5;++mode) {
+			const bool hw=(mode&1)!=0,filter=mode>=2,lit=mode==4;
+			const unsigned char *expected=lit?world_receiver_forward_lit_pbr_frag_spv:filter?
+				(hw?world_receiver_forward_fast_rt_pbr_frag_spv:world_receiver_forward_fast_sw_pbr_frag_spv):
+				(hw?world_receiver_forward_rt_pbr_frag_spv:world_receiver_forward_sw_pbr_frag_spv);
+			rc_receiver_shaders_t pbr={0};
+			RCReceiverShaders_SetOpenPBR(true); calls=0; last_module=0;
+			assert(RCReceiverShaders_Create(&pbr,device,hw,filter,false,lit) && last_module==expected[0]);
+			RCReceiverShaders_Destroy(&pbr);
+			RCReceiverShaders_SetOpenPBR(false); calls=0; last_module=0;
+			assert(RCReceiverShaders_Create(&pbr,device,hw,filter,false,lit) && last_module && last_module<26);
+			RCReceiverShaders_Destroy(&pbr);
+		}
 	}
 	puts("PASS: receiver shader modules choose backend/filter and preserve prior modules on failure");return 0;
 }

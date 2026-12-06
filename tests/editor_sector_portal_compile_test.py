@@ -67,13 +67,14 @@ def main():
     engine, fixture, wad = (Path(arg).resolve() for arg in sys.argv[1:4])
     with tempfile.TemporaryDirectory(prefix='quiver partial portal ') as tmp:
         root = Path(tmp)
-        for mode in ('fixture', 'closed', 'stacked', 'triangulated'):
+        for mode in ('fixture', 'closed', 'stacked', 'triangulated', 'merged'):
             source, bsp = root / f'{mode}.map', root / f'{mode}.bsp'
             run([fixture, '--write-' + mode, source, wad])
             run([engine, '--quiver-map-tool', 'qbsp', '-bsp2', '-nopercent', '-leaktest', source, bsp])
             contents, _ = collision_reader(bsp)
             empty, solid = -1, -2
-            if mode in ('fixture', 'triangulated'):
+            # Two linked rooms merged into one enclose the same space as before.
+            if mode in ('fixture', 'triangulated', 'merged'):
                 assert all(contents((x, 0, 32)) == empty for x in range(-128, 129, 8)), 'door blocks player hull'
                 assert contents((0, 30, 32)) == contents((0, -30, 32)) == empty, 'door narrower than expected'
                 assert contents((0, 34, 32)) == contents((0, -34, 32)) == solid, 'door surrounding wall missing'
@@ -92,7 +93,7 @@ def main():
             _, lumps = collision_reader(bsp)
             if lumps[4][1] == 0 or lumps[8][1] == 0: raise AssertionError('missing VIS or LIGHT output')
         check_large_clipnode_index(root / 'large-index.bsp')
-        print('partial, closed, stacked, and triangulated-wall portal collision with QBSP/VIS/LIGHT: OK')
+        print('partial, closed, stacked, triangulated-wall and merged-room portal collision with QBSP/VIS/LIGHT: OK')
 
 
 if __name__ == '__main__': main()

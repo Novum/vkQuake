@@ -219,7 +219,7 @@ bool RCSceneRuntime_AssembleCandidates (entity_t **output, uint32_t capacity,
 		output[written++] = entity;
 	}
 	for (uint32_t i = 0; i < visible_count; ++i)
-		if (visible[i] && !visible[i]->is_static && !visible[i]->compiled_instance) output[written++] = visible[i];
+		if (visible[i] && !visible[i]->is_static && !visible[i]->compiled_instance && !visible[i]->no_occlusion) output[written++] = visible[i];
 	*count = written;
 	return true;
 }
@@ -331,6 +331,16 @@ static bool RCScene_CopyTopology (rc_scene_t *target, const rc_scene_t *source)
 	return true;
 }
 
+/* SAH tree over the world alone, built on first use after each map load.
+ * Adds the triangles it sorted, if any, to *built. */
+static bool RCSceneRuntime_StaticTree (rc_scene_runtime_t *runtime, uint64_t *built)
+{
+	if (!runtime->static_scene.triangle_count || runtime->static_scene.node_count) return true;
+	if (!RCScene_Build (&runtime->static_scene)) return false;
+	*built += runtime->static_scene.triangle_count;
+	return true;
+}
+
 static bool RCScene_AssemblePartition (rc_scene_t *target, const rc_scene_t *world,
 	const rc_scene_entity_cache_t *entries, uint32_t count, bool persistent, uint32_t total)
 {
@@ -363,13 +373,21 @@ static bool RCScene_UpdatePartitions (rc_scene_runtime_t *runtime,
 	rc_scene_t new_base = {0}, new_moving = {0}, combined = {0};
 	if (base.content)
 	{
-		if (!RCScene_AssemblePartition (&new_base, &runtime->static_scene, next, count, true, base.triangles)) goto failed;
 		if (base.geometry)
 		{
-			if (!RCScene_Build (&new_base)) goto failed;
-			stats->base_triangles_built += base.triangles;
+			/* The world's tree is built once per map. Selection changes as the
+			 * camera moves rebuild only the persistent entities and join them
+			 * to it, instead of re-sorting the whole world. */
+			rc_scene_t entities = {0};
+			bool built = RCScene_AssemblePartition (&entities, NULL, next, count, true, base.triangles - world_count) &&
+				RCScene_Build (&entities) && RCSceneRuntime_StaticTree (runtime, &stats->base_triangles_built) &&
+				RCScene_Compose (&new_base, &runtime->static_scene, &entities);
+			RCScene_Clear (&entities);
+			if (!built) goto failed;
+			stats->base_triangles_built += base.triangles - world_count;
 		}
-		else if (!RCScene_CopyTopology (&new_base, &runtime->base_scene)) goto failed;
+		else if (!RCScene_AssemblePartition (&new_base, &runtime->static_scene, next, count, true, base.triangles) ||
+			!RCScene_CopyTopology (&new_base, &runtime->base_scene)) goto failed;
 		stats->assembly_triangles_copied += base.triangles;
 	}
 	if (moving.content)
@@ -377,7 +395,7 @@ static bool RCScene_UpdatePartitions (rc_scene_runtime_t *runtime,
 		if (!RCScene_AssemblePartition (&new_moving, NULL, next, count, false, moving.triangles)) goto failed;
 		if (moving.geometry)
 		{
-			if (!RCScene_Build (&new_moving)) goto failed;
+			if (!RCScene_BuildFast (&new_moving)) goto failed;
 			stats->mutable_triangles_built += moving.triangles;
 		}
 		else if (!RCScene_CopyTopology (&new_moving, &runtime->mutable_scene)) goto failed;
@@ -494,6 +512,7 @@ bool RCSceneRuntime_Update (rc_scene_runtime_t *runtime, entity_t *const *candid
 		identity = RCScene_HashBytes (identity, e->angles, sizeof (e->angles));
 		identity = RCScene_HashBytes (identity, &e->netstate.scale, sizeof (e->netstate.scale));
 		identity = RCScene_HashBytes (identity, &e->modelscale_override, sizeof (e->modelscale_override));
+		identity = RCScene_HashBytes (identity, e->stretch, sizeof (e->stretch));
 		identity = RCScene_HashBytes (identity, &e->frame, sizeof (e->frame));
 		identity = RCScene_HashBytes (identity, &e->skinnum, sizeof (e->skinnum));
 		identity = RCScene_HashBytes (identity, &e->colormap, sizeof (e->colormap));
@@ -531,6 +550,8 @@ bool RCSceneRuntime_Update (rc_scene_runtime_t *runtime, entity_t *const *candid
 			float matrix[16], angles[3];
 			VectorCopy (e->angles, angles); angles[0] = -angles[0];
 			IdentityMatrix (matrix); R_RotateForEntityScale (matrix, e->origin, angles, R_EntityModelScale (e));
+			float stretch[3];
+			if (R_EntityStretch (e, stretch)) R_StretchMatrix (matrix, stretch, e->origin);
 			RCScene_Init (&stage->geometry); stage->fresh = true;
 			if (e->model->type == mod_brush)
 			{

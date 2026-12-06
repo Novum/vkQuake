@@ -16,6 +16,8 @@ prefix = r"""
 #include "radiance_receiver_scale.h"
 typedef struct { float value; } cvar_t;
 static cvar_t r_radiance_resolution_scale={1};
+static float tent=1;
+static float VID_TentLightingScale(void) { return tent; }
 """
 suffix = r"""
 static float divisor_for(float scale) { r_radiance_resolution_scale.value=scale; return R_RadianceResolutionDivisor(); }
@@ -33,6 +35,13 @@ int main(void) {
  assert(divisor_for(1)==1 && divisor_for(2)==1 && divisor_for(0)==1 && divisor_for(-1)==1 && divisor_for(NAN)==1 && divisor_for(INFINITY)==1);
  assert(divisor_for(.01f)==RC_RECEIVER_MAX_DIVISOR);
  assert(!RCReceiver_ValidDivisor(.5f) && !RCReceiver_ValidDivisor(17) && !RCReceiver_ValidDivisor(NAN));
+ /* A picture drawn larger for the tent has its lighting at the size it would have had: the divisor is that many times more. */
+ tent=2; assert(divisor_for(1)==2 && divisor_for(.5f)==4 && divisor_for(.666f)==3 && divisor_for(NAN)==2 && divisor_for(.01f)==RC_RECEIVER_MAX_DIVISOR);
+ tent=1.5f; assert(divisor_for(1)==1.5f && divisor_for(.666f)==2.25f && divisor_for(.5f)==3);
+ tent=3; assert(divisor_for(1)==3 && fabsf(divisor_for(.4f)-7.5f)<.0001f);
+ tent=1.7f; assert(fabsf(divisor_for(1)-1.7f)<.0001f);
+ tent=NAN; assert(divisor_for(1)==1 && divisor_for(.5f)==2);
+ tent=1; assert(divisor_for(1)==1 && divisor_for(.5f)==2);
  /* Established grids keep their exact extents. */
  assert(RCReceiver_ScaledExtent(641,1)==641 && RCReceiver_ScaledExtent(641,2)==321 && RCReceiver_ScaledExtent(641,3)==214 && RCReceiver_ScaledExtent(641,4)==161);
  for(uint32_t w=1;w<4000;++w) assert(RCReceiver_ScaledExtent(w,1.5f)==(w*2+2)/3);

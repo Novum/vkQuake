@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // draw.c -- 2d drawing
 
 #include "quakedef.h"
+#include "json.h"
+#include "ui_font.h"
 
 extern cvar_t scr_style;
 
@@ -470,6 +472,152 @@ static qpic_t *Draw_MakePic (const char *name, int width, int height, const byte
 
 /*
 ===============
+UI font
+
+A proportional font for tool interfaces, stored as a multi-channel signed
+distance field atlas (UI_FONT_PATH.png) with the JSON metrics that
+msdf-atlas-gen writes (UI_FONT_PATH.json). Both come through the game search
+path, so a mod directory can replace them. Without them text falls back to
+conchars.
+===============
+*/
+#define UI_FONT_PATH		"fonts/quiver_ui"
+#define UI_FONT_MAX_QUADS	512
+#define UI_FONT_CONCHARS_EM 13.0f /* em size at which the fallback uses unscaled 8-pixel glyphs */
+
+static ui_font_t   *ui_font;
+static gltexture_t *ui_font_texture;
+
+static qboolean Draw_UIFontBounds (const jsonentry_t *glyph, const char *name, float out[4])
+{
+	const jsonentry_t *bounds = JSON_Find (glyph, name, JSON_OBJECT);
+	const double	  *left = JSON_FindNumber (bounds, "left"), *bottom = JSON_FindNumber (bounds, "bottom");
+	const double	  *right = JSON_FindNumber (bounds, "right"), *top = JSON_FindNumber (bounds, "top");
+	if (!left || !bottom || !right || !top)
+		return false;
+	out[0] = (float)*left;
+	out[1] = (float)*bottom;
+	out[2] = (float)*right;
+	out[3] = (float)*top;
+	return true;
+}
+
+static ui_font_t *Draw_ParseUIFont (const json_t *json, int image_width, int image_height)
+{
+	const jsonentry_t *atlas = JSON_Find (json->root, "atlas", JSON_OBJECT), *metrics = JSON_Find (json->root, "metrics", JSON_OBJECT);
+	const jsonentry_t *glyphs = JSON_Find (json->root, "glyphs", JSON_ARRAY), *kerning = JSON_Find (json->root, "kerning", JSON_ARRAY);
+	const double	  *range = JSON_FindNumber (atlas, "distanceRange"), *width = JSON_FindNumber (atlas, "width"), *height = JSON_FindNumber (atlas, "height");
+	const double	  *em = JSON_FindNumber (metrics, "emSize"), *line = JSON_FindNumber (metrics, "lineHeight");
+	const double	  *ascender = JSON_FindNumber (metrics, "ascender"), *descender = JSON_FindNumber (metrics, "descender");
+	const char		  *origin = JSON_FindString (atlas, "yOrigin");
+	if (!range || !width || !height || !em || !line || !ascender || !descender || !glyphs || !(*em > 0))
+		return NULL;
+	if ((int)*width != image_width || (int)*height != image_height)
+	{
+		Con_Warning ("%s.json describes a %dx%d atlas but the image is %dx%d\n", UI_FONT_PATH, (int)*width, (int)*height, image_width, image_height);
+		return NULL;
+	}
+	/* msdf-atlas-gen's yOrigin applies to the whole file. "bottom", its
+	 * default, measures atlas rows from the bottom and glyph planes upward
+	 * from the baseline. "top" flips both, which also makes the ascender
+	 * negative. The font module wants planes upward and atlas rows downward. */
+	const qboolean	  bottom_origin = !origin || strcmp (origin, "top");
+	const float		  up = bottom_origin ? 1.0f : -1.0f;
+	/* Metrics are relative to emSize; normalize so that one em is 1. */
+	const float		  scale = (float)(1.0 / *em);
+	ui_font_metrics_t font_metrics = {
+		(float)*width, (float)*height, (float)*range, (float)*line * scale, (float)*ascender * scale * up, (float)*descender * scale * up};
+
+	size_t glyph_count = 0, kerning_count = 0;
+	for (const jsonentry_t *g = glyphs->firstchild; g; g = g->next)
+		++glyph_count;
+	if (kerning)
+		for (const jsonentry_t *k = kerning->firstchild; k; k = k->next)
+			++kerning_count;
+	if (!glyph_count)
+		return NULL;
+	ui_font_glyph_t	  *font_glyphs = Mem_Alloc (glyph_count * sizeof (*font_glyphs));
+	ui_font_kerning_t *font_kerning = kerning_count ? Mem_Alloc (kerning_count * sizeof (*font_kerning)) : NULL;
+	size_t			   used_glyphs = 0, used_kerning = 0;
+	for (const jsonentry_t *g = glyphs->firstchild; g; g = g->next)
+	{
+		const double *unicode = JSON_FindNumber (g, "unicode"), *advance = JSON_FindNumber (g, "advance");
+		if (!unicode || !advance || *unicode < 0 || *unicode > 0x10ffff)
+			continue;
+		ui_font_glyph_t *out = &font_glyphs[used_glyphs++];
+		float			 plane[4], texels[4];
+		memset (out, 0, sizeof (*out));
+		out->codepoint = (uint32_t)*unicode;
+		out->advance = (float)*advance * scale;
+		if (!Draw_UIFontBounds (g, "planeBounds", plane) || !Draw_UIFontBounds (g, "atlasBounds", texels))
+			continue; /* no outline, e.g. a space */
+		out->visible = true;
+		out->plane_left = plane[0] * scale;
+		out->plane_bottom = plane[1] * scale * up;
+		out->plane_right = plane[2] * scale;
+		out->plane_top = plane[3] * scale * up;
+		out->atlas_left = texels[0];
+		out->atlas_right = texels[2];
+		out->atlas_top = bottom_origin ? (float)*height - texels[3] : texels[3];
+		out->atlas_bottom = bottom_origin ? (float)*height - texels[1] : texels[1];
+	}
+	if (kerning)
+		for (const jsonentry_t *k = kerning->firstchild; k; k = k->next)
+		{
+			const double *first = JSON_FindNumber (k, "unicode1"), *second = JSON_FindNumber (k, "unicode2"), *advance = JSON_FindNumber (k, "advance");
+			if (!first || !second || !advance || *first < 0 || *first > 0x10ffff || *second < 0 || *second > 0x10ffff)
+				continue;
+			ui_font_kerning_t *out = &font_kerning[used_kerning++];
+			out->first = (uint32_t)*first;
+			out->second = (uint32_t)*second;
+			out->advance = (float)*advance * scale;
+		}
+	ui_font_t *font = used_glyphs ? UIFont_Create (&font_metrics, font_glyphs, used_glyphs, font_kerning, used_kerning) : NULL;
+	Mem_Free (font_glyphs);
+	Mem_Free (font_kerning);
+	return font;
+}
+
+/* Main thread only. Draw_NewGame calls this again after the texture manager
+ * has released the previous game's textures. */
+static void Draw_LoadUIFont (void)
+{
+	UIFont_Free (ui_font);
+	ui_font = NULL;
+	ui_font_texture = NULL;
+
+	char *text = (char *)COM_LoadFile (UI_FONT_PATH ".json", NULL);
+	if (!text)
+		return;
+	json_t *json = JSON_Parse (text);
+	Mem_Free (text);
+	if (!json)
+	{
+		Con_Warning ("%s.json is not valid JSON\n", UI_FONT_PATH);
+		return;
+	}
+	int			   width = 0, height = 0;
+	enum srcformat format = SRC_RGBA;
+	byte		  *data = Image_LoadImage (UI_FONT_PATH, &width, &height, &format, 0);
+	if (!data || format != SRC_RGBA)
+		Con_Warning ("%s has metrics but no RGBA atlas image\n", UI_FONT_PATH);
+	else if (!(ui_font = Draw_ParseUIFont (json, width, height)))
+		Con_Warning ("%s.json is not a usable msdf-atlas-gen font description\n", UI_FONT_PATH);
+	else
+		/* Linear filtering and no mipmaps: the shader reconstructs the edge
+		 * from interpolated distances. The channels must reach it unmodified. */
+		ui_font_texture = TexMgr_LoadImage (NULL, UI_FONT_PATH, width, height, SRC_RGBA, data, UI_FONT_PATH, 0, TEXPREF_LINEAR | TEXPREF_NOPICMIP);
+	if (ui_font && !ui_font_texture)
+	{
+		UIFont_Free (ui_font);
+		ui_font = NULL;
+	}
+	Mem_Free (data);
+	JSON_Free (json);
+}
+
+/*
+===============
 Draw_LoadPics -- johnfitz
 ===============
 */
@@ -488,6 +636,8 @@ static void Draw_LoadPics (void)
 
 	draw_disc = Draw_PicFromWad ("disc");
 	draw_backtile = Draw_PicFromWad ("backtile");
+
+	Draw_LoadUIFont ();
 }
 
 /*
@@ -966,6 +1116,27 @@ void Draw_SubPicLinearBlend (
 	Draw_SubPicInternal (cbx, x, y, w, h, pic, s1, t1, s2, t2, rgb, alpha, true, true);
 }
 
+void Draw_UITexture (cb_context_t *cbx, gltexture_t *texture, float x, float y, float w, float h, const float *clip)
+{
+	if (!texture || !(w > 0) || !(h > 0) || !texture->width || !texture->height) return;
+	/* As large as fits the rectangle without changing the texture's
+	 * proportions, in the middle of it. */
+	const float fit = q_min (w / (float)texture->width, h / (float)texture->height);
+	const float fitted_w = (float)texture->width * fit, fitted_h = (float)texture->height * fit;
+	x += (w - fitted_w) * 0.5f; y += (h - fitted_h) * 0.5f; w = fitted_w; h = fitted_h;
+	/* The part of that inside clip, and the same part of the texture. */
+	float left = x, top = y, right = x + w, bottom = y + h;
+	if (clip)
+	{
+		left = q_max (left, clip[0]); top = q_max (top, clip[1]);
+		right = q_min (right, clip[0] + clip[2]); bottom = q_min (bottom, clip[1] + clip[3]);
+	}
+	if (!(right > left) || !(bottom > top)) return;
+	struct { int width, height; glpic_t gl; } picture = {(int)texture->width, (int)texture->height, {texture, 0, 0, 1, 1}};
+	Draw_SubPicInternal (cbx, left, top, right - left, bottom - top, (qpic_t *)&picture, (left - x) / w, (top - y) / h, (right - left) / w, (bottom - top) / h,
+		NULL, 1, true, false);
+}
+
 /*
 =============
 Draw_TransPicTranslate -- johnfitz -- rewritten to use texmgr to do translation
@@ -1144,10 +1315,8 @@ void Draw_EditorClearDepth (cb_context_t *cbx)
 	vkCmdClearAttachments (cbx->cb, 1, &attachment, 1, &rect);
 }
 
-void Draw_EditorPolygonDepth (cb_context_t *cbx, const float (*xyz)[3], int count, int color, float alpha, qboolean depth_write)
+static void Draw_EditorPolygonBytes (cb_context_t *cbx, const float (*xyz)[3], int count, const byte rgb[3], float alpha, qboolean depth_write)
 {
-	if (count < 3 || count > 128 || color < 0 || color > 255) return;
-	const byte *pal = (const byte *)d_8to24table;
 	const int num_vertices = (count - 2) * 3;
 	float area = 0;
 	for (int i = 0; i < count; ++i)
@@ -1166,13 +1335,189 @@ void Draw_EditorPolygonDepth (cb_context_t *cbx, const float (*xyz)[3], int coun
 			v->position[1] = xyz[indices[j]][1];
 			/* CANVAS_DEFAULT maps z to -z/99999; preserve normalized depth. */
 			v->position[2] = -99999.0f * CLAMP (0.0f, xyz[indices[j]][2], 1.0f);
-			v->color[0] = pal[color * 4]; v->color[1] = pal[color * 4 + 1]; v->color[2] = pal[color * 4 + 2];
+			v->color[0] = rgb[0]; v->color[1] = rgb[1]; v->color[2] = rgb[2];
 			v->color[3] = CLAMP (0, alpha * draw_opacity, 1) * 255;
 		}
 	}
 	vkCmdBindVertexBuffers (cbx->cb, 0, 1, &buffer, &offset);
 	R_BindGraphicsPipeline (cbx, depth_write ? PIPELINE_EDITOR_DEPTH : PIPELINE_EDITOR_DEPTH_READ);
 	vkCmdDraw (cbx->cb, num_vertices, 1, 0, 0);
+}
+void Draw_EditorPolygonDepth (cb_context_t *cbx, const float (*xyz)[3], int count, int color, float alpha, qboolean depth_write)
+{
+	if (count < 3 || count > 128 || color < 0 || color > 255) return;
+	Draw_EditorPolygonBytes (cbx, xyz, count, (const byte *)d_8to24table + color * 4, alpha, depth_write);
+}
+/* The same with a colour of its own rather than one from the palette, which
+ * has no green to speak of. rgba components are 0 to 1. */
+void Draw_EditorPolygonColor (cb_context_t *cbx, const float (*xyz)[3], int count, const float rgba[4], qboolean depth_write)
+{
+	if (count < 3 || count > 128) return;
+	const byte rgb[3] = {(byte)(CLAMP (0, rgba[0], 1) * 255), (byte)(CLAMP (0, rgba[1], 1) * 255), (byte)(CLAMP (0, rgba[2], 1) * 255)};
+	Draw_EditorPolygonBytes (cbx, xyz, count, rgb, rgba[3], depth_write);
+}
+
+/*
+================
+Draw_EditorWorldBegin / Draw_EditorWorldPolygon / Draw_EditorWorldEnd
+
+The editor's world faces with their materials. Unlike the flat polygons
+above, these are given in world coordinates and projected by the GPU, which
+is what makes a texture keep its shape on a face seen at an angle. projection
+is one of EditorModelPreview's, whose depth agrees with the flat polygons';
+rect is the scene's left, top, right and bottom in the window. st is in
+repeats of the texture, and rgb shades it.
+================
+*/
+void Draw_EditorWorldBegin (cb_context_t *cbx, const float projection[16], const int rect[4])
+{
+	const VkRect2D scissor = {{rect[0], rect[1]}, {rect[2] - rect[0], rect[3] - rect[1]}};
+	const float	   no_fog[4] = {0, 0, 0, 0};
+	R_BindGraphicsPipeline (cbx, PIPELINE_EDITOR_TEXTURED);
+	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), projection);
+	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 16 * sizeof (float), 4 * sizeof (float), no_fog);
+	vkCmdSetScissor (cbx->cb, 0, 1, &scissor);
+}
+void Draw_EditorWorldPolygon (cb_context_t *cbx, gltexture_t *texture, const float (*xyz)[3], const float (*st)[2], int count, const float rgb[3])
+{
+	if (!texture || count < 3 || count > 128) return;
+	const int	   num_vertices = (count - 2) * 3;
+	VkBuffer	   buffer;
+	VkDeviceSize   offset;
+	basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (num_vertices * sizeof (*vertices), &buffer, &offset);
+	for (int i = 0; i < count - 2; ++i)
+	{
+		const int indices[3] = {0, i + 1, i + 2};
+		for (int j = 0; j < 3; ++j)
+		{
+			basicvertex_t *v = &vertices[i * 3 + j];
+			for (int k = 0; k < 3; ++k)
+			{
+				v->position[k] = xyz[indices[j]][k];
+				v->color[k] = (byte)(CLAMP (0.0f, rgb[k], 1.0f) * 255);
+			}
+			v->texcoord[0] = st[indices[j]][0];
+			v->texcoord[1] = st[indices[j]][1];
+			v->color[3] = 255;
+		}
+	}
+	R_BindGraphicsPipeline (cbx, PIPELINE_EDITOR_TEXTURED);
+	vkCmdBindVertexBuffers (cbx->cb, 0, 1, &buffer, &offset);
+	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.basic_pipeline_layout.handle, 0, 1, &texture->descriptor_set, 0, NULL);
+	vkCmdDraw (cbx->cb, num_vertices, 1, 0, 0);
+}
+void Draw_EditorWorldEnd (cb_context_t *cbx)
+{
+	const VkRect2D full = {{0, 0}, {glwidth, glheight}};
+	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
+	cbx->current_canvas = CANVAS_NONE;
+	GL_SetCanvas (cbx, CANVAS_DEFAULT);
+	vkCmdSetScissor (cbx->cb, 0, 1, &full);
+}
+
+/*
+================
+Draw_UIFontLoaded / Draw_UILineHeight / Draw_UITextWidth / Draw_UIText
+
+size is the em height in pixels; the line box is Draw_UILineHeight tall and
+(x, y) is its top-left corner. clip is {x, y, width, height} or NULL.
+================
+*/
+qboolean Draw_UIFontLoaded (void)
+{
+	return ui_font != NULL;
+}
+
+static float Draw_UIFallbackScale (float size)
+{
+	return q_max (1.0f, floorf (size / UI_FONT_CONCHARS_EM + 0.5f));
+}
+
+float Draw_UILineHeight (float size)
+{
+	if (ui_font)
+		return UIFont_LineHeight (ui_font, size);
+	return CHARACTER_SIZE * Draw_UIFallbackScale (size);
+}
+
+float Draw_UITextWidth (const char *text, size_t length, float size)
+{
+	if (!text || !length)
+		return 0;
+	if (ui_font)
+		return UIFont_TextWidth (ui_font, text, length, size);
+	size_t glyphs = 0;
+	for (size_t i = 0; i < length; ++i)
+		if (((unsigned char)text[i] & 0xc0) != 0x80)
+			++glyphs;
+	return (float)glyphs * CHARACTER_SIZE * Draw_UIFallbackScale (size);
+}
+
+void Draw_UIText (cb_context_t *cbx, float x, float y, float size, const char *text, const float *clip, float r, float g, float b, float a)
+{
+	if (!text || !*text || !(size > 0))
+		return;
+	const size_t length = strlen (text);
+	if (!ui_font)
+	{
+		/* Fixed-width conchars; a glyph is drawn only when it fits the clip. */
+		const float scale = Draw_UIFallbackScale (size), cell = CHARACTER_SIZE * scale;
+		GL_SetCanvasColor (r, g, b, a);
+		for (const unsigned char *p = (const unsigned char *)text; *p; x += cell)
+		{
+			char glyph[2] = {(char)*p++, 0};
+			if ((unsigned char)glyph[0] >= 0x80)
+			{
+				while ((*p & 0xc0) == 0x80)
+					++p;
+				glyph[0] = '?';
+			}
+			if (glyph[0] != ' ' && (!clip || (x >= clip[0] && x + cell <= clip[0] + clip[2] && y >= clip[1] && y + cell <= clip[1] + clip[3])))
+				Draw_String_Scaled (cbx, x, y, glyph, scale);
+		}
+		GL_SetCanvasColor (1, 1, 1, 1);
+		return;
+	}
+
+	ui_font_quad_t quads[UI_FONT_MAX_QUADS];
+	size_t		   count = UIFont_Layout (ui_font, text, length, size, x, y, clip, quads, UI_FONT_MAX_QUADS);
+	if (!count)
+		return;
+	count = q_min (count, (size_t)UI_FONT_MAX_QUADS);
+
+	const byte color[4] = {
+		(byte)(CLAMP (0.0f, r, 1.0f) * 255.0f), (byte)(CLAMP (0.0f, g, 1.0f) * 255.0f), (byte)(CLAMP (0.0f, b, 1.0f) * 255.0f),
+		(byte)(CLAMP (0.0f, a, 1.0f) * draw_opacity * 255.0f)};
+	VkBuffer	   buffer;
+	VkDeviceSize   buffer_offset;
+	basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (count * 6 * sizeof (*vertices), &buffer, &buffer_offset);
+	for (size_t i = 0; i < count; ++i)
+	{
+		const ui_font_quad_t *q = &quads[i];
+		const float corners[4][4] = {{q->x0, q->y0, q->s0, q->t0}, {q->x1, q->y0, q->s1, q->t0}, {q->x1, q->y1, q->s1, q->t1}, {q->x0, q->y1, q->s0, q->t1}};
+		static const int order[6] = {0, 1, 2, 2, 3, 0};
+		for (int j = 0; j < 6; ++j)
+		{
+			basicvertex_t *v = &vertices[i * 6 + j];
+			v->position[0] = corners[order[j]][0];
+			v->position[1] = corners[order[j]][1];
+			v->position[2] = 0.0f;
+			v->texcoord[0] = corners[order[j]][2];
+			v->texcoord[1] = corners[order[j]][3];
+			memcpy (v->color, color, sizeof (color));
+		}
+	}
+
+	/* The basic layout keeps fog in the four floats after the matrix, zero
+	 * while 2D is drawn. The distance-field shader reads its range there. */
+	const float range[4] = {UIFont_Metrics (ui_font)->distance_range, 0.0f, 0.0f, 0.0f}, no_fog[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_MSDF_BLEND);
+	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 16 * sizeof (float), 4 * sizeof (float), range);
+	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &buffer_offset);
+	vulkan_globals.vk_cmd_bind_descriptor_sets (
+		cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.basic_pipeline_layout.handle, 0, 1, &ui_font_texture->descriptor_set, 0, NULL);
+	vulkan_globals.vk_cmd_draw (cbx->cb, (uint32_t)(count * 6), 1, 0, 0);
+	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 16 * sizeof (float), 4 * sizeof (float), no_fog);
 }
 
 /*

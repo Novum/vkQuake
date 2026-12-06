@@ -50,7 +50,12 @@ typedef struct
 	/* Emissive area lights: tangent U and half-width; direction_cone.xyz is
 	 * surface normal and direction_cone.w is half-height. Compiler-style map
 	 * lights use x=angle sensitivity, y=inner cone cosine, z=1 marker. KEX
-	 * map lights use x/y for camera-distance fade start/end. */
+	 * map lights use x/y for camera-distance fade start/end. Every other
+	 * light than an emissive one has in w its size as a source of shadows,
+	 * where the map gives it one: above zero the size (a radius in world
+	 * units for a point or spot light, an angular radius in radians for the
+	 * sun), below zero none, so that its shadows are hard, and zero for the
+	 * renderer's setting. */
 	float area_axis[4];
 } radiance_light_t;
 
@@ -74,13 +79,42 @@ enum
 	RADIANCE_MATERIAL_EMISSION_TEXTURE = 2u
 };
 
-/* std430 material record and std140 per-dispatch light parameters. Texture
- * layer numbers address a host-built 2D array; see radiance_lighting.glsl. */
+/* Material atlas pages. Each page is a separate 2D array image bounded by
+ * VkPhysicalDeviceLimits::maxImageArrayLayers, so total capacity is
+ * RC_ATLAS_PAGES * maxImageArrayLayers rather than a single image's limit.
+ * The page and its page-local layer are packed into one 32-bit layer word:
+ * the high 16 bits hold the page, the low 16 the layer. This keeps the
+ * std430 record layout unchanged. Must match RC_ATLAS_PAGES in
+ * radiance_lighting.glsl and RC_CASCADE_COUNT (5). */
+#define RC_ATLAS_PAGES 5u
+/* Bindless radiance material textures: one sampler slot per material id. Must
+ * match RC_BINDLESS_MATERIALS in radiance_lighting.glsl. Only used when the
+ * device supports descriptor indexing; requires
+ * maxPerStageDescriptorUpdateAfterBindSamplers >= 2 * this. */
+#define RC_BINDLESS_MATERIALS 4096u
+#define RADIANCE_ATLAS_PAGE_SHIFT 16u
+#define RADIANCE_ATLAS_LAYER_MASK 0xffffu
+static inline uint32_t Radiance_AtlasPack (uint32_t page, uint32_t layer)
+{
+	return (page << RADIANCE_ATLAS_PAGE_SHIFT) | (layer & RADIANCE_ATLAS_LAYER_MASK);
+}
+static inline uint32_t Radiance_AtlasPage (uint32_t packed)
+{
+	return packed >> RADIANCE_ATLAS_PAGE_SHIFT;
+}
+static inline uint32_t Radiance_AtlasLayer (uint32_t packed)
+{
+	return packed & RADIANCE_ATLAS_LAYER_MASK;
+}
+
+/* std430 material record and std140 per-dispatch light parameters. The
+ * albedo/emission layer words address a host-built multi-page 2D array; see
+ * radiance_lighting.glsl. */
 typedef struct
 {
 	float albedo_alpha[4];
 	float emission[4];
-	uint32_t layers_flags[4];
+	uint32_t layers_flags[4]; /* packed (page<<16|layer), packed emission, flags, transmission */
 	/* Packed atlas x, y, width, height, in texels. */
 	uint32_t albedo_rect[4], emission_rect[4];
 } radiance_material_t;
@@ -98,6 +132,12 @@ typedef struct
 	float receiver_filter[4]; /* indirect strength, checker, texture mode, shadow-filter world radius */
 	float shadow_parameters[4]; /* receiver-only: enabled, finite radius, sun angular radius in radians, all-light filter strength */
 	float gi_parameters[4]; /* x: GI lookup offset along the normal, as a fraction of probe spacing; y: liquid shadow filter scale; zw: liquid token range */
+	float ambient_parameters[4]; /* x: sky-ambient gain for indirect light; yzw: unused */
+	float reflection_parameters[4]; /* x: opacity of the probe reflection, 0..1 */
+	float specular_parameters[4]; /* x: soft specular shadow samples */
+	/* Split Radiance Cascades only: x is the split probe spacing the receiver
+	 * filter measures its blur in, y the blur strength (0: blur off). */
+	float split_parameters[4];
 } radiance_lighting_parameters_t;
 
 typedef struct
@@ -149,12 +189,20 @@ typedef struct
 	float sky_upper[4];
 	float sky_lower[4];
 	bool sky_authored; /* any explicit sunlight intensity, including zero */
+	/* The largest size the map gives a point or spot light as a source of
+	 * shadows, in world units; zero when it gives none. */
+	float largest_light_size;
 } radiance_light_parse_stats_t;
 
 /* Apply a low-energy sky texture fallback only when no sun/sky intensity
  * was authored and sky portal geometry exists. Color is linear RGB. */
 bool Radiance_ApplySkyFallback (const radiance_light_parse_stats_t *stats, bool has_portal,
 	const float color[3], float gain, float upper[4]);
+/* The same, and then `boost` times as bright: the sky's own setting, which
+ * is not held to the most a sky's texture gives. False, and `upper` left as
+ * it was, where the first would be or for a boost that is no number. */
+bool Radiance_ApplyBoostedSkyFallback (const radiance_light_parse_stats_t *stats, bool has_portal,
+    const float color[3], float gain, float boost, float upper[4]);
 
 /* Sky-field cache key includes whether misses return environment radiance. */
 bool Radiance_SkyLightingChanged (const float previous[8], bool previous_portals_only,

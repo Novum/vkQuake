@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+// Shaders/volume_cloud.inc, looked up through from every point of a picture:
+// what the sky's shader does for each point of the sky, with ground below
+// the horizon.
+#define CLOUD_CELLS_SET	  0
+#define CLOUD_CURLS_SET	  1
+#define CLOUD_UNIFORM_SET 3
+#include "volume_cloud.inc"
+
+layout (local_size_x = 8, local_size_y = 8) in;
+
+layout (set = 2, binding = 0) buffer Picture
+{
+	vec4 points[];
+}
+picture;
+
+layout (push_constant) uniform Push
+{
+	vec4  right;   // the eye's right, scaled to half the picture's width
+	vec4  above;   // its up, scaled to half the picture's height
+	vec4  forward; // which way it looks
+	ivec2 size;
+}
+push;
+
+void main ()
+{
+	const ivec2 at = ivec2 (gl_GlobalInvocationID.xy);
+	if (any (greaterThanEqual (at, push.size))) return;
+	const vec2	screen = (vec2 (at) + 0.5) / vec2 (push.size) * 2.0 - 1.0;
+	const vec3	sight = normalize (push.forward.xyz + push.right.xyz * screen.x - push.above.xyz * screen.y);
+	const float shift = fract (52.9829189 * fract (dot (vec2 (at) + 0.5, vec2 (0.06711056, 0.00583715))));
+	const vec4	seen = cloud_march (sight, shift);
+	const vec3	behind = sight.z > 0.0 ? cloud_sky (sight) : vec3 (0.03, 0.03, 0.035);
+	picture.points[at.y * push.size.x + at.x] = vec4 (behind * (1.0 - seen.a) + seen.rgb, seen.a);
+}

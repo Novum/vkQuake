@@ -9,8 +9,19 @@
 typedef struct
 {
 	size_t max_map_lights, max_lights, max_grid_cells, max_grid_indices, max_atlas_bytes;
-	uint32_t max_atlas_dimension, max_atlas_layers;
+	uint32_t max_atlas_dimension;
+	/* Per-page atlas layer budgets, each bounded by
+	 * VkPhysicalDeviceLimits::maxImageArrayLayers. */
+	uint32_t max_atlas_layers[RC_ATLAS_PAGES];
 } radiance_coordinator_limits_t;
+
+/* Grid entries may carry RADIANCE_GRID_HIDDEN: the light certainly reaches no
+ * receiver in that cell (shaders skip its shadow rays but still score it).
+ * A filter marks entries after each grid build and sets hidden[i] for every
+ * light it marked anywhere; such a light moving forces a rebuild. */
+#define RADIANCE_GRID_HIDDEN 0x80000000u
+typedef void (*radiance_grid_filter_fn) (void *user, const radiance_light_grid_t *grid,
+	const radiance_light_t *lights, size_t light_count, const uint32_t *offsets, uint32_t *indices, uint8_t *hidden);
 
 typedef struct
 {
@@ -36,8 +47,14 @@ typedef struct
 	uint64_t grid_revision;
 	uint64_t atlas_revision;
 	float point_gain, emissive_gain, spot_softness;
+	float world_gain; /* what the map's own light is multiplied by: lights a game makes as it runs are not */
+	float sky_gain;	  /* what the light of the map's sky is multiplied by, besides: both halves of it */
 	bool map_loaded, atlas_valid, grid_valid, cooperative, view_origin_valid;
 	float view_origin[3];
+	radiance_grid_filter_fn grid_filter;
+	void *grid_filter_user;
+	uint64_t grid_filter_generation, cached_filter_generation;
+	uint8_t *grid_hidden; /* per frame light, max_lights entries */
 } radiance_coordinator_t;
 
 /* Init/Clear and all calls are serial with texture/map destruction. Clearing
@@ -51,6 +68,12 @@ bool RadianceCoordinator_InitLights (radiance_coordinator_t *coordinator,
 /* Independent category gains. Zero disables that category; positive finite
  * values preserve the incoming source color and attenuation. */
 bool RadianceCoordinator_SetGains (radiance_coordinator_t *coordinator, float point_gain, float emissive_gain);
+/* How bright the map itself is: its lights, its lit surfaces and textures,
+ * and its sky are multiplied by this. Dynamic lights are left as they are,
+ * so a dark map is still lit by a flashlight. */
+bool RadianceCoordinator_SetWorldGain (radiance_coordinator_t *coordinator, float world_gain);
+/* The light of the sky, above and below, is multiplied by this as well as by the map's. Not a sun, which is a light. */
+bool RadianceCoordinator_SetSkyGain (radiance_coordinator_t *coordinator, float sky_gain);
 /* 0 preserves compiler hard-cone behavior; 1 uses the widest soft ramp. */
 bool RadianceCoordinator_SetSpotSoftness (radiance_coordinator_t *coordinator, float softness);
 /* KEX dynamiclight spawnflags depend on the current client game mode. */
@@ -58,6 +81,10 @@ void RadianceCoordinator_SetCooperative (radiance_coordinator_t *coordinator, bo
 /* A missing/invalid view preserves map lights at their authored strength. */
 void RadianceCoordinator_SetViewOrigin (radiance_coordinator_t *coordinator, const float origin[3]);
 void RadianceCoordinator_Clear (radiance_coordinator_t *coordinator);
+/* Install or remove (NULL) the grid filter. Change generation whenever the
+ * filter's own inputs change; the next Prepare then rebuilds the grid. */
+void RadianceCoordinator_SetGridFilter (radiance_coordinator_t *coordinator, radiance_grid_filter_fn filter,
+	void *user, uint64_t generation);
 /* Invalid map, allocation failure, or truncation leaves this map unloaded.
  * Use the active worldmodel->entities, including loaded external .ent files. */
 bool RadianceCoordinator_LoadMap (radiance_coordinator_t *coordinator, const char *entities, size_t length);

@@ -40,6 +40,7 @@ static radiance_grid_key_t RadianceCoordinator_GridKey (const radiance_light_t *
 static bool RadianceCoordinator_GridMatches (const radiance_coordinator_t *c, const radiance_light_grid_t *grid)
 {
 	if (!c->grid_valid || c->cached_key_count != c->frame_count || c->cached_index_count > c->limits.max_grid_indices ||
+		c->cached_filter_generation != (c->grid_filter ? c->grid_filter_generation : 0) ||
 		memcmp (c->cached_grid.origin, grid->origin, sizeof (grid->origin)) ||
 		memcmp (c->cached_grid.cell_size, grid->cell_size, sizeof (grid->cell_size)) ||
 		memcmp (c->cached_grid.dimensions, grid->dimensions, sizeof (grid->dimensions))) return false;
@@ -87,11 +88,13 @@ bool RadianceCoordinator_InitLights (radiance_coordinator_t *c, const radiance_c
 		limits->max_lights > SIZE_MAX / sizeof (radiance_light_t) || !limits->max_grid_cells) return false;
 	memset (c, 0, sizeof (*c));
 	c->limits = *limits;
-	c->point_gain = 1.0f; c->emissive_gain = 1.0f;
+	c->point_gain = 1.0f; c->emissive_gain = 1.0f; c->world_gain = 1.0f; c->sky_gain = 1.0f;
 	RadianceQuakeMaterials_Init (&c->materials);
 	c->frame_lights = malloc (limits->max_lights * sizeof (*c->frame_lights));
 	c->grid_keys = malloc (limits->max_lights * sizeof (radiance_grid_key_t));
-	if (!c->frame_lights || !c->grid_keys) { free (c->frame_lights); free (c->grid_keys); memset (c, 0, sizeof (*c)); return false; }
+	c->grid_hidden = calloc (limits->max_lights, 1);
+	if (!c->frame_lights || !c->grid_keys || !c->grid_hidden)
+	{ free (c->frame_lights); free (c->grid_keys); free (c->grid_hidden); memset (c, 0, sizeof (*c)); return false; }
 	return true;
 }
 
@@ -99,6 +102,20 @@ bool RadianceCoordinator_SetGains (radiance_coordinator_t *c, float point_gain, 
 {
 	if (!c || !c->frame_lights || !isfinite(point_gain) || point_gain < 0 || !isfinite(emissive_gain) || emissive_gain < 0) return false;
 	c->point_gain=point_gain; c->emissive_gain=emissive_gain; return true;
+}
+
+bool RadianceCoordinator_SetWorldGain (radiance_coordinator_t *c, float world_gain)
+{
+	if (!c || !c->frame_lights || !isfinite (world_gain) || world_gain < 0) return false;
+	c->world_gain = world_gain;
+	return true;
+}
+
+bool RadianceCoordinator_SetSkyGain (radiance_coordinator_t *c, float sky_gain)
+{
+	if (!c || !c->frame_lights || !isfinite (sky_gain) || sky_gain < 0) return false;
+	c->sky_gain = sky_gain;
+	return true;
 }
 
 bool RadianceCoordinator_SetSpotSoftness (radiance_coordinator_t *c, float softness)
@@ -123,7 +140,7 @@ void RadianceCoordinator_SetViewOrigin (radiance_coordinator_t *c, const float o
 bool RadianceCoordinator_Init (radiance_coordinator_t *c, radiance_gpu_inputs_t *gpu,
 	const radiance_coordinator_limits_t *limits)
 {
-	if (!gpu || !limits || !limits->max_atlas_dimension || !limits->max_atlas_layers || !limits->max_atlas_bytes ||
+	if (!gpu || !limits || !limits->max_atlas_dimension || !limits->max_atlas_layers[0] || !limits->max_atlas_bytes ||
 		!RadianceCoordinator_InitLights (c, limits)) return false;
 	c->gpu = gpu;
 	return true;
@@ -133,7 +150,7 @@ void RadianceCoordinator_Clear (radiance_coordinator_t *c)
 {
 	if (!c) return;
 	RadianceCoordinator_ResetMap (c);
-	free (c->frame_lights); free (c->grid_offsets); free (c->grid_indices); free (c->grid_keys);
+	free (c->frame_lights); free (c->grid_offsets); free (c->grid_indices); free (c->grid_keys); free (c->grid_hidden);
 	memset (c, 0, sizeof (*c));
 }
 
@@ -366,6 +383,13 @@ static bool RadianceCoordinator_Reserve (uint32_t **ptr, size_t *capacity, size_
 	return true;
 }
 
+void RadianceCoordinator_SetGridFilter (radiance_coordinator_t *c, radiance_grid_filter_fn filter, void *user, uint64_t generation)
+{
+	if (!c) return;
+	if (c->grid_filter != filter || c->grid_filter_user != user || c->grid_filter_generation != generation) c->grid_valid = false;
+	c->grid_filter = filter; c->grid_filter_user = user; c->grid_filter_generation = generation;
+}
+
 bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 	const int *styles, size_t style_count, const dlight_t *dynamic_lights, size_t dynamic_count,
 	double time, const radiance_light_grid_t *grid, const radiance_light_t *emitters, size_t emitter_count,
@@ -395,6 +419,7 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 			}
 		}
 		Radiance_ApplyDefaultSpotSoftness (&c->frame_lights[i], c->spot_softness);
+		c->frame_lights[i].color_intensity[3] *= c->world_gain;
 	}
 	if (c->surface_template_count && (!c->surface_static_valid || !c->surface_dynamic_valid)) return false;
 	if (c->surface_static_count > c->limits.max_lights - c->frame_count ||
@@ -407,6 +432,7 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 		{
 			c->frame_lights[c->frame_count] = Radiance_ApplyLightstyle (&source[i], styles, style_count);
 			Radiance_ApplyDefaultSpotSoftness (&c->frame_lights[c->frame_count], c->spot_softness);
+			c->frame_lights[c->frame_count].color_intensity[3] *= c->world_gain;
 			++c->frame_count;
 		}
 	}
@@ -429,7 +455,8 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 	for (size_t i=0; i<emitter_count; ++i)
 	{
 		if (emitters[i].metadata[0] != RADIANCE_LIGHT_EMISSIVE || !(emitters[i].metadata[2] & RADIANCE_LIGHT_SOURCE_TEXTURE)) return false;
-		c->frame_lights[c->frame_count++] = emitters[i];
+		c->frame_lights[c->frame_count] = emitters[i];
+		c->frame_lights[c->frame_count++].color_intensity[3] *= c->world_gain;
 	}
 	size_t cells = 1;
 	for (int axis = 0; axis < 3; ++axis)
@@ -439,7 +466,35 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 	}
 	if (cells >= UINT32_MAX || !RadianceCoordinator_Reserve (&c->grid_offsets, &c->offset_capacity, cells + 1)) return false;
 	radiance_light_grid_stats_t stats = {0};
-	if (RadianceCoordinator_GridMatches (c, grid)) stats.required_indices = c->cached_index_count;
+	if (RadianceCoordinator_GridMatches (c, grid))
+	{
+		stats.required_indices = c->cached_index_count;
+		/* Hidden marks depend only on where shadow rays end: the position and,
+		 * for emitters, the rectangle. A marked light that moved within its
+		 * cells loses its marks instead of forcing a rebuild. */
+		const radiance_grid_key_t *keys = c->grid_keys;
+		bool unhide = false;
+		for (size_t i = 0; i < c->frame_count; ++i)
+		{
+			if (!c->grid_hidden[i]) continue;
+			radiance_grid_key_t key = RadianceCoordinator_GridKey (&c->frame_lights[i]);
+			if (!memcmp (keys[i].position_radius, key.position_radius, 3 * sizeof (float)) &&
+				!memcmp (keys[i].direction_cone, key.direction_cone, sizeof (key.direction_cone)) &&
+				!memcmp (&keys[i].width, &key.width, sizeof (key.width)) && keys[i].type == key.type) continue;
+			c->grid_hidden[i] = 2; unhide = true;
+		}
+		if (unhide)
+		{
+			for (size_t j = 0; j < c->cached_index_count; ++j)
+			{
+				uint32_t light = c->grid_indices[j] & ~RADIANCE_GRID_HIDDEN;
+				if ((c->grid_indices[j] & RADIANCE_GRID_HIDDEN) && light < c->frame_count && c->grid_hidden[light] == 2)
+					c->grid_indices[j] = light;
+			}
+			for (size_t i = 0; i < c->frame_count; ++i) if (c->grid_hidden[i] == 2) c->grid_hidden[i] = 0;
+			c->grid_revision = RadianceCoordinator_NextGridRevision ();
+		}
+	}
 	else
 	{
 		c->grid_valid = false;
@@ -456,6 +511,10 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 				!Radiance_BuildLightGrid (grid, c->frame_lights, c->frame_count, c->grid_offsets,
 					c->offset_capacity, c->grid_indices, c->index_capacity, &stats)) return false;
 		}
+		memset (c->grid_hidden, 0, c->frame_count);
+		if (c->grid_filter)
+			c->grid_filter (c->grid_filter_user, grid, c->frame_lights, c->frame_count, c->grid_offsets, c->grid_indices, c->grid_hidden);
+		c->cached_filter_generation = c->grid_filter ? c->grid_filter_generation : 0;
 		radiance_grid_key_t *keys = c->grid_keys;
 		for (size_t i = 0; i < c->frame_count; ++i) keys[i] = RadianceCoordinator_GridKey (&c->frame_lights[i]);
 		c->cached_grid = *grid; c->cached_key_count = c->frame_count; c->cached_index_count = stats.required_indices;
@@ -472,6 +531,9 @@ bool RadianceCoordinator_PrepareLightsWithEmitters (radiance_coordinator_t *c,
 	snapshot->parameters.grid_inv_cell_size[3] = c->emissive_gain;
 	memcpy (snapshot->parameters.sky_radiance, c->map_stats.sky_upper, sizeof (c->map_stats.sky_upper));
 	memcpy (snapshot->parameters.ground_radiance, c->map_stats.sky_lower, sizeof (c->map_stats.sky_lower));
+	/* The sky is the map's light, and has a setting of its own besides. */
+	snapshot->parameters.sky_radiance[3] *= c->world_gain * c->sky_gain;
+	snapshot->parameters.ground_radiance[3] *= c->world_gain * c->sky_gain;
 	for (int axis = 0; axis < 3; ++axis)
 	{
 		snapshot->parameters.grid_origin[axis] = grid->origin[axis];
@@ -501,13 +563,17 @@ bool RadianceCoordinator_Prepare (radiance_coordinator_t *c, uint32_t frame,
 	if (!c->atlas_valid || revision != c->atlas_revision)
 	{
 		if (!RadianceQuakeMaterials_BuildAtlas (&c->materials, &c->atlas, c->limits.max_atlas_dimension,
-			c->limits.max_atlas_layers, c->limits.max_atlas_bytes)) { c->atlas_valid = false; return false; }
+			c->limits.max_atlas_layers, true, c->limits.max_atlas_bytes)) { c->atlas_valid = false; return false; }
 		c->atlas_revision = revision; c->atlas_valid = true;
 	}
 	if (c->atlas.material_count > UINT32_MAX) return false;
 	snapshot.materials = c->atlas.materials; snapshot.material_count = c->atlas.material_count;
 	snapshot.atlas_rgba = c->atlas.rgba; snapshot.atlas_width = c->atlas.width;
 	snapshot.atlas_height = c->atlas.height; snapshot.atlas_layers = c->atlas.layers;
+	for (uint32_t p = 0; p < RC_ATLAS_PAGES; ++p) snapshot.atlas_page_layers[p] = c->atlas.page_layers[p];
+	snapshot.atlas_compressed = c->atlas.compressed;
+	/* The coordinator path does not use bindless views. */
+	snapshot.bindless_albedo = NULL; snapshot.bindless_emission = NULL; snapshot.bindless_count = 0;
 	snapshot.parameters.counts[1] = (uint32_t)c->atlas.material_count;
 	snapshot.parameters.counts[2] = c->atlas.layers;
 	return RadianceInputs_Update (c->gpu, frame, &snapshot);

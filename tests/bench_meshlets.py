@@ -173,6 +173,7 @@ class Engine:
                         XDG_DATA_HOME=str(work / "xdg"), XDG_CONFIG_HOME=str(work / "config"))
         self.log = (work / "output.log").open("wb")
         self.serial = 0
+        self.seed_pipeline_cache()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as port_socket:
             port_socket.bind(("127.0.0.1", 0))
             port = port_socket.getsockname()[1]
@@ -187,6 +188,32 @@ class Engine:
                                         pass_fds=(self.read_fd,), stdin=subprocess.DEVNULL)
         # SDL_GetPrefPath(vkQuake) owns the log in this vkQuake revision.
         self.path = work / "xdg/vkQuake/qconsole.log"
+
+    # Without a cache each run compiles every pipeline before its first frame
+    # (~20 s on the RTX 4080). The cache only skips compilation; the compiled
+    # code is the same, so seeding it does not change measurements. Runs share
+    # one seed, refreshed after each clean exit. Empty variable disables it.
+    CACHE_NAME = "vulkan-pipeline-cache.bin"
+
+    def pipeline_cache_seed(self):
+        value = os.environ.get("QUIVER_HARNESS_PIPELINE_CACHE",
+                               str(Path.home() / ".cache/quiver/harness-pipeline-cache.bin"))
+        return Path(value) if value else None
+
+    def seed_pipeline_cache(self):
+        seed, target = self.pipeline_cache_seed(), self.work / self.CACHE_NAME
+        self.cache_seeded = bool(seed and seed.is_file() and not target.exists())
+        if self.cache_seeded:
+            shutil.copyfile(seed, target)
+
+    def save_pipeline_cache(self):
+        seed, saved = self.pipeline_cache_seed(), self.work / self.CACHE_NAME
+        if not seed or self.process.returncode != 0 or not saved.is_file() or not saved.stat().st_size:
+            return
+        seed.parent.mkdir(parents=True, exist_ok=True)
+        temporary = seed.with_name(f"{seed.name}.{os.getpid()}.tmp")
+        shutil.copyfile(saved, temporary)
+        temporary.replace(seed)
 
     def text(self):
         return self.path.read_text(errors="replace") if self.path.exists() else ""
@@ -293,6 +320,7 @@ class Engine:
         os.close(self.key)
         os.close(self.read_fd)
         self.log.close()
+        self.save_pipeline_cache()
 
 
 def delta(a, b):

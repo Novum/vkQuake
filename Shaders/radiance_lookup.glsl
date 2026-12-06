@@ -181,4 +181,57 @@ bool RC_SampleDiffuse (vec3 point, vec3 normal, out vec3 irradiance)
 {
 	return RC_SampleDiffuseMode (point, normal, 0.0, irradiance);
 }
+
+/* Incident radiance along one direction, from the probes around a point: a
+ * soft reflection of what the cascades see. Directions are interpolated
+ * bilinearly, and `coverage` is how much of the spatial/directional kernel
+ * actually had probes, so the caller can fade to ambient at the edges of the
+ * camera-centered grid instead of renormalizing a partial cell into a seam. */
+bool RC_SampleRadiance (vec3 point, vec3 direction, out vec3 radiance, out float coverage)
+{
+	radiance = vec3 (0.0);
+	coverage = 0.0;
+	RCCascade c = rcLevels[0];
+	if (c.meta.x == 0u || c.meta.y == 0u || c.origin_spacing.w <= 0.0) return false;
+	vec3 coord = (point - c.origin_spacing.xyz) / c.origin_spacing.w - vec3 (0.5);
+	if (any (lessThan (coord, vec3 (-0.5))) || any (greaterThan (coord, vec3 (float (c.meta.x) - 0.5)))) return false;
+	const ivec3 base = ivec3 (floor (coord));
+	const vec3  f = coord - vec3 (base);
+	const uint  side = max (c.meta.y, 1u);
+	/* Bilinear in the azimuth/elevation bin map, wrapping azimuth. */
+	const float u = fract (atan (direction.y, direction.x) / (2.0 * RC_PI) + 1.0);
+	const float v = clamp ((1.0 - direction.z) * 0.5, 0.0, 0.99999994);
+	const vec2  dcoord = vec2 (u, v) * float (side) - 0.5;
+	const ivec2 dbase = ivec2 (floor (dcoord));
+	const vec2  df = dcoord - vec2 (dbase);
+	vec3  sum = vec3 (0.0);
+	float total = 0.0;
+	for (uint i = 0u; i < 8u; ++i)
+	{
+		const uvec3 delta = uvec3 (i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u);
+		const vec3  w3 = mix (vec3 (1.0) - f, f, vec3 (delta));
+		const float weight = w3.x * w3.y * w3.z;
+		if (weight <= 0.0) continue;
+		const uvec3 cell = uvec3 (clamp (base + ivec3 (delta), ivec3 (0), ivec3 (c.meta.x) - ivec3 (1)));
+		const uint probeBase = RC_ReceiverProbeBase (c, cell);
+		if (probeBase == RC_ABSENT) continue;
+		for (int dy = 0; dy < 2; ++dy)
+			for (int dx = 0; dx < 2; ++dx)
+			{
+				int bx = (dbase.x + dx) % int (side);
+				if (bx < 0) bx += int (side);
+				const int by = clamp (dbase.y + dy, 0, int (side) - 1);
+				const float wd = (dx != 0 ? df.x : 1.0 - df.x) * (dy != 0 ? df.y : 1.0 - df.y);
+				const uint index = probeBase + uint (by) * side + uint (bx);
+				if (index >= rcMergedValid.length () || index >= rcMerged.length ()) continue;
+				if (rcMergedValid[index] == 0u) continue;
+				sum += rcMerged[index].rgb * (weight * wd);
+				total += weight * wd;
+			}
+	}
+	coverage = total;
+	if (total <= 0.0) return false;
+	radiance = sum / total;
+	return true;
+}
 #endif

@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 #ifndef TEST_RECEIVER
 #define RC_TRACE_WRITEONLY 1
