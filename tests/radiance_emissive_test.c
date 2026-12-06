@@ -122,8 +122,31 @@ static void solid_emitter_depth(void)
 	assert(stats.emitted_lights==1 && lights[0].metadata[3]==0);
 }
 
+/* A material that gives light of itself has no emission picture: its record's
+ * constant is the light, as RC_MaterialEmission reads it. A record with
+ * neither gives none. */
+static void constant_emission(void)
+{
+	rc_scene_triangle_t triangles[2]; triangle(&triangles[0],0,1); triangle(&triangles[1],64,2);
+	triangles[1].metadata[0]=1;
+	rc_scene_t scene={.triangles=triangles,.triangle_count=2};
+	radiance_material_t materials[2]={0};
+	materials[0].emission[0]=2; materials[0].emission[1]=1; materials[0].emission[2]=.5f; materials[0].emission[3]=1;
+	uint8_t pixel[4]={0};
+	radiance_material_atlas_t atlas={.materials=materials,.material_count=2,.rgba=pixel,.bytes=4,.width=1,.height=1,.layers=1};
+	radiance_light_t lights[2]; radiance_emissive_stats_t stats; bool changed; float camera[3]={0};
+	assert(Radiance_BuildEmissiveLights(&scene,&atlas,camera,lights,2,&stats,&changed));
+	assert(stats.emissive_surfaces==1 && stats.emitted_lights==1);
+	assert((triangles[0].metadata[1]&RC_SCENE_EMISSIVE_PROXY) && !(triangles[1].metadata[1]&RC_SCENE_EMISSIVE_PROXY));
+	/* Its colour against its brightest part; how much it gives, brightness 2 over 128 square units. */
+	assert(fabsf(lights[0].color_intensity[0]-1)<1e-6f && fabsf(lights[0].color_intensity[1]-.5f)<1e-6f &&
+		fabsf(lights[0].color_intensity[2]-.25f)<1e-6f);
+	assert(fabsf(lights[0].color_intensity[3]-2.0f*128/256)<1e-5f);
+}
+
 int main(void)
 {
+	constant_emission();
 	persistent_material_dependencies();
 	dynamic_line_emitters();
 	solid_emitter_depth();

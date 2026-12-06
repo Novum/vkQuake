@@ -26,6 +26,11 @@ typedef struct radiance_quake_materials_s
 /* Optional: the transmission word of a texture's material (layers_flags[3] of
  * its record; OpenPBR_TransmissionWord). NULL leaves every material opaque. */
 extern uint32_t (*radiance_quake_material_transmission) (const gltexture_t *texture);
+/* Optional: the light a texture's material gives of itself, linear RGB
+ * (OpenPBR_TextureEmission: emission_color times emission_luminance). It
+ * lights the scene where the material has no fullbright picture; a picture
+ * wins, as it always has. NULL: only pictures give light. */
+extern qboolean (*radiance_quake_material_emission) (const gltexture_t *texture, float emission[3]);
 
 void RadianceQuakeMaterials_Init (radiance_quake_materials_t *materials);
 void RadianceQuakeMaterials_Clear (radiance_quake_materials_t *materials);
@@ -41,7 +46,7 @@ uint32_t RadianceQuakeMaterials_Brush (const texture_t *texture, void *user);
 uint32_t RadianceQuakeMaterials_Alias (const entity_t *entity, uint32_t surface,
 	const gltexture_t *texture, const gltexture_t *fullbright, void *user);
 /* Changes when a brush animation, skin, texture reload, fullbright setting or
- * a material's transmission changes. A caller can avoid rebuilding unchanged CPU/GPU atlas snapshots. */
+ * a material's transmission or emission changes. A caller can avoid rebuilding unchanged CPU/GPU atlas snapshots. */
 uint64_t RadianceQuakeMaterials_Revision (const radiance_quake_materials_t *materials);
 /* Current albedo/emission images for bindless sampling; either may be NULL. */
 void RadianceQuakeMaterials_Views (const radiance_quake_material_t *entry,

@@ -36,12 +36,13 @@ Nor does a light nearer than 48 units to the eye.
 The surfaces that give light are of two kinds, found two ways:
 
 - Those the lighting has: textures with parts that are bright in the dark,
-  on the map and on models. With Radiance off there are none, and there are
-  no more than it keeps for a view, the brightest and nearest.
-- The faces of the map whose material gives light of itself: an OpenPBR
-  material with `emission_luminance`. The lighting knows nothing of these,
-  so the map's faces are gone over for them when the map is loaded and when
-  a material changes.
+  and materials that give light of themselves (an OpenPBR material with
+  `emission_luminance`), on the map and on models. With Radiance off there
+  are none, and there are no more than it keeps for a view, the brightest
+  and nearest.
+- With Radiance off, the faces of the map whose material gives light of
+  itself: the map's faces are gone over for them when the map is loaded and
+  when a material changes.
 
 A surface flares from its middle, and from the side it faces if it has one.
 How strongly goes by how much light it gives in all, its brightness times
@@ -117,8 +118,8 @@ light, the sun, a strong highlight. A lit wall is not.
   and most have nothing to be seen there.
 - A surface that gives light flares from one place, its middle, however
   large it is.
-- A material that gives light flares on the faces of the map only: not on
-  a door or a lift, nor on a model.
+- With Radiance off, a material that gives light flares on the faces of the
+  map only: not on a door or a lift, nor on a model.
 - There is no dirt on the lens.
 
 ## Tests

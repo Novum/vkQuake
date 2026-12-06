@@ -34,6 +34,39 @@ static uint32_t RadianceQuakeMaterials_Transmission (const gltexture_t *texture)
 	return texture && radiance_quake_material_transmission ? radiance_quake_material_transmission (texture) : 0;
 }
 
+qboolean (*radiance_quake_material_emission) (const gltexture_t *texture, float emission[3]);
+
+/* The light a material gives of itself, linear RGB; false and all zero for none. */
+static bool RadianceQuakeMaterials_Emission (const gltexture_t *texture, float emission[3])
+{
+	emission[0] = emission[1] = emission[2] = 0;
+	if (!texture || !radiance_quake_material_emission || !radiance_quake_material_emission (texture, emission))
+	{
+		emission[0] = emission[1] = emission[2] = 0;
+		return false;
+	}
+	for (int c = 0; c < 3; ++c)
+		if (!isfinite (emission[c]) || emission[c] < 0) emission[c] = 0;
+	return emission[0] > 0 || emission[1] > 0 || emission[2] > 0;
+}
+
+/* A material with no emission picture still gives light when its material
+ * says it does: the record carries that light as a constant, which the
+ * shaders (RC_MaterialEmission) and the emissive lights read where there is
+ * no picture. `color`, when given, receives the same light for the emissive
+ * lights. A picture keeps its record as it was. */
+static void RadianceQuakeMaterials_ApplyEmission (radiance_material_t *record, const gltexture_t *albedo, bool sky, double color[3])
+{
+	float emission[3];
+	if (sky || (record->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE) || !RadianceQuakeMaterials_Emission (albedo, emission)) return;
+	for (int c = 0; c < 3; ++c)
+	{
+		record->emission[c] = emission[c];
+		if (color) color[c] = emission[c];
+	}
+	record->emission[3] = 1;
+}
+
 static void RadianceQuakeMaterials_ClearAtlasCache (struct radiance_quake_atlas_cache_s *cache)
 {
 	if (cache) { free (cache->records); free (cache); }
@@ -195,6 +228,9 @@ uint64_t RadianceQuakeMaterials_Revision (const radiance_quake_materials_t *mate
 		hash = RadianceQuakeMaterials_TextureHash (hash, fullbright_enabled ? emission : NULL);
 		const uint32_t transmission = RadianceQuakeMaterials_Transmission (base);
 		hash = RadianceQuakeMaterials_Hash (hash, &transmission, sizeof (transmission));
+		float light[3];
+		RadianceQuakeMaterials_Emission (entry->sky ? NULL : base, light);
+		hash = RadianceQuakeMaterials_Hash (hash, light, sizeof (light));
 		if (fullbright_enabled && !emission && animated && TEXTYPE_ISLIQUID (animated->type) &&
 			base && base->source_format != SRC_INDEXED && !animated->palette)
 		{
@@ -660,6 +696,12 @@ bool RadianceQuakeMaterials_BuildAtlas (const radiance_quake_materials_t *materi
 			inputs[i] = (radiance_quake_input_t){&materials->entries[i], RadianceQuakeMaterials_Animated (&materials->entries[i]), NULL};
 		success = RadianceQuakeMaterials_LoadAll (inputs, materials->count, NULL, max_dimension, max_layers, compress, max_bytes, sources, NULL, atlas);
 		if (success) RadianceQuakeMaterials_FreeSources (sources, NULL, materials->count);
+		for (size_t i = 0; success && i < materials->count && i < atlas->material_count; ++i)
+		{
+			const radiance_quake_material_t *entry = &materials->entries[i];
+			const gltexture_t *base = inputs[i].animated && !entry->sky ? inputs[i].animated->gltexture : entry->albedo;
+			RadianceQuakeMaterials_ApplyEmission (&atlas->materials[i], base, entry->sky, NULL);
+		}
 	}
 	free (sources); free (inputs);
 	return success;
@@ -763,6 +805,7 @@ static radiance_material_t *RadianceQuakeMaterials_SelectRecords (const radiance
 		selected[i] = records[at].packed;
 		/* A material's parameters are no part of its pixels: read them anew. */
 		selected[i].layers_flags[3] = RadianceQuakeMaterials_Transmission (wanted.source.albedo);
+		RadianceQuakeMaterials_ApplyEmission (&selected[i], wanted.source.albedo, wanted.source.sky, NULL);
 	}
 	return selected;
 }
@@ -1009,6 +1052,7 @@ bool RadianceQuakeMaterials_PrepareBindless (const radiance_quake_materials_t *m
 			RadianceQuakeMaterials_ForgetDecodes (&decodes);
 		}
 		record->layers_flags[3] = RadianceQuakeMaterials_Transmission (albedo);
+		RadianceQuakeMaterials_ApplyEmission (record, albedo, sky, colors[i]);
 	}
 	*count_out = count;
 	return true;

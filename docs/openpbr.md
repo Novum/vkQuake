@@ -207,8 +207,24 @@ lights, and indirect irradiance from the probes. Neither keeps directions, so:
 - Emissive rectangles cast their highlight from the point where the mirror
   direction meets them.
 - Probe bounce light still treats every hit surface as diffuse with its
-  texture colour (less what a transmissive material lets through), and
-  `emission_luminance` does not light other surfaces.
+  texture colour (less what a transmissive material lets through).
+
+## Materials that give light
+
+With Radiance on, a material's `emission_color` times `emission_luminance`
+lights the room, as a texture's fullbright picture does: the face becomes an
+area light, and rays that meet it carry its light. A texture's fullbright
+picture (`_glow`, `_luma`, or Quake's bright palette colours) wins over the
+material's emission, so existing textures light as they did. With
+`r_openpbr 0` a material gives no light, as it then shows none.
+`r_radiance_emissive_gain` scales both. An emission image is not read: the
+material then gives none of its own, and a fullbright picture beside the
+texture is what lights.
+
+`emission_luminance 1` with white `emission_color` is as bright as a white
+fullbright picture. How strongly an area light lights goes by its brightness
+times its size, so a small face needs a higher luminance than a large one
+for the same light.
 
 Blended surfaces (water, glass, alpha entities under OIT) keep the legacy
 shading, as do liquids.

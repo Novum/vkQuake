@@ -44,9 +44,9 @@ static radiance_light_t flare_emitters[FLARE_EMITTERS];
 static size_t			flare_emitter_count;
 
 /* The faces of the map whose material gives light of itself (an OpenPBR
- * material with emission_luminance). The lighting knows nothing of these:
- * they are found here, by going over the map's faces when the map or a
- * material has changed. */
+ * material with emission_luminance), for when Radiance is off: when it is on,
+ * the lighting has them among its own. They are found here, by going over the
+ * map's faces when the map or a material has changed. */
 typedef struct
 {
 	vec3_t at, normal;
@@ -109,7 +109,9 @@ void R_Flare_Gather (void)
 {
 	const qboolean on = r_lensflare.value > 0 && cl.worldmodel && cls.signon == SIGNONS;
 	flare_emitter_count = on ? R_RadianceEmitters (flare_emitters, FLARE_EMITTERS) : 0;
-	if (!on) flare_face_count = 0;
+	/* With Radiance on, the lighting has these faces among its emitters: gone over here too, each would flare twice.
+	 * Forgetting the map has them gone over again when they are wanted. */
+	if (!on || R_RadianceActive ()) { flare_face_count = 0; flare_face_world = NULL; }
 	/* Materials are written one after another as a map loads: the faces are gone over when that has settled. */
 	else if ((flare_face_world != cl.worldmodel || flare_face_epoch != OpenPBR_EmissionEpoch ()) && (flare_face_world != cl.worldmodel || realtime - flare_faces_at > 0.5))
 		R_Flare_FindFaces ();

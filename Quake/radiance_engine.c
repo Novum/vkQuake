@@ -912,6 +912,7 @@ bool R_RadianceFramePrepare (uint32_t slot, VkFence fence, VkCommandBuffer comma
 		rc_scene_texture_transmits = RCFrame_TextureTransmits;
 		rc_scene_texture_shadowless = RCFrame_TextureShadowless;
 		radiance_quake_material_transmission = OpenPBR_TextureTransmission;
+		radiance_quake_material_emission = OpenPBR_TextureEmission;
 		const char *entities = cl.worldmodel->entities ? cl.worldmodel->entities : "";
 		RCScene_ECSBatchClear (&e->ecs_batch);
 		if (!RCCollect_SetWorld (&e->scene, cl.worldmodel) || !RadianceCoordinator_LoadMap (&e->lights, entities, strlen (entities)))

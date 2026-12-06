@@ -52,7 +52,12 @@ static bool RCEmit_Material(const radiance_material_atlas_t *a, size_t index, do
 {
 	const radiance_material_t *m=&a->materials[index];
 	for(int c=0;c<3;++c) rgb[c]=0;
-	if (!(m->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE)) return true;
+	/* No picture: the record's own constant, as RC_MaterialEmission reads it
+	 * (a material that gives light of itself; zero for every other). */
+	if (!(m->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE)) {
+		for(int c=0;c<3;++c) rgb[c]=fmax(0,m->emission[c])*fmax(0,m->emission[3]);
+		return true;
+	}
 	uint32_t x=m->emission_rect[0], y=m->emission_rect[1], w=m->emission_rect[2], h=m->emission_rect[3], layer=m->layers_flags[1];
 	if (!a->rgba || !w || !h || layer>=a->layers || x>a->width || w>a->width-x || y>a->height || h>a->height-y) return false;
 	uint64_t needed=(uint64_t)a->width*a->height;

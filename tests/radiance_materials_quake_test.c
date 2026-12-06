@@ -3,6 +3,7 @@
 #include "quakedef.h"
 #include "radiance_materials_quake.h"
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +61,16 @@ byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat
 }
 void Mem_Free (const void *pointer) { free ((void *)pointer); }
 void Con_Printf (const char *format, ...) { (void)format; }
+
+/* The material of one texture gives light of itself, as OpenPBR_TextureEmission says it. */
+static const gltexture_t *glowing;
+static float glowing_light[3];
+static qboolean material_emission (const gltexture_t *texture, float emission[3])
+{
+	if (!glowing || texture != glowing) return false;
+	memcpy (emission, glowing_light, sizeof (glowing_light));
+	return true;
+}
 
 static const uint8_t *texel (const radiance_material_atlas_t *atlas, size_t index, bool emission, unsigned x, unsigned y)
 {
@@ -267,6 +278,51 @@ int main (void)
 	assert (RadianceQuakeMaterials_Brush (&dup_a, &materials) == 0); /* stable ID */
 	assert (materials.count == 1); /* only one unique material */
 	RadianceQuakeMaterials_Clear (&materials);
+
+	/* A material that gives light of itself, on a texture with no fullbright
+	 * picture: its records carry that light as a constant, in the packed and
+	 * the bindless paths, and the bindless average is the same light. A
+	 * fullbright picture still wins. */
+	RadianceQuakeMaterials_Init (&materials);
+	radiance_quake_material_emission = material_emission;
+	texture_t lamp = {0}, pictured = {0};
+	lamp.gltexture = &alternate; lamp.type = TEXTYPE_DEFAULT;
+	pictured.gltexture = &base; pictured.fullbright = &emission; pictured.type = TEXTYPE_DEFAULT;
+	assert (RadianceQuakeMaterials_Brush (&lamp, &materials) == 0);
+	assert (RadianceQuakeMaterials_Brush (&pictured, &materials) == 1);
+	glowing = NULL;
+	revision = RadianceQuakeMaterials_Revision (&materials);
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
+	assert (atlas.materials[0].emission[3] == 0 && !(atlas.materials[0].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
+	glowing = &alternate; glowing_light[0] = 2; glowing_light[1] = 1; glowing_light[2] = 0.5f;
+	assert (RadianceQuakeMaterials_Revision (&materials) != revision); /* a material's light is part of what changes */
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
+	const radiance_material_t *lit = &atlas.materials[0];
+	assert (!(lit->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE));
+	assert (lit->emission[0] == 2 && lit->emission[1] == 1 && lit->emission[2] == 0.5f && lit->emission[3] == 1);
+	assert (lit->layers_flags[2] & RADIANCE_MATERIAL_ALBEDO_TEXTURE); /* its picture is still its colour */
+	bool pixels_changed = false;
+	assert (RadianceQuakeMaterials_UpdateAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096, &pixels_changed));
+	assert (atlas.materials[0].emission[0] == 2 && atlas.materials[0].emission[2] == 0.5f && atlas.materials[0].emission[3] == 1);
+	radiance_material_t records[2];
+	double colors[2][3];
+	size_t prepared = 0;
+	assert (RadianceQuakeMaterials_PrepareBindless (&materials, records, 2, colors, 2, 64, 4096, &prepared) && prepared == 2);
+	assert (!(records[0].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE) && records[0].emission[0] == 2 && records[0].emission[3] == 1);
+	assert (colors[0][0] == 2 && colors[0][1] == 1 && colors[0][2] == 0.5);
+	/* The picture wins: the fullbright texture keeps lighting as it did. */
+	glowing = &base;
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
+	assert ((atlas.materials[1].layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE) && atlas.materials[1].emission[0] == 1);
+	assert (atlas.materials[0].emission[3] == 0);
+	assert (RadianceQuakeMaterials_PrepareBindless (&materials, records, 2, colors, 2, 64, 4096, &prepared));
+	assert (records[1].emission[0] == 1 && colors[0][0] == 0);
+	/* Light that is no number, or less than none, is none. */
+	glowing = &alternate; glowing_light[0] = -1; glowing_light[1] = NAN; glowing_light[2] = 0;
+	assert (RadianceQuakeMaterials_BuildAtlas (&materials, &atlas, 64, (uint32_t[RC_ATLAS_PAGES]){16}, false, 4096));
+	assert (atlas.materials[0].emission[0] == 0 && atlas.materials[0].emission[1] == 0 && atlas.materials[0].emission[3] == 0);
+	radiance_quake_material_emission = NULL; glowing = NULL;
+	RadianceMaterialAtlas_Clear (&atlas); RadianceQuakeMaterials_Clear (&materials);
 	puts ("PASS: real indexed/RGBA sources, fullbright masks, alpha, animation and transactional fallback");
 	return 0;
 }
