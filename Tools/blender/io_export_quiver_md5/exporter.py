@@ -23,7 +23,7 @@ from mathutils import Matrix
 
 from .model import ExportError, Joint, Model, Surface, Vertex, Weight, split_surface
 from .geometry import clean_degenerate_faces, triangle_has_area
-from . import bake_cache, md5
+from . import bake_cache, materialx, md5
 from .sizing import DEFAULT_DENSITY, SizePolicy
 
 
@@ -70,6 +70,17 @@ class _UVSource:
 class _Resolved:
     skins: tuple
     uv: _UVSource = _UVSource()
+
+
+@dataclass(frozen=True)
+class _PBR:
+    """A material's OpenPBR settings: the .openpbr text, its maps, and its values for MaterialX."""
+    text: str
+    normal: _Texture = None
+    orm: _Texture = None
+    params: tuple = ()  # (OpenPBR name, value) as the .openpbr file has them, maps left out.
+    normal_scale: float = 1.0
+    orm_parameters: frozenset = frozenset()  # Parameters read from the ORM map's channels.
 
 
 class NeedsBaking(ExportError):
@@ -425,8 +436,8 @@ def _data_image(socket, material, uv_name, uv):
 
 def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
     """Principled BSDF as an OpenPBR Surface material for vkQuake's r_openpbr.
-    Returns (text, normal map texture, ORM texture), or None for a material
-    without a Principled BSDF, which keeps the engine's plain shading.
+    Returns a _PBR, or None for a material without a Principled BSDF, which
+    keeps the engine's plain shading.
 
     Base Color is the skin itself and emission the fullbright skin; neither is
     repeated here. With maps False (a baked surface, whose UVs are not the
@@ -434,7 +445,7 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
     shader = _principled(material)
     if shader is None:
         return None
-    lines, ignored = [f'// {material.name}: exported from its Principled BSDF'], []
+    lines, ignored, params = [f'// {material.name}: exported from its Principled BSDF'], [], []
 
     def scalar(name, fallback=None):
         socket = shader.inputs.get(name)
@@ -459,8 +470,11 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
         if isinstance(value, tuple):
             if default is None or any(abs(a - b) > 1e-6 for a, b in zip(value, default)):
                 lines.append(f'{name} ' + ' '.join(f'{v:.6g}' for v in value))
+                params.append((name, value))
         elif default is None or abs(value - default) > 1e-6:
             lines.append(f'{name} {value:.6g}')
+            if name != 'normal_scale':  # A map setting, not a surface parameter.
+                params.append((name, value))
 
     channels, multipliers = [1.0, 1.0, 1.0], {}
     for name, parameter, index in (('Roughness', 'specular_roughness', 1), ('Metallic', 'base_metalness', 2)):
@@ -492,13 +506,14 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
     thickness = scalar('Thin Film Thickness', 0.0)  # nanometres
     if thickness > 0:
         lines += ['thin_film_weight 1', f'thin_film_thickness {thickness / 1000.0:.6g}']
+        params += [('thin_film_weight', 1.0), ('thin_film_thickness', thickness / 1000.0)]
         emit('thin_film_ior', scalar('Thin Film IOR'))
     emit('subsurface_weight', scalar('Subsurface Weight'))
     emit('transmission_weight', scalar('Transmission Weight'))
     if not material.quiver_md5.casts_shadow:
         lines.append('casts_shadow 0')
 
-    normal, orm = None, None
+    normal, orm, normal_scale = None, None, 1.0
     socket = shader.inputs['Normal']
     if socket.is_linked:
         node, _ = _source_node(socket)
@@ -510,7 +525,8 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
         if source and source[1] == 0:
             normal = _Texture(image=source[0])
             lines.append(f'normal_map {shader_stem}_normal')
-            emit('normal_scale', float(strength.default_value))
+            normal_scale = float(strength.default_value)
+            emit('normal_scale', normal_scale)
         else:
             ignored.append('Normal')
     if any(not isinstance(channel, float) for channel in channels):
@@ -518,7 +534,29 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
         lines.append(f'orm_map {shader_stem}_orm')
     if ignored:
         warnings.add(f"{material.name}: OpenPBR material uses the unlinked value of " + ', '.join(sorted(set(ignored))))
-    return '\n'.join(lines) + '\n', normal, orm
+    mapped = frozenset(name for name, index in (('specular_roughness', 1), ('base_metalness', 2))
+                       if orm is not None and not isinstance(channels[index], float))
+    return _PBR('\n'.join(lines) + '\n', normal, orm, tuple(params), normal_scale, mapped)
+
+
+def _materialx_text(material, pbr, basename, skin_index, diffuse, glow):
+    """The .mtlx document for one skin of a material: its OpenPBR values and the bundle's textures."""
+    stem = f'{basename}_{skin_index:02d}_00'
+    plain = diffuse.image is None and diffuse.path is None and diffuse.mask is None and diffuse.channels is None
+    maps = materialx.Maps(
+        base=None if plain else f'{stem}.png',
+        # The skin's alpha is coverage unless the exporter wrote a constant into it; baked skins are opaque.
+        base_alpha=not plain and diffuse.path is None and diffuse.alpha is None,
+        glow=f'{stem}_glow.png' if glow is not None else None,
+        normal=f'{basename}_00_00_normal.png' if pbr.normal is not None else None,
+        normal_scale=pbr.normal_scale,
+        orm=f'{basename}_00_00_orm.png' if pbr.orm is not None else None,
+        orm_parameters=pbr.orm_parameters)
+    color = diffuse.color if plain and diffuse.color is not None else (1.0, 1.0, 1.0, 1.0)
+    opacity = diffuse.alpha if diffuse.alpha is not None else (color[3] if len(color) > 3 else 1.0)
+    return materialx.document(material.name, pbr.params, maps,
+                              comment=f'{material.name}: exported from its Principled BSDF',
+                              base_color=tuple(color[:3]), opacity=opacity)
 
 
 def _skin_stem(filepath, material, index, prefix):
@@ -538,7 +576,7 @@ def _skin_stem(filepath, material, index, prefix):
 
 
 def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefix, warnings, material_skins,
-             export_materials=True, export_normals=True):
+             export_materials=True, export_normals=True, export_materialx=True):
     if rig:
         joints, inverses, deform = _skeleton(rig, conversion)
     else:
@@ -597,14 +635,16 @@ def _extract(context, objects, filepath, conversion, rig, apply_modifiers, prefi
                 if export_materials and material is not None:
                     pbr = _material_openpbr(material, uv_name, uv_source, f'{shader}_00_00', warnings, maps=baked_uvs is None)
                     if pbr is not None:
-                        text, normal, orm = pbr
                         # The engine looks for the material beside each skin texture.
-                        for skin_index in range(len(skins)):
-                            extras[f'{basename}_{skin_index:02d}_00.openpbr'] = _Texture(text=text)
-                        if normal:
-                            extras[f'{basename}_00_00_normal.png'] = normal
-                        if orm:
-                            extras[f'{basename}_00_00_orm.png'] = orm
+                        for skin_index, (diffuse, glow) in enumerate(skins):
+                            extras[f'{basename}_{skin_index:02d}_00.openpbr'] = _Texture(text=pbr.text)
+                            if export_materialx:
+                                extras[f'{basename}_{skin_index:02d}_00.mtlx'] = _Texture(
+                                    text=_materialx_text(material, pbr, basename, skin_index, diffuse, glow))
+                        if pbr.normal:
+                            extras[f'{basename}_00_00_normal.png'] = pbr.normal
+                        if pbr.orm:
+                            extras[f'{basename}_00_00_orm.png'] = pbr.orm
                 for name, texture in extras.items():
                     previous = texture_files.get(name)
                     if previous and previous != texture:
@@ -844,7 +884,7 @@ def _previous_textures(filepath, manifest_name):
         names = data['textures']
         if (data['version'] != 1 or data['mesh'] != filepath.name or not isinstance(names, list) or
                 not all(isinstance(name, str) and
-                        re.fullmatch(r'[A-Za-z0-9_-]+_[0-9]{2}_00(?:(?:_glow|_normal|_orm)?\.png|\.openpbr)', name)
+                        re.fullmatch(r'[A-Za-z0-9_-]+_[0-9]{2}_00(?:(?:_glow|_normal|_orm)?\.png|\.openpbr|\.mtlx)', name)
                         for name in names)):
             raise ValueError('invalid manifest')
         return set(names)
@@ -889,7 +929,7 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
            bake_mode='OFF', bake_size=2048, bake_margin=8, bake_samples=16,
            bake_uv_mode='AUTO', bake_size_mode='AUTO', bake_texel_density=DEFAULT_DENSITY,
            bake_min_size=64, bake_max_size=2048, force_rebake=False, bake_cache_dir='',
-           export_materials=True, export_normals=True):
+           export_materials=True, export_normals=True, export_materialx=True):
     """Write .md5mesh, one-frame .md5anim, and adjacent Quake-named PNG skins.
 
     ``texture_prefix`` describes the eventual directory inside the game/mod;
@@ -898,8 +938,10 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
     Materials export as authored by default: source images with the mesh's own
     UVs, which may repeat outside the 0-1 tile. ``export_materials`` also writes
     each Principled BSDF as an OpenPBR material (.openpbr) with its normal and
-    roughness/metalness maps. Baking is the legacy path for materials that have
-    no source image: AUTO bakes those onto generated UVs, ALWAYS bakes all.
+    roughness/metalness maps, and ``export_materialx`` the same material as a
+    MaterialX 1.39 document (.mtlx) for other tools. Baking is the legacy path
+    for materials that have no source image: AUTO bakes those onto generated
+    UVs, ALWAYS bakes all.
     Explicit per-material skin lists always take precedence over baking.
 
     ``bake_size_mode`` AUTO sizes each bake from its surface area at
@@ -960,7 +1002,7 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
 
         result = _export_bundle(context, filepath, selected_only, scale, forward_axis, export_rig,
                                 apply_modifiers, texture_prefix, copy_textures, material_skins, warnings,
-                                export_materials and copy_textures, export_normals)
+                                export_materials and copy_textures, export_normals, export_materialx)
         if baker is None:
             return result
         return replace(result, warnings=tuple(sorted({*result.warnings, *baker.finish()})), bakes=tuple(baker.records))
@@ -968,7 +1010,7 @@ def export(context, filepath, *, selected_only=True, scale=1.0, forward_axis='NE
 
 def _export_bundle(context, filepath, selected_only, scale, forward_axis, export_rig,
                    apply_modifiers, texture_prefix, copy_textures, material_skins, warnings, export_materials=True,
-                   export_normals=True):
+                   export_normals=True, export_materialx=True):
     if context.mode != 'OBJECT':
         raise ExportError("Switch to Object Mode before exporting")
     if not filepath:
@@ -992,7 +1034,8 @@ def _export_bundle(context, filepath, selected_only, scale, forward_axis, export
                         modifier.show_viewport = False
             context.view_layer.update()
         model, texture_files = _extract(context, objects, filepath, conversion, rig, apply_modifiers,
-                                        prefix, warnings, material_skins, export_materials, export_normals)
+                                        prefix, warnings, material_skins, export_materials, export_normals,
+                                        export_materialx)
         mesh_text = md5.mesh_text(model)
         anim_text = md5.bind_animation_text(model)
     finally:

@@ -109,6 +109,17 @@ With **Export OpenPBR Materials** (default on), each surface with a Principled B
 
 Roughness and Metallic may each be a constant or one channel of an image (directly or through Separate Color); the exporter packs them into the `_orm.png` map. Normal must come from a tangent-space **Normal Map** node; its Strength becomes `normal_scale`. Maps must use the same UVs as the base color. Any other linked input exports its unlinked value and is named in a warning. Base Color and Emission are not repeated in the material: they are the skin and its fullbright image. A baked surface gets the constants only, because its generated UVs do not fit the source maps.
 
+### MaterialX
+
+With **Export MaterialX** (default on, under Export OpenPBR Materials), each `.openpbr` file also gets a MaterialX 1.39 document beside it, `<surface-stem>_<skin>_00.mtlx`, for tools other than the engine: MaterialX viewers, USD, renderers that read MaterialX. The engine reads only the `.openpbr`. Each document is one `surfacematerial` with an `open_pbr_surface` made of the same values, reading the bundle's own files by name, so it works from the folder it is in:
+
+- the skin is `base_color` (sRGB), its alpha `geometry_opacity` where the material's Alpha comes from the image; a plain-coloured skin is a constant colour;
+- the fullbright is `emission_color` at `emission_luminance` 1, as Blender's own MaterialX export writes Emission Strength 1;
+- the normal map goes through a `normalmap` node with `normal_scale` as its scale into `geometry_normal`;
+- the `_orm.png` map's green and blue give `specular_roughness` and `base_metalness` where the material mapped them.
+
+`materialx.py` writes the documents without Blender or the MaterialX library. The export test loads each document with the MaterialX library that comes with Blender, validates it against MaterialX's own definitions and generates a GLSL shader from it. Turning the option off removes `.mtlx` files an earlier export wrote.
+
 ## Material baking (legacy)
 
 Baking flattens a material onto a generated UV layout inside the 0–1 tile. It discards the authored UVs and texel density, so it is off by default and is being phased out; use it only for materials without a source image. The export dialog's **Material Baking** controls offer:

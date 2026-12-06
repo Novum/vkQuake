@@ -685,6 +685,84 @@ class ExportIntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(glow_image.pixels[index * 4 + 3], alpha, delta=2 / 255)
         self.assertAlmostEqual(glow_image.pixels[4], 1, delta=2 / 255)  # the half-covered texel is still red
 
+    def test_materialx_document_beside_each_openpbr(self):
+        """Each .openpbr gets a .mtlx beside it: an OpenPBR Surface that reads the
+        bundle's own files. MaterialX's own library must accept it and make a
+        GLSL shader from it. Turned off, the files are removed again."""
+        import MaterialX as mx
+        material = bpy.data.materials.new("Lamp housing")
+        material.use_nodes = True
+        tree, links = material.node_tree, material.node_tree.links
+        shader = tree.nodes.get("Principled BSDF")
+
+        def texture(name, pixels, data=False):
+            node = tree.nodes.new("ShaderNodeTexImage")
+            node.image = bpy.data.images.new(name, width=2, height=2, alpha=True)
+            if data:  # before the pixels: changing it reloads a generated image
+                node.image.colorspace_settings.name = "Non-Color"
+            node.image.pixels = pixels
+            node.image.pack()
+            return node
+
+        base = texture("Lamp base", [1, 1, 1, 1, 1, 1, 1, .5] * 2)
+        links.new(base.outputs["Color"], shader.inputs["Base Color"])
+        links.new(base.outputs["Alpha"], shader.inputs["Alpha"])
+        glow = texture("Lamp glow", [1, .8, .2, 1] * 4)
+        links.new(glow.outputs["Color"], shader.inputs["Emission Color"])
+        shader.inputs["Emission Strength"].default_value = 1
+        orm = texture("Lamp orm", [0, .25, 1, 1, 0, .75, 1, 1] * 2, data=True)
+        separate = tree.nodes.new("ShaderNodeSeparateColor")
+        links.new(orm.outputs["Color"], separate.inputs[0])
+        links.new(separate.outputs["Green"], shader.inputs["Roughness"])
+        normal = texture("Lamp normal", [.5, .5, 1, 1] * 4, data=True)
+        normal_map = tree.nodes.new("ShaderNodeNormalMap")
+        normal_map.inputs["Strength"].default_value = .5
+        links.new(normal.outputs["Color"], normal_map.inputs["Color"])
+        links.new(normal_map.outputs["Normal"], shader.inputs["Normal"])
+        shader.inputs["Metallic"].default_value = .25
+        shader.inputs["Coat Weight"].default_value = .5
+        obj = create_mesh("Lamp", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material)
+        select_only(obj)
+        self.export("lamp")
+        documents = sorted(self.directory.glob("*.mtlx"))
+        self.assertEqual([path.name for path in documents], ["lamp_00_00_00.mtlx"])
+
+        package = Path(mx.__file__).parent  # Blender's MaterialX keeps its libraries here
+        library = mx.createDocument()
+        mx.loadLibraries(mx.getDefaultDataLibraryFolders(), mx.FileSearchPath(str(package)), library)
+        document = mx.createDocument()
+        mx.readFromXmlFile(document, str(documents[0]))
+        document.importLibrary(library)
+        valid, message = document.validate()
+        self.assertTrue(valid, message)
+        for node in document.getNodes():
+            self.assertIsNotNone(node.getNodeDef(), f"{node.getCategory()} {node.getName()} has no definition")
+        for node in document.getNodes("image"):
+            self.assertTrue((self.directory / node.getInputValue("file")).is_file(), node.getInputValue("file"))
+        surface = document.getNodes("open_pbr_surface")[0]
+        for name in ("base_color", "geometry_opacity", "emission_color", "geometry_normal", "specular_roughness"):
+            self.assertTrue(surface.getInput(name).getNodeName(), name)
+        self.assertAlmostEqual(surface.getInputValue("base_metalness"), .25, places=5)
+        self.assertAlmostEqual(surface.getInputValue("coat_weight"), .5, places=5)
+        self.assertAlmostEqual(surface.getInputValue("emission_luminance"), 1.0, places=5)
+
+        # GenShader first: Blender's GenGlsl module finds it only once it is loaded.
+        import MaterialX.PyMaterialXGenShader as genshader
+        import MaterialX.PyMaterialXGenGlsl as genglsl
+        generator = genglsl.GlslShaderGenerator.create()
+        context = genshader.GenContext(generator)
+        context.registerSourceCodeSearchPath(mx.FileSearchPath(str(package)))
+        colors = genshader.DefaultColorManagementSystem.create(generator.getTarget())
+        colors.loadLibrary(document)
+        generator.setColorManagementSystem(colors)
+        renderable, = document.getNodes("surfacematerial")
+        pixel = generator.generate("lamp", renderable, context).getSourceCode(genshader.PIXEL_STAGE)
+        self.assertIn("open_pbr", pixel.lower())
+
+        self.export("lamp", export_materialx=False)
+        self.assertEqual(sorted(self.directory.glob("*.mtlx")), [])
+        self.assertTrue((self.directory / "lamp_00_00_00.openpbr").is_file())
+
     def test_material_that_casts_no_shadow(self):
         """Casts Shadow off is written to the material file; on, which is the default, writes nothing."""
         def exported_material(name, casts):

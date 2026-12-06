@@ -21,7 +21,7 @@ from bpy_extras.io_utils import ExportHelper, ImportHelper
 # Blender can reload only this entry point when replacing an enabled add-on.
 # Refresh our already-loaded dependencies first so the UI and backend APIs stay
 # in sync, including when Blender recreated the parent package object.
-for _module_name in ('model', 'geometry', 'md5', 'md5_read', 'sizing', 'bake_cache', 'baking', 'bake_inputs',
+for _module_name in ('model', 'geometry', 'md5', 'md5_read', 'materialx', 'sizing', 'bake_cache', 'baking', 'bake_inputs',
                      'bake_manager', 'exporter', 'importer'):
     _cached_module = sys.modules.get(f'{__name__}.{_module_name}')
     if _cached_module is not None:
@@ -172,6 +172,9 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
     export_materials: BoolProperty(name="Export OpenPBR Materials", default=True,
                                    description="Write each Principled BSDF as a .openpbr material with its normal and "
                                                "roughness/metalness maps, for r_openpbr")
+    export_materialx: BoolProperty(name="Export MaterialX", default=True,
+                                   description="Also write each OpenPBR material as a MaterialX 1.39 document (.mtlx) "
+                                               "beside its skin, for other tools; the engine reads the .openpbr")
     bake_mode: EnumProperty(name="Material Baking", default='OFF', items=[
         ('OFF', "Off", "Export source images with the mesh's own UVs, repeats included"),
         ('AUTO', "Procedural Only (Legacy)", "Bake materials without a usable source image onto generated UVs"),
@@ -215,6 +218,9 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
         bake = layout.column()
         bake.enabled = self.copy_textures
         bake.prop(self, "export_materials")
+        row = bake.row()
+        row.enabled = self.export_materials
+        row.prop(self, "export_materialx")
         bake.prop(self, "bake_mode")
         if self.bake_mode != 'OFF':
             bake.prop(self, "bake_uv_mode")
@@ -247,7 +253,7 @@ class EXPORT_SCENE_OT_quiver_md5(bpy.types.Operator, ExportHelper):
                 bake_texel_density=self.bake_texel_density, bake_min_size=self.bake_min_size,
                 bake_max_size=self.bake_max_size, force_rebake=self.force_rebake,
                 bake_cache_dir=self.bake_cache_dir, export_materials=self.export_materials,
-                export_normals=self.export_normals,
+                export_normals=self.export_normals, export_materialx=self.export_materialx,
             )
         except (ExportError, OSError, RuntimeError) as exc:
             self.report({'ERROR'}, str(exc))
