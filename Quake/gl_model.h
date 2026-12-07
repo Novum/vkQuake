@@ -126,6 +126,7 @@ typedef struct texture_s
 	unsigned			offsets[MIPLEVELS];		  // four mip maps stored
 	qboolean			palette;
 	float				emission_scale; // how much of its material's light it gives, from the map's Q_TEXTURE_EMISSION lump; 0 or 1 for all of it
+	byte			   *material_pixels; // the picture made of a material file's colour and opacity pictures: its gltexture's source, freed with it
 } texture_t;
 
 /* The multiple of its material's light a texture gives: 1 for one the map gives none, or that was never loaded from a map. */

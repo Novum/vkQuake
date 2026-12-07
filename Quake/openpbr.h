@@ -12,6 +12,15 @@
 struct gltexture_s;
 
 void OpenPBR_Init (void); /* cvars and commands */
+
+/* The pictures the material file beside a world texture names, for a texture
+ * with no picture of its own name. path is the texture's file path without an
+ * extension ("textures/walls/fence"). The material file the renderer reads
+ * for it decides: a .mtlx or USD layer gives its base-colour picture, and
+ * its opacity picture and channel when it has one ("" otherwise), as game
+ * paths without extensions. False when that file names no base colour, or is
+ * an .openpbr file. Reads files only: safe on any thread. */
+qboolean OpenPBR_MaterialPictures (const char *path, char *colour, size_t colour_size, char *opacity, size_t opacity_size, int *opacity_channel);
 /* Device objects; the pipeline layouts of the Radiance forward passes append
  * OpenPBR_SetLayout, so create these before any of them. */
 void OpenPBR_CreateDeviceObjects (void);

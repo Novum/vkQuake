@@ -1799,13 +1799,31 @@ done:
 	free (variant_names); free (lit); free (variants);
 	return ok;
 }
+/* One flag for each sector: a prop with a face of a cutout material, one
+ * whose material file has an opacity image, is compiled as a fence. NULL
+ * when there are no sectors or memory ran out, which compiles none so. */
+static bool *Editor_FenceSectors (const editor_sector_map_t *map)
+{
+	const editor_materials_t *library = EditorMaterialAssets_Library ();
+	bool *fences = map->num_sectors ? calloc (map->num_sectors, sizeof (*fences)) : NULL;
+	for (size_t s = 0; fences && s < map->num_sectors; ++s)
+		for (size_t f = 0; map->sectors[s].prop_type != EDITOR_SECTOR_WORLD && !fences[s] && f < map->sectors[s].num_faces; ++f)
+		{
+			const editor_material_t *material = EditorMaterials_Find (library, map->sectors[s].faces[f].material);
+			fences[s] = material && (material->sources & EDITOR_MATERIAL_CUTOUT);
+		}
+	return fences;
+}
 /* A sector document as the compiler's brushes, with its materials staged. */
 static qboolean Editor_CompileSectors (editor_map_t *build, char *error, size_t error_size)
 {
 	editor_sector_map_t staged = {0}; char wads[2048], generated[MAX_OSPATH];
 	if (!EditorSector_Clone (&staged, &editor.sectors)) { q_strlcpy (error, "Out of memory preparing the map", error_size); return false; }
+	/* Before staging, which gives the faces the compiler's short names. */
+	bool *fences = Editor_FenceSectors (&staged);
 	qboolean ok = Editor_StageMaterials (&staged, wads, sizeof (wads), generated, sizeof (generated), error, error_size) &&
-		EditorSector_Compile (&staged, build, error, error_size);
+		EditorSector_CompileFences (&staged, fences, build, error, error_size);
+	free (fences);
 	EditorSector_Free (&staged);
 	if (!ok || (!*wads && !*generated) || !build->num_entities) return ok;
 	/* The compiler prefers the last file in its list, so the list runs from

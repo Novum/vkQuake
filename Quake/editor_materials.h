@@ -21,7 +21,8 @@ typedef enum
 	EDITOR_MATERIAL_IMAGE = 1, /* an image file, such as textures/brick.png */
 	EDITOR_MATERIAL_WAD = 2,   /* a texture inside a WAD file */
 	EDITOR_MATERIAL_BSP = 4,   /* a texture embedded in a BSP map */
-	EDITOR_MATERIAL_MTLX = 8   /* a MaterialX file or USD layer, drawn by its base-colour image */
+	EDITOR_MATERIAL_MTLX = 8,  /* a MaterialX file or USD layer, drawn by its base-colour image */
+	EDITOR_MATERIAL_CUTOUT = 16 /* its material file has an opacity image: the game cuts holes where that is dark */
 } editor_material_source_t;
 
 typedef struct
@@ -74,8 +75,10 @@ size_t EditorMaterials_AddWad (editor_materials_t *library, const char *wad_name
  * layer (.usda, .usdc, .usd). path is that file as the game finds it and
  * image its base-colour image, both under textures/. The material is named
  * after the file; the game is told the file's own spelling, and finds
- * whichever of those files there is. */
-bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image);
+ * whichever of those files there is. opacity is the opacity image the file
+ * names, or NULL or empty for none; with one the material is a cutout
+ * (EDITOR_MATERIAL_CUTOUT). The file offered last describes the material. */
+bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image, const char *opacity);
 /* The material name a material file stands for, lower case and without
  * "textures/" or its extension. False for a path that is not one. */
 bool EditorMaterials_NameFromMtlx (const char *path, char name[EDITOR_MATERIAL_NAME_MAX]);

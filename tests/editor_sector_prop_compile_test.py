@@ -86,6 +86,33 @@ class BSP:
             names.add(d[textures + offset:textures + offset + 16].split(b'\0')[0].decode('ascii'))
         return names
 
+    def face_at(self, model, point):
+        """Whether one of the model's faces lies on the point: on its plane and inside its edges."""
+        d = self.data; models, _ = self.lumps[14]; faces, _ = self.lumps[7]; planes, _ = self.lumps[1]
+        edges, _ = self.lumps[12]; surfedges, _ = self.lumps[13]; vertexes, _ = self.lumps[3]
+        first, count = struct.unpack_from('<ii', d, models + model * 64 + 56)
+        for face in range(first, first + count):
+            plane, _, firstedge, numedges = struct.unpack_from('<iiii', d, faces + face * 28)
+            x, y, z, dist, _ = struct.unpack_from('<ffffi', d, planes + plane * 20)
+            if abs(x * point[0] + y * point[1] + z * point[2] - dist) > 0.01:
+                continue
+            corners = []
+            for i in range(numedges):
+                edge = struct.unpack_from('<i', d, surfedges + 4 * (firstedge + i))[0]
+                a, b = struct.unpack_from('<II', d, edges + 8 * abs(edge))
+                corners.append(struct.unpack_from('<fff', d, vertexes + 12 * (a if edge >= 0 else b)))
+            signs = set()
+            for i, p in enumerate(corners):
+                q = corners[(i + 1) % len(corners)]
+                e = [q[k] - p[k] for k in range(3)]; t = [point[k] - p[k] for k in range(3)]
+                c = (e[1] * t[2] - e[2] * t[1], e[2] * t[0] - e[0] * t[2], e[0] * t[1] - e[1] * t[0])
+                along = c[0] * x + c[1] * y + c[2] * z
+                if abs(along) > 1e-3:
+                    signs.add(along > 0)
+            if len(signs) < 2:
+                return True
+        return False
+
     def world_nodes(self):
         """Count structural nodes reachable from the world's render hull."""
         d = self.data; models, _ = self.lumps[14]; nodes, length = self.lumps[5]
@@ -188,7 +215,7 @@ def main():
         # leaves and occludes the far side. An identical dynamic brush remains
         # a submodel and cannot contribute to the baked PVS.
         visibility = {}
-        for mode in ('vis-static', 'vis-dynamic', 'vis-nocollision'):
+        for mode in ('vis-static', 'vis-dynamic', 'vis-nocollision', 'vis-fence'):
             src, target = root / (mode + '.map'), root / (mode + '.bsp')
             run([fixture, src, two_wad, mode])
             run([engine, '--quiver-map-tool', 'qbsp', '-bsp2', '-nopercent', '-leaktest', src, target])
@@ -211,7 +238,17 @@ def main():
         models, _ = noncolliding.lumps[14]
         moving_models, _ = moving.lumps[14]
         assert struct.unpack_from('<i', noncolliding.data, models + 60)[0] > struct.unpack_from('<i', moving.data, moving_models + 60)[0], 'non-solid prop surfaces missing from world'
-    print('sector props: static world BSP/occlusion/collision, dynamic submodels, materials and concave geometry OK')
+        # A divider with a see-through material is a fence: as solid as the
+        # baked wall, but the floor under it stays, and visibility passes.
+        fence = visibility['vis-fence']
+        assert fence.contents(0, inside) == solid and fence.contents(0, inside, 1) == solid, 'fence lost its collision'
+        assert all(e.get('classname') != 'func_detail_fence' for e in fence.entities())
+        assert fence.lumps[14][1] == baked.lumps[14][1], 'fence became a submodel'
+        under = (0, -128, 0)
+        assert not baked.face_at(0, under), 'control: the baked wall should cut the floor away'
+        assert fence.face_at(0, under), 'fence cut the floor away under it'
+        assert fence.pvs_visible(left, right) and fence.pvs_visible(right, left), 'fence blocked visibility'
+    print('sector props: static world BSP/occlusion/collision, fences, dynamic submodels, materials and concave geometry OK')
 
 
 if __name__ == '__main__': main()

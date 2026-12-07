@@ -47,6 +47,7 @@ typedef enum
 	TEXPREF_PREMULTIPLY     = 0x1000,   // rgb = rgb*a; a=a;
 	TEXPREF_ALPHAPIXELS     = 0x2000,   // has demonstratable alpha pixels, mostly used for md3/md5
 	TEXPREF_ALPHACUTOUT     = 0x4000,   // with ALPHAPIXELS: every pixel is fully opaque or fully transparent
+	TEXPREF_ALPHATEST       = 0x8000,   // drawn alpha-tested: each mip keeps the share of texels that pass the test
 } textureflags_t;
 // clang-format on
 

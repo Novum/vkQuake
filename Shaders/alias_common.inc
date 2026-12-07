@@ -5,6 +5,7 @@
 #include "radiance_highlight.glsl"
 #include "radiance_model_normal.glsl"
 #endif
+#include "cutout.glsl"
 
 vec4 AliasFragmentColor ()
 {
@@ -17,7 +18,7 @@ vec4 AliasFragmentColor ()
 		return vec4(0.0);
 
 #if ALIAS_ALPHA_TEST
-	if (result.a < 0.666f)
+	if (!Cutout_Keep (diffuse_tex, in_texcoord.xy, result.a))
 		discard;
 #endif
 
@@ -94,7 +95,8 @@ vec4 AliasFragmentColor ()
 			/* The model works in scene-linear radiance; the texture and the
 			 * scene target are sRGB-encoded, so convert at the boundaries. */
 			vec2 pbr_uv = in_texcoord.xy;
-			if (OpenPBR_HasParallax ())
+			/* No parallax on a cutout: see world_common.inc. */
+			if (ALIAS_ALPHA_TEST == 0 && OpenPBR_HasParallax ())
 			{
 				pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
 				result.rgb = texture (diffuse_tex, pbr_uv).rgb;

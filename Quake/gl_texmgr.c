@@ -1132,6 +1132,37 @@ static unsigned TexMgr_DetectAlpha (const byte *pixel_data, int num_pixels)
 TexMgr_LoadImage32 -- handles 32bit source data
 ================
 */
+/* The alpha the world's alpha test keeps (world_common.inc: 0.666). */
+#define TEXMGR_ALPHA_TEST_KEEP 170
+static float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
+{
+	int passed = 0;
+	for (int i = 0; i < count; i++)
+		passed += data[i * 4 + 3] * scale >= TEXMGR_ALPHA_TEST_KEEP;
+	return count ? (float)passed / count : 0.0f;
+}
+/* Averaging alpha into smaller mips lets thin opaque parts (a fence's wires)
+ * fall under the alpha test, so they break up into dots far away. Scale a
+ * mip's alpha so as many of its texels pass as of the full picture's
+ * (coverage-preserving mipmaps, I. Castano 2010). */
+static void TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage)
+{
+	const int count = width * height;
+	if (!(coverage > 0.0f && coverage < 1.0f) || count < 1)
+		return;
+	float low = 0.0f, high = 32.0f;
+	for (int i = 0; i < 16; i++)
+	{
+		const float middle = 0.5f * (low + high);
+		if (TexMgr_AlphaCoverage (data, count, middle) < coverage)
+			low = middle;
+		else
+			high = middle;
+	}
+	for (int i = 0; i < count; i++)
+		data[i * 4 + 3] = (byte)q_min (255.0f, data[i * 4 + 3] * high + 0.5f);
+}
+
 static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 {
 	GL_DeleteTexture (glt);
@@ -1428,6 +1459,7 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 		mipheight = glt->height;
 
 		memcpy (staging_memory, data, mipwidth * mipheight * 4);
+		const float coverage = (glt->flags & TEXPREF_ALPHATEST) ? TexMgr_AlphaCoverage (staging_memory, mipwidth * mipheight, 1.0f) : 0.0f;
 		while (mipwidth >= 1 && mipheight >= 1)
 		{
 			const byte *previous_mip = staging_memory + mip_offset;
@@ -1435,7 +1467,10 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 			num_regions += 1;
 
 			if (mipwidth > 1 && mipheight > 1)
+			{
 				stbir_resize_uint8_linear (previous_mip, mipwidth, mipheight, 0, staging_memory + mip_offset, mipwidth / 2, mipheight / 2, 0, STBIR_4CHANNEL);
+				TexMgr_KeepAlphaCoverage (staging_memory + mip_offset, mipwidth / 2, mipheight / 2, coverage);
+			}
 
 			mipwidth /= 2;
 			mipheight /= 2;

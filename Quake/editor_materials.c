@@ -211,7 +211,7 @@ bool EditorMaterials_NameFromMtlx (const char *path, char name[EDITOR_MATERIAL_N
 	memcpy (name, candidate, end - folder_length + 1);
 	return true;
 }
-bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image)
+bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image, const char *opacity)
 {
 	char name[EDITOR_MATERIAL_NAME_MAX];
 	if (!library || !path || !image || !*image || !EditorMaterials_NameFromMtlx (path, name)) return false;
@@ -220,6 +220,8 @@ bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, con
 	static const char folder[] = "textures/";
 	const size_t length = strlen (path), suffix_length = material_file_suffix (path);
 	material->sources |= EDITOR_MATERIAL_IMAGE | EDITOR_MATERIAL_MTLX;
+	if (opacity && *opacity) material->sources |= EDITOR_MATERIAL_CUTOUT;
+	else material->sources &= ~(unsigned)EDITOR_MATERIAL_CUTOUT;
 	if (strlen (image) >= sizeof (material->image) || strlen (path) >= sizeof (material->mtlx)) return false;
 	strcpy (material->image, image);
 	strcpy (material->mtlx, path);

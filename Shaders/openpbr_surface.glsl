@@ -83,24 +83,28 @@ vec2 OpenPBR_ParallaxUV (vec2 uv, vec3 position, vec3 normal)
 	const float height_scale = openpbr.reserved[0].x * fade;
 	if (height_scale <= 0.0) return uv;
 	vec2 stepUV = direction * height_scale / float (steps);
+	/* The picture holds height, white the highest, as the height shadow and
+	 * the height normal read it. The ray goes down into the surface from its
+	 * top, so the march compares depth below the top: 1 - height. Marching
+	 * the height itself sank every ridge, and smeared it across its trench. */
 	float layer = 0.0;
 	vec2 current = uv;
-	float height = textureGrad (openpbr_orm_map, current, dux, duy).a;
-	for (int i = 0; i < steps && layer < height; ++i)
+	float depth = 1.0 - textureGrad (openpbr_orm_map, current, dux, duy).a;
+	for (int i = 0; i < steps && layer < depth; ++i)
 	{
 		const vec2 previous = current;
 		const float previous_layer = layer;
-		const float previous_height = height;
+		const float previous_depth = depth;
 		current -= stepUV;
 		layer += 1.0 / float (steps);
-		height = textureGrad (openpbr_orm_map, current, dux, duy).a;
-		if (layer >= height)
+		depth = 1.0 - textureGrad (openpbr_orm_map, current, dux, duy).a;
+		if (layer >= depth)
 		{
 			/* The crossing lies between the two samples. A whole-step snap
 			 * would paint one terrace per step across the surface. */
-			const float dh = height - previous_height;
+			const float dh = depth - previous_depth;
 			const float dl = 1.0 / float (steps);
-			float t = (previous_height - previous_layer) / max (dl - dh, 1e-6);
+			float t = (previous_depth - previous_layer) / max (dl - dh, 1e-6);
 			current = mix (previous, current, clamp (t, 0.0, 1.0));
 			break;
 		}

@@ -379,6 +379,39 @@ static qboolean OpenPBR_HasFile (const char *path)
 	}
 	return false;
 }
+qboolean OpenPBR_MaterialPictures (const char *path, char *colour, size_t colour_size, char *opacity, size_t opacity_size, int *opacity_channel)
+{
+	static const char *const kinds[] = {"openpbr", "mtlx", "usda", "usdc", "usd"};
+	if (!path || !colour || !colour_size || !opacity || !opacity_size || !opacity_channel) return false;
+	colour[0] = opacity[0] = 0;
+	*opacity_channel = 0;
+	for (size_t i = 0; i < countof (kinds); ++i)
+	{
+		char file[2 * OPENPBR_PATH_LENGTH + 16];
+		q_snprintf (file, sizeof (file), "%s.%s", path, kinds[i]);
+		if (i == 0)
+		{
+			if (COM_FileExists (file, NULL)) return false;
+			continue;
+		}
+		char *text = (char *)COM_LoadFile (file, NULL);
+		if (!text) continue;
+		const size_t		length = (size_t)com_filesize;
+		openpbr_params_t	params;
+		materialx_maps_t	maps;
+		const qboolean		parsed = i == 1 ? MaterialX_Parse (text, strlen (text), path, &params, &maps, NULL, NULL)
+										  : UsdMaterial_Parse (text, length, file, &params, &maps, NULL, 0);
+		Mem_Free (text);
+		/* The first file there is the material, read or not, as OpenPBR_LoadFile has it. */
+		if (!parsed || !maps.base_color[0]) return false;
+		q_strlcpy (colour, maps.base_color, colour_size);
+		q_strlcpy (opacity, maps.opacity, opacity_size);
+		*opacity_channel = maps.opacity_channel;
+		return true;
+	}
+	return false;
+}
+
 /* Caller holds the mutex. 0 when no file exists for the path. */
 static int OpenPBR_FindOrLoad (const char *path)
 {

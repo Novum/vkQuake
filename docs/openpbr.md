@@ -53,7 +53,29 @@ images reached through `tiledimage`, `image`, `normalmap`, nodegraph outputs
 and the usual `fileprefix`. Relative file values are resolved beside the
 `.mtlx` file. The base-colour image becomes the surface texture, so a
 MaterialX material is picked and compiled exactly like the image it is named
-after.
+after. In the game the surface is drawn with that image itself at its full
+size, not with the map's 128-pixel stand-in, whenever a texture's material
+file (`textures/<map>/<name>` or `textures/<name>`, any of the kinds above)
+names a base colour.
+
+An opacity image makes the material a cutout. Its channel becomes the
+picture's alpha, and where any of it is less than half opaque the surface is
+drawn as a `{` texture is: alpha-tested, with holes the Radiance lighting
+also sees through. Such a picture is kept in memory (halved to at most 2048
+pixels a side), because the lighting reads the holes from it. An opacity
+image that is opaque everywhere changes nothing. The map editor compiles a
+solid static prop with such a material as a `func_detail_fence`
+([map editor](map-editor.md)), so it does not cut the floor away under its
+holes.
+
+Cutouts, these and `{` textures alike, keep the share of texels that pass the
+test in every mip level (coverage-preserving mipmaps), so thin wires stay
+whole far away instead of breaking into dots. Up close, where a texture is
+magnified, the four texels around each point are blended before the test
+whatever `gl_texturemode` says, so a hole's edge is a smooth line rather than
+steps the size of a texel. Parallax is not applied to cutouts: their holes
+are cut where the surface is, and a height field that falls into the holes
+would paint them onto the edges.
 
 Separate roughness and metalness images, as Poly Haven provides, are packed
 into the renderer's ORM map at load: green from roughness, blue from
@@ -70,8 +92,8 @@ yet and leave a warning. EXR values are linear, so
 normal, roughness, metalness and displacement maps keep their stored values;
 an EXR used as a base-colour picture is not gamma-converted. A displacement
 scale of `0.2` or less is used as the height depth; larger scales use the
-default, because MaterialX writes it in world units. Emission and opacity
-images are read but not sampled yet, and a coat roughness image uses `0.3`
+default, because MaterialX writes it in world units. Emission images are
+read but not sampled yet, and a coat roughness image uses `0.3`
 because the renderer has one coat roughness value. Advanced MaterialX nodes
 other than simple images, normal maps, displacement and the nodes that pass a
 picture on (`convert`, `extract`, `separate2` to `separate4`, `dot`) are
@@ -126,7 +148,9 @@ Maps are optional and named without extension:
   light with `occlusion_strength` (default 1).
 - `height_map`: a displacement/height picture for parallax occlusion. Its
   red channel becomes the alpha of the packed ORM map, so it needs no extra
-  texture binding. `height_scale` is the displacement in repeats of the
+  texture binding. White is the top of the surface and black the deepest
+  part, as displacement maps are made; the parallax march goes down from the
+  top, so ridges stand out and grooves sink. `height_scale` is the displacement in repeats of the
   picture (default `0.05`, up to `0.5`). When a material has no normal map
   but does have a height field, the height slope tilts the shading normal.
   The same height field

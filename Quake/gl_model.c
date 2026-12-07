@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "radiance_scene_alias.h"
 #include "bsp_vertex_weld.h"
 #include "texture_names.h"
+#include "openpbr.h"
 #include <limits.h>
 
 static void		 Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
@@ -503,7 +504,11 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 			Mod_FreeSpriteMemory ((msprite_t *)mod->extradata[PV_QUAKE1]);
 		// Last two ones are dummy textures
 		for (int i = 0; i < mod->numtextures - 2; ++i)
+		{
+			if (mod->textures[i])
+				SAFE_FREE (mod->textures[i]->material_pixels);
 			SAFE_FREE (mod->textures[i]);
+		}
 		for (int i = 0; i < mod->numsurfaces; ++i)
 			SAFE_FREE (mod->surfaces[i].polys);
 		SAFE_FREE (mod->hulls[0].clipnodes);
@@ -1098,6 +1103,101 @@ static void Mod_MaterialFileName (const texture_t *tx, char *out, size_t size)
 
 /*
 =================
+Mod_LoadMaterialTexture
+
+A world texture with no picture of its own name may have a material file
+(MaterialX or USD) beside it, as the editor's material browser makes: its
+base-colour picture is the texture, in place of the map's small stand-in. An
+opacity picture becomes the picture's alpha and makes the texture a cutout,
+as a '{' texture is, when it has holes. That picture is kept in memory as its
+own source, because the Radiance materials read a texture's holes from there.
+=================
+*/
+#define MATERIAL_CUTOUT_SIZE_MAX 2048
+static qboolean Mod_LoadMaterialTexture (qmodel_t *mod, texture_t *tx, const char *mapname, const char *material, unsigned min_path_id, unsigned flags)
+{
+	char	 path[MAX_OSPATH], colour[MAX_OSPATH], opacity[MAX_OSPATH], texturename[TEXMGR_NAME_MAX];
+	int		 channel = 0;
+	qboolean found = false;
+	for (int place = 0; place < 2 && !found; place++)
+	{
+		if (place == 0)
+			q_snprintf (path, sizeof (path), "textures/%s/%s", mapname, material);
+		else
+			q_snprintf (path, sizeof (path), "textures/%s", material);
+		found = OpenPBR_MaterialPictures (path, colour, sizeof (colour), opacity, sizeof (opacity), &channel);
+	}
+	if (!found)
+		return false;
+	// The OpenPBR material is found from this name, as for any picture of the texture's.
+	q_snprintf (texturename, sizeof (texturename), "%s:%s", mod->name, tx->material);
+	if (!opacity[0] && (tx->gltexture = TexMgr_LoadImageFile (mod, texturename, colour, min_path_id, TEXPREF_MIPMAP | flags)))
+		return true;
+
+	int			   width, height;
+	enum srcformat format = SRC_RGBA;
+	byte		  *pixels = Image_LoadImage (colour, &width, &height, &format, min_path_id);
+	if (!pixels)
+	{
+		Con_Warning ("%s: the colour picture %s of %s's material was not found\n", mod->name, colour, tx->material);
+		return false;
+	}
+	qboolean holes = false;
+	if (opacity[0] && format == SRC_RGBA)
+	{
+		int			   opacity_width, opacity_height;
+		enum srcformat opacity_format = SRC_RGBA;
+		byte		  *mask = Image_LoadImage (opacity, &opacity_width, &opacity_height, &opacity_format, min_path_id);
+		if (mask && opacity_format == SRC_RGBA && opacity_width > 0 && opacity_height > 0)
+		{
+			const int c = CLAMP (0, channel, 3);
+			for (int y = 0; y < height; y++)
+				for (int x = 0; x < width; x++)
+				{
+					const size_t sx = (size_t)((long long)x * opacity_width / width), sy = (size_t)((long long)y * opacity_height / height);
+					const byte	 alpha = mask[(sy * opacity_width + sx) * 4 + c];
+					pixels[((size_t)y * width + x) * 4 + 3] = alpha;
+					holes |= alpha < 128;
+				}
+		}
+		else
+			Con_Warning ("%s: the opacity picture %s of %s's material could not be read\n", mod->name, opacity, tx->material);
+		Mem_Free (mask);
+	}
+	if (!holes)
+	{
+		tx->gltexture = TexMgr_LoadImage (mod, texturename, width, height, format, pixels, colour, 0, TEXPREF_MIPMAP | flags);
+		Mem_Free (pixels);
+		return tx->gltexture != NULL;
+	}
+	// A cutout's picture stays in memory: halve it to a size that is worth keeping.
+	while (width > MATERIAL_CUTOUT_SIZE_MAX || height > MATERIAL_CUTOUT_SIZE_MAX)
+	{
+		const int half_width = q_max (1, width / 2), half_height = q_max (1, height / 2);
+		for (int y = 0; y < half_height; y++)
+			for (int x = 0; x < half_width; x++)
+				for (int k = 0; k < 4; k++)
+				{
+					const int x1 = q_min (x * 2 + 1, width - 1), y1 = q_min (y * 2 + 1, height - 1);
+					const unsigned sum = pixels[((size_t)(y * 2) * width + x * 2) * 4 + k] + pixels[((size_t)(y * 2) * width + x1) * 4 + k] +
+										 pixels[((size_t)y1 * width + x * 2) * 4 + k] + pixels[((size_t)y1 * width + x1) * 4 + k];
+					pixels[((size_t)y * half_width + x) * 4 + k] = (byte)((sum + 2) / 4);
+				}
+		width = half_width;
+		height = half_height;
+	}
+	tx->material_pixels = (byte *)Mem_Alloc ((size_t)width * height * 4);
+	memcpy (tx->material_pixels, pixels, (size_t)width * height * 4);
+	Mem_Free (pixels);
+	tx->type = TEXTYPE_CUTOUT;
+	tx->gltexture = TexMgr_LoadImage (
+		mod, texturename, width, height, SRC_RGBA, tx->material_pixels, "", (src_offset_t)tx->material_pixels,
+		TEXPREF_MIPMAP | TEXPREF_ALPHA | TEXPREF_ALPHATEST | flags);
+	return tx->gltexture != NULL;
+}
+
+/*
+=================
 Mod_LoadTextureTask
 =================
 */
@@ -1177,7 +1277,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 
 		extraflags = 0;
 		if (tx->name[0] == '{')
-			extraflags |= TEXPREF_ALPHA;
+			extraflags |= TEXPREF_ALPHA | TEXPREF_ALPHATEST;
 		// ericw
 
 		// external textures -- first look in "textures/mapname/" then look in "textures/"
@@ -1224,6 +1324,10 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 					q_strlcpy (texturename, filename2, sizeof (texturename));
 				tx->fullbright = TexMgr_LoadImage (mod, texturename, fwidth, fheight, fmt, data, filename2, 0, TEXPREF_MIPMAP | extraflags);
 			}
+		}
+		else if (Mod_LoadMaterialTexture (mod, tx, mapname, material, effective_min_path_id, extraflags))
+		{
+			// the pictures its material file names
 		}
 		else // use the texture from the bsp file
 		{

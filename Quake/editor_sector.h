@@ -215,5 +215,11 @@ bool EditorSector_MergeRooms (editor_sector_map_t *map, const size_t *sectors, s
 /* Lower sector boundary surfaces to ordinary MAP brushes. Source sectors are
  * not flattened on save. On success, out owns a complete Quake MAP document. */
 bool EditorSector_Compile (const editor_sector_map_t *map, editor_map_t *out, char *error, size_t error_size);
+/* The same, where fences, when not NULL, holds one flag for each sector. A
+ * solid static prop flagged so, one with a see-through material such as a
+ * chain-link fence, becomes a func_detail_fence: it still blocks movement,
+ * but cuts nothing out of the world around it, so the floor it stands on
+ * stays whole behind its holes, and visibility looks through it. */
+bool EditorSector_CompileFences (const editor_sector_map_t *map, const bool *fences, editor_map_t *out, char *error, size_t error_size);
 
 #endif

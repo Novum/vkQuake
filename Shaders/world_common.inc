@@ -1,10 +1,11 @@
 #if RADIANCE_LIGHTING
 #include "radiance_highlight.glsl"
 #endif
+#include "cutout.glsl"
 vec4 WorldFragmentColor ()
 {
 	vec4 diffuse = texture (diffuse_tex, in_texcoords.xy);
-	if (use_alpha_test && diffuse.a < 0.666f)
+	if (use_alpha_test && !Cutout_Keep (diffuse_tex, in_texcoords.xy, diffuse.a))
 		discard;
 
 	vec3  light;
@@ -55,7 +56,10 @@ vec4 WorldFragmentColor ()
 		light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
 #if RC_OPENPBR
 		pbr = OpenPBR_Enabled (); pbr_direct = direct; pbr_normal = normal;
-		if (pbr && OpenPBR_HasParallax ())
+		/* A cutout's holes are cut where the surface is, not where the
+		 * parallax would move the picture: its height field falls away into
+		 * the holes, and marching it there paints hole colours on the edges. */
+		if (pbr && !use_alpha_test && OpenPBR_HasParallax ())
 		{
 			pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
 			diffuse = texture (diffuse_tex, pbr_uv);

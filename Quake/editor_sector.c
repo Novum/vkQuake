@@ -1613,6 +1613,10 @@ static bool compiled_brushes_valid(const editor_map_t *map,char *error,size_t er
 }
 bool EditorSector_Compile(const editor_sector_map_t *map,editor_map_t *out,char *error,size_t error_size)
 {
+    return EditorSector_CompileFences(map,NULL,out,error,error_size);
+}
+bool EditorSector_CompileFences(const editor_sector_map_t *map,const bool *fences,editor_map_t *out,char *error,size_t error_size)
+{
     if(!out||!map||out==&map->entities)return fail(error,error_size,"Invalid sector compile destination");
     if(!EditorSector_Validate(map,error,error_size))return false;
     /* Embedded QBSP constructs finite-size base windings. Leave room for
@@ -1639,7 +1643,7 @@ bool EditorSector_Compile(const editor_sector_map_t *map,editor_map_t *out,char 
     world->num_brushes+=solid.num_brushes;free(solid.brushes);
     for(size_t s=0;s<map->num_sectors;++s){
         if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD)continue;
-        if(!sector_prop_export(map,s,&meshes[s],&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
+        if(!sector_prop_export(map,s,&meshes[s],fences&&fences[s],&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
     }
     for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);
     free(meshes);

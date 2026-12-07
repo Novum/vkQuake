@@ -18,10 +18,11 @@ layout(location = 2) in vec3 in_world_position;
 layout(location = 3) in vec3 in_normal;
 layout(constant_id = 1) const bool use_alpha_test = false;
 #include "radiance_world_normal.glsl"
+#include "cutout.glsl"
 layout(location = 0) out vec4 outNormal;
 layout(location = 1) out uvec2 outID;
 void main() {
-	if (use_alpha_test && texture(diffuse_tex, in_texcoords.xy).a < 0.666f) discard;
+	if (use_alpha_test && !Cutout_Keep(diffuse_tex, in_texcoords.xy, texture(diffuse_tex, in_texcoords.xy).a)) discard;
 	outNormal = vec4(length(in_normal) > 1e-6 ? normalize(in_normal) : RC_WorldSurfaceNormal(in_world_position), 0.0);
 	outID = uvec2(floatBitsToUint(push_constants.fog_color.x), uint(gl_PrimitiveID) + 1u);
 }

@@ -65,7 +65,7 @@ static void EditorMaterialAssets_AddMtlx (const char *path, const char *data, si
 	const qboolean read = UsdMaterial_IsFile (path) ? UsdMaterial_Parse (data, length, path, &params, &maps, NULL, 0) :
 		MaterialX_Parse (data, length, path, &params, &maps, NULL, NULL);
 	if (!read || !maps.base_color[0]) return;
-	EditorMaterials_AddMtlx (&assets.library, path, maps.base_color);
+	EditorMaterials_AddMtlx (&assets.library, path, maps.base_color, maps.opacity);
 }
 static void EditorMaterialAssets_ScanFolder (const char *root, const char *folder, int depth)
 {

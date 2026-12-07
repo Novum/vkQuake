@@ -31,7 +31,7 @@ int main(int argc,char **argv)
     const double dynamic_lo[]={32,-128,16},dynamic_hi[]={96,-64,80};
     const double sloped_lo[]={96,32,16},sloped_hi[]={160,96,80};
     const double speed[]={12,-8,4};
-    REQUIRE(argc==3||(argc==4&&(!strcmp(argv[3],"compare-dynamic")||!strcmp(argv[3],"vis-static")||!strcmp(argv[3],"vis-dynamic")||!strcmp(argv[3],"vis-nocollision"))));REQUIRE(EditorSector_Init(&m));
+    REQUIRE(argc==3||(argc==4&&(!strcmp(argv[3],"compare-dynamic")||!strcmp(argv[3],"vis-static")||!strcmp(argv[3],"vis-dynamic")||!strcmp(argv[3],"vis-nocollision")||!strcmp(argv[3],"vis-fence"))));REQUIRE(EditorSector_Init(&m));
     int vis=argc==4&&!strncmp(argv[3],"vis-",4);
     editor_sector_prop_type_t static_type=argc==4&&(!strcmp(argv[3],"compare-dynamic")||!strcmp(argv[3],"vis-dynamic"))?EDITOR_SECTOR_PROP_DYNAMIC:EDITOR_SECTOR_PROP_STATIC;
     REQUIRE(EditorSector_AddBox(&m,room_lo,room_hi,"stone1",NULL,error,sizeof(error)));
@@ -44,7 +44,9 @@ int main(int argc,char **argv)
         REQUIRE(EditorMap_SetProperty(&m.entities.entities[id],"origin","-128 -128 32"));
         REQUIRE(EditorMap_AddEntity(&m.entities,"light",&id));
         REQUIRE(EditorMap_SetProperty(&m.entities.entities[id],"origin","128 -128 128"));
-        REQUIRE(EditorSector_Compile(&m,&out,error,sizeof(error)));
+        /* A divider with a see-through material compiles as a fence. */
+        const bool fences[2]={false,true};
+        REQUIRE(EditorSector_CompileFences(&m,!strcmp(argv[3],"vis-fence")?fences:NULL,&out,error,sizeof(error)));
         REQUIRE(EditorMap_Serialize(&out,&text,&length));
         file=fopen(argv[1],"wb");REQUIRE(file);REQUIRE(fwrite(text,1,length,file)==length);
         {int close_result=fclose(file);file=NULL;REQUIRE(close_result==0);}

@@ -331,28 +331,34 @@ static void test_materialx (void)
 	assert (EditorMaterials_NameFromMtlx ("textures/stone.mtlx", name) && !strcmp (name, "stone"));
 	assert (!EditorMaterials_NameFromMtlx ("textures/.mtlx", name) && !EditorMaterials_NameFromMtlx ("textures/a b.mtlx", name) &&
 		!EditorMaterials_NameFromMtlx ("models/stone.mtlx", name) && !EditorMaterials_NameFromMtlx ("textures/stone.png", name));
-	assert (EditorMaterials_AddMtlx (&library, "textures/Walls/Office.MTLX", "textures/Walls/Office_Color"));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Walls/Office.MTLX", "textures/Walls/Office_Color", NULL));
 	assert (library.count == 1);
 	const editor_material_t *material = EditorMaterials_Find (&library, "walls/office");
 	assert (material && (material->sources & EDITOR_MATERIAL_MTLX) && (material->sources & EDITOR_MATERIAL_IMAGE));
 	assert (!strcmp (material->image, "textures/Walls/Office_Color") && !strcmp (material->mtlx, "textures/Walls/Office.MTLX"));
+	assert (!(material->sources & EDITOR_MATERIAL_CUTOUT));
 	/* The map names it in lower case; the engine receives the file's spelling. */
 	EditorMaterials_GameName (material, name);
 	assert (!strcmp (name, "Walls/Office"));
-	assert (!EditorMaterials_AddMtlx (&library, "textures/Office.MTLX", ""));
-	assert (!EditorMaterials_AddMtlx (NULL, "textures/Office.MTLX", "textures/Office_Color"));
+	assert (!EditorMaterials_AddMtlx (&library, "textures/Office.MTLX", "", NULL));
+	assert (!EditorMaterials_AddMtlx (NULL, "textures/Office.MTLX", "textures/Office_Color", NULL));
 	/* USD layers are material files too; a text and a binary one of the same
 	 * name are one material. */
 	assert (EditorMaterials_NameFromMtlx ("textures/Fence008A_4K-JPG.usda", name) && !strcmp (name, "fence008a_4k-jpg"));
 	assert (EditorMaterials_NameFromMtlx ("textures/props/Crate.USD", name) && !strcmp (name, "props/crate"));
 	assert (!EditorMaterials_NameFromMtlx ("textures/Crate.usdz", name) && !EditorMaterials_NameFromMtlx ("textures/.usdc", name));
-	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usda", "textures/Fence008A_4K_Color"));
-	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usdc", "textures/Fence008A_4K_Color"));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usda", "textures/Fence008A_4K_Color", "textures/Fence008A_4K_Opacity"));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usdc", "textures/Fence008A_4K_Color", "textures/Fence008A_4K_Opacity"));
 	assert (library.count == 2);
 	material = EditorMaterials_Find (&library, "fence008a_4k-jpg");
-	assert (material && (material->sources & EDITOR_MATERIAL_MTLX));
+	/* An opacity image makes a cutout, which the editor compiles as a fence. */
+	assert (material && (material->sources & EDITOR_MATERIAL_MTLX) && (material->sources & EDITOR_MATERIAL_CUTOUT));
 	EditorMaterials_GameName (material, name);
 	assert (!strcmp (name, "Fence008A_4K-JPG"));
+	/* The file offered last describes it: one without opacity makes it whole. */
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usd", "textures/Fence008A_4K_Color", ""));
+	material = EditorMaterials_Find (&library, "fence008a_4k-jpg");
+	assert (material && !(material->sources & EDITOR_MATERIAL_CUTOUT));
 	EditorMaterials_Free (&library);
 }
 
