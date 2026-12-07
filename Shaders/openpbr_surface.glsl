@@ -250,8 +250,12 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
  * twoSided: direct also holds the light arriving on the back, as it does for
  * the receivers of a transmissive material. Without it such a material still
  * gives up its share of diffuse reflection, and only ambient light crosses it.
- * Returns the lit colour; the caller adds fullbright, fog and highlights. */
-vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct, vec3 ambient, bool twoSided)
+ * Returns the lit colour; the caller adds fullbright, fog and highlights.
+ * position is where the surface is drawn, for its view direction and the
+ * slope of its texture; lit_at is where its light is gathered: lights and
+ * their shadows, traced reflections and the probe reflection. They differ
+ * for the weapon in the player's hands, which is lit at the eye. */
+vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 normal, vec3 direct, vec3 ambient, bool twoSided)
 {
 	OpenPBRParams p;
 	p.base_color = texel * openpbr.base_color_weight.rgb; p.base_weight = openpbr.base_color_weight.a;
@@ -374,7 +378,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 			const float angle = 6.2831853 * fract (seed + float (i) * 0.61803398875);
 			const vec3  dir = normalize (reflection + (cos (angle) * tangent + sin (angle) * bitangent) * radius);
 			RCSceneHit ray_hit;
-			if (!RC_SceneTrace (position + normal * 0.05, dir, 0.01, 8192.0, ray_hit) || ray_hit.material >= rcLighting.counts.y) continue;
+			if (!RC_SceneTrace (lit_at + normal * 0.05, dir, 0.01, 8192.0, ray_hit) || ray_hit.material >= rcLighting.counts.y) continue;
 			/* An emitter is seen from its front: what faces away is its back,
 			 * and its image does not belong on this surface. */
 			if (dot (ray_hit.normal, dir) >= 0.0) continue;
@@ -397,7 +401,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 	/* Lobes that trace no shadow of their own: the receiver's shadow covers them. */
 	vec3 receiverSpecular = vec3 (0.0);
 	twoSided = twoSided && p.transmission_weight > 0.0;
-	vec3 cellFloat = floor ((position - rcLighting.grid_origin.xyz) * rcLighting.grid_inv_cell_size.xyz);
+	vec3 cellFloat = floor ((lit_at - rcLighting.grid_origin.xyz) * rcLighting.grid_inv_cell_size.xyz);
 	bool useGrid = (rcLighting.counts.w & 1u) != 0u && all (greaterThanEqual (cellFloat, vec3 (0.0))) &&
 		all (lessThan (cellFloat, vec3 (rcLighting.grid_dimensions.xyz)));
 	uint first = 0u, end = rcLighting.counts.x;
@@ -418,8 +422,8 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 		if (lightIndex >= rcLighting.counts.x) continue;
 		vec3 L, specularL, radiance; float cosine, specularDistance;
 		/* The receiver lit this light from the side it is on. */
-		vec3 side = twoSided ? RC_LightSideNormal (rcLights[lightIndex], position, normal) : normal;
-		if (!OpenPBR_Light (rcLights[lightIndex], position, side, reflection, L, specularL, specularDistance, radiance, cosine)) continue;
+		vec3 side = twoSided ? RC_LightSideNormal (rcLights[lightIndex], lit_at, normal) : normal;
+		if (!OpenPBR_Light (rcLights[lightIndex], lit_at, side, reflection, L, specularL, specularDistance, radiance, cosine)) continue;
 		radiance *= 0.3183098861837907;
 		if (dot (side, normal) < 0.0) { behind += radiance * cosine; continue; }
 		lambert += radiance * cosine;
@@ -463,7 +467,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 			if (traced)
 			{
 				const bool directional = rcLights[lightIndex].metadata.x == RC_LIGHT_DIRECTIONAL;
-				vec3 source = position;
+				vec3 source = lit_at;
 				float distance = 1e9;
 				if (!directional)
 				{
@@ -473,7 +477,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 					 * as the other stops short of walls in between: a floor
 					 * beside a lit room showed its lamp's highlight. */
 					distance = specularDistance;
-					source = position + specularL * distance;
+					source = lit_at + specularL * distance;
 				}
 				const int   samples = int (clamp (rcLighting.specular_parameters.x, 1.0, 8.0));
 				const float source_radius = max (rcLighting.shadow_parameters.y, 0.0);
@@ -486,9 +490,9 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 				const bool emitter = rcLights[lightIndex].metadata.x == RC_LIGHT_EMISSIVE;
 				/* An emitter that is not flat is not its own blocker (RC_EmissiveRayReach). */
 				const float search = directional ? distance : max (min (distance - source_radius,
-					emitter ? RC_EmissiveRayReach (rcLights[lightIndex], position, specularL, distance) : distance), 0.01);
+					emitter ? RC_EmissiveRayReach (rcLights[lightIndex], lit_at, specularL, distance) : distance), 0.01);
 				RCSceneHit blocker;
-				if (!RC_SceneTrace (position + normal * 0.05, specularL, 0.01, search, blocker))
+				if (!RC_SceneTrace (lit_at + normal * 0.05, specularL, 0.01, search, blocker))
 					blocked = false;
 				else if (!directional)
 				{
@@ -522,11 +526,11 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 						else
 						{
 							const vec3 target = source + across * (kernel * sqrt (u));
-							dir = normalize (target - position);
-							reach = length (target - position);
-							if (emitter) reach = RC_EmissiveRayReach (rcLights[lightIndex], position, dir, reach);
+							dir = normalize (target - lit_at);
+							reach = length (target - lit_at);
+							if (emitter) reach = RC_EmissiveRayReach (rcLights[lightIndex], lit_at, dir, reach);
 						}
-						if (reach > 1e-4 && RC_LightVisible (position, side, dir, reach, directional)) ++lit;
+						if (reach > 1e-4 && RC_LightVisible (lit_at, side, dir, reach, directional)) ++lit;
 					}
 					specular_visibility = mix (1.0, float (lit) / float (samples), specular_shadow);
 				}
@@ -584,7 +588,7 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 		/* Probe cells are coarse; keep the sample well off the surface so a
 		 * wall does not reflect itself and its edges do not halate. */
 		const float bias = max (0.5, max (rcLevels[0].origin_spacing.w, 1.0) * 0.1);
-		if (RC_SampleRadiance (position + normal * bias, reflection, probe, probe_coverage))
+		if (RC_SampleRadiance (lit_at + normal * bias, reflection, probe, probe_coverage))
 		{
 			/* A very bright emitter can make one probe far brighter than the
 			 * rest of the room; without a bound its reflection blows out. */
@@ -604,5 +608,11 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 	color += occlusion * radianceFill * (max (ambient, vec3 (0.0)) * (s.ambient_diffuse + s.transmission) +
 		(reflected + ray_reflection) * s.ambient_specular * max (openpbr.shading.w, 0.0) * (reflection_gain > 0.0 ? reflection_gain : 1.0) * specular_gain);
 	return max (color, vec3 (0.0)) + s.emission;
+}
+
+/* Lit where the surface is drawn. */
+vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct, vec3 ambient, bool twoSided)
+{
+	return OpenPBR_ShadeAt (texel, uv, position, position, normal, direct, ambient, twoSided);
 }
 #endif

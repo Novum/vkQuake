@@ -104,6 +104,11 @@ cvar_t r_viewmodel_quake = {"r_viewmodel_quake", "0", CVAR_ARCHIVE_GAME};
  * that it is seen in the dark. 0 is no such floor: in the dark it is dark.
  * 1 is Quake's. */
 cvar_t r_viewmodel_minlight = {"r_viewmodel_minlight", "0", CVAR_ARCHIVE};
+/* The weapon in the hand is drawn a little in front of the eye, and close to
+ * a wall it reaches into it. 1 lights all of it as if it were at the eye: the
+ * light there, and the lights seen from there. 0 lights each point of it
+ * where it is drawn. */
+cvar_t r_viewmodel_eye_light = {"r_viewmodel_eye_light", "1", CVAR_ARCHIVE};
 
 extern int in_forward, in_forward2, in_back;
 
@@ -1245,4 +1250,5 @@ void V_Init (void)
 
 	Cvar_RegisterVariable (&r_viewmodel_quake); // MarkV
 	Cvar_RegisterVariable (&r_viewmodel_minlight);
+	Cvar_RegisterVariable (&r_viewmodel_eye_light);
 }

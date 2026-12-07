@@ -47,13 +47,26 @@ vec4 AliasFragmentColor ()
 #else
 		bool two_sided = false;
 #endif
-		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (in_world_position);
-#if RC_RECEIVER_FULL_LIGHT
+		/* The weapon in the player's hands is drawn a little in front of the
+		 * eye, so near a wall it reaches into it or past it; its light, and
+		 * the material's reflections and shadows, are gathered at the eye,
+		 * which is always in the open. Only the normal varies across it. */
+		const bool at_eye = (ubo.flags & 0x40u) != 0u;
+		const vec3 lit_at = at_eye ? rcLighting.gi_camera_fade.xyz : in_world_position;
+		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (lit_at);
 		vec3 direct, minimum;
+		if (at_eye)
+		{
+			if (bounce_gain > 0.0)
+				RC_SampleDiffuseMode (lit_at, normal, rcLighting.receiver_filter.x, indirect);
+			RC_EvaluateDirectSided (lit_at, normal, two_sided, direct, minimum);
+		}
+		else
+		{
+#if RC_RECEIVER_FULL_LIGHT
 		RC_ReceiverFullLight (ivec2(gl_FragCoord.xy), indirect, direct, minimum);
 #else
 #if RC_RECEIVER_REUSE
-		vec3 direct, minimum;
 		bool reused_indirect, reused_direct;
 		RC_ReceiverLighting (ivec2(gl_FragCoord.xy), uvec2(push_constants.receiver_token, uint(gl_PrimitiveID) + 1u), in_world_position, normal,
 			bounce_gain > 0.0, indirect, reused_indirect, direct, minimum, reused_direct);
@@ -68,22 +81,17 @@ vec4 AliasFragmentColor ()
 #if RC_RECEIVER_REUSE
 		if (!reused_direct && RC_NoteFallback (2u))
 			RC_EvaluateDirectSided (in_world_position, normal, two_sided, direct, minimum);
+#else
+		/* RC_EvaluateLighting, keeping the direct term for the material. */
+		RC_EvaluateDirectSided (in_world_position, normal, two_sided, direct, minimum);
 #endif
 #endif
-#if RC_RECEIVER_REUSE
+		}
 		vec3 light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
+#if RC_RECEIVER_REUSE
 		/* Debug view: green reused, red direct missed, blue indirect missed, magenta both. */
 		if ((rcLighting.counts.w & 64u) != 0u)
 			return vec4 ((rcFallbackMask & 2u) != 0u ? 1.0 : 0.0, rcFallbackMask == 0u ? 1.0 : 0.0, (rcFallbackMask & 1u) != 0u ? 1.0 : 0.0, 1.0);
-#else
-#if RC_OPENPBR
-		/* RC_EvaluateLighting, keeping the direct term for the material. */
-		vec3 direct, minimum;
-		RC_EvaluateDirectSided (in_world_position, normal, two_sided, direct, minimum);
-		vec3 light = RC_CombineDirectIndirect (direct, minimum, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
-#else
-		vec3 light = RC_EvaluateLighting (in_world_position, normal, max (indirect * bounce_gain, RC_SkyAmbient (normal)));
-#endif
 #endif
 		/* Quake's viewmodel/player minimums keep them visible in dark areas. */
 		float minimum_sum = ((ubo.flags & 0x8u) != 0u) ? 0.72 : (((ubo.flags & 0x10u) != 0u) ? 0.24 : 0.0);
@@ -101,7 +109,7 @@ vec4 AliasFragmentColor ()
 				pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
 				result.rgb = texture (diffuse_tex, pbr_uv).rgb;
 			}
-			vec3 linear = OpenPBR_Shade (OPBR_SRGBToLinear (result.rgb), pbr_uv, in_world_position, normal, direct, light - direct, two_sided);
+			vec3 linear = OpenPBR_ShadeAt (OPBR_SRGBToLinear (result.rgb), pbr_uv, in_world_position, lit_at, normal, direct, light - direct, two_sided);
 			result.rgb = OPBR_LinearToSRGB (linear);
 		}
 		else

@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "radiance_receiver_model.h"
 
 extern cvar_t r_viewmodel_minlight; // how much of Quake's floor under the weapon's light is kept: none by default
+extern cvar_t r_viewmodel_eye_light; // the weapon in the hand lit at the eye
 extern cvar_t r_drawflat, gl_fullbrights, r_lerpmodels, r_lerpmove, r_showtris; // johnfitz
 extern cvar_t r_lerpturn;
 extern cvar_t cl_gun_fovscale, cl_gun_x, cl_gun_y, cl_gun_z;
@@ -314,6 +315,7 @@ static void GL_DrawAliasFrame (
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
 		if (has_alpha && !editor_projection && showtris == 0) ubo->flags |= 0x20;
 		if (radiance && e == &cl.viewent && r_viewmodel_minlight.value > 0) ubo->flags |= 0x8;
+		if (radiance && e == &cl.viewent && r_viewmodel_eye_light.value) ubo->flags |= 0x40;
 		if (radiance && R_EntityHasLeastLight (e)) ubo->flags |= 0x10;
 
 		if (!editor_projection && (r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value)))
@@ -354,6 +356,7 @@ static void GL_DrawAliasFrame (
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
 		if (has_alpha && !editor_projection && showtris == 0) ubo->flags |= 0x20;
 		if (radiance && e == &cl.viewent && r_viewmodel_minlight.value > 0) ubo->flags |= 0x8;
+		if (radiance && e == &cl.viewent && r_viewmodel_eye_light.value) ubo->flags |= 0x40;
 		if (radiance && R_EntityHasLeastLight (e)) ubo->flags |= 0x10;
 		if (!editor_projection && (r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value)))
 			ubo->flags |= 0x2;

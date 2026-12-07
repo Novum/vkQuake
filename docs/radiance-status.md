@@ -134,6 +134,16 @@ Quake never lets the weapon in the hand be darker than a certain grey, so
 that it is seen in the dark. That floor is off by default: in the dark the
 weapon is dark, and it is seen by what lights it. `r_viewmodel_minlight 1`
 puts Quake's floor back, in both renderers.
+
+The weapon in the hand is drawn a little in front of the eye, so close to a
+wall it reaches into the wall, or through it. Lit where each point of it is
+drawn, it took its light from the far side of the wall, or from inside it,
+and came out washed white. With `r_viewmodel_eye_light 1`, the default, all
+of it is lit as if it were at the eye: the light gathered there, the lights
+seen from there and their shadows, and a material's reflections. Only which
+way each point faces still changes its light; how it looks from the eye and
+the grain of its texture still come from where it is drawn. 0 puts back the
+light of each point where it is drawn.
 The bounce gain has no fixed upper limit for receiver lighting; negative or
 non-finite values do not produce negative or non-finite gain. The gain used
 inside the recursive probe feedback remains capped at 0.95 to keep repeated
