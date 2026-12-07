@@ -4,12 +4,12 @@
  * engine dependencies.
  *
  * A wall line is solid when there is nothing behind the face, above it or
- * below it: an outer wall or the side of a pillar. It is a ledge when there
- * is room behind it above its top (a drop to a lower floor) or below its
- * bottom (the lintel over a doorway, a lower ceiling): a line between two
- * areas a player can see across. A ledge no taller than a step that has
- * another such step behind it is a stair, so a flight of stairs is drawn as
- * a run of close lines.
+ * below it: an outer wall or the side of a pillar. It is a drop when there
+ * is room behind it above its top: its top is the edge of a floor, from
+ * which one can drop to the floor in front of it. It is a lintel when there
+ * is room behind it below its bottom only: the wall over a doorway, a lower
+ * ceiling. A drop no taller than a step that has another such step behind
+ * it is a stair, so a flight of stairs is drawn as a run of close lines.
  */
 #ifndef QUIVER_AUTOMAP_H
 #define QUIVER_AUTOMAP_H
@@ -17,7 +17,8 @@
 typedef enum
 {
 	AUTOMAP_SOLID,
-	AUTOMAP_LEDGE,
+	AUTOMAP_DROP,
+	AUTOMAP_LINTEL,
 	AUTOMAP_STAIR
 } automap_kind_t;
 
@@ -62,8 +63,8 @@ typedef int (*automap_solid_t) (void *user, const float point[3]);
  * every wall is solid. Returns 0 if out of memory. */
 int Automap_AddFace (automap_t *map, const float (*corners)[3], int count, const float normal[3], int face, automap_solid_t solid, void *user);
 
-/* After the last face: turns the ledges that are steps of a flight of stairs
- * into stairs. */
+/* After the last face: the steps that are not part of a flight of stairs
+ * become drops. */
 void Automap_FindStairs (automap_t *map);
 
 void Automap_Free (automap_t *map);

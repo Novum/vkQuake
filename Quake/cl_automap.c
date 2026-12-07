@@ -4,9 +4,9 @@
  * Everything higher than a little above their head is cut away, so the floor
  * they are on shows with its walls standing round it, and the floors below
  * it show further off and darker; a level built over another does not hide
- * it. Floors are a dark violet, solid walls
- * red, ledges, lintels, doors and lifts yellow, stairs a run of red lines,
- * and the player a green square with a mark the way they face.
+ * it. Floors are a dark violet and walls red; the edge of a floor one can
+ * drop from (a ledge, a lift's top) is yellow, stairs are a run of red
+ * lines, and the player a green square with a mark the way they face.
  *
  * What is drawn comes from the level's BSP (automap.c sorts its faces), so
  * every map has one. See docs/automap.md. */
@@ -34,7 +34,7 @@ static cvar_t scr_automap_cut = {"scr_automap_cut", "96", CVAR_ARCHIVE};
  * further down. */
 static cvar_t scr_automap_depth = {"scr_automap_depth", "768", CVAR_ARCHIVE};
 
-static const byte floor_colour[3] = {60, 60, 120}, solid_colour[3] = {255, 80, 80}, ledge_colour[3] = {255, 255, 0},
+static const byte floor_colour[3] = {60, 60, 120}, solid_colour[3] = {255, 80, 80}, drop_colour[3] = {255, 255, 0},
 				  player_colour[3] = {0, 255, 0};
 #define WALL_ALPHA	 0.16f /* the walls facing the viewer are seen through */
 #define DEPTH_RANGE	 131072.0f
@@ -225,7 +225,7 @@ static void CL_Automap_Place (const float point[3], const float origin[3], float
 
 /* Floors as filled polygons; walls as faint faces when they face the viewer
  * and lines along their bottom and their top, cut where the view is cut.
- * A brush model is drawn where its entity is, and all its lines yellow. */
+ * A brush model is drawn where its entity is. */
 static void CL_Automap_Floors (const view_t *view, const automap_t *map, int first, int count, const float origin[3], float yaw)
 {
 	const float c = cosf (yaw), s = sinf (yaw);
@@ -269,8 +269,11 @@ static void CL_Automap_Walls (const view_t *view, const automap_t *map, int firs
 			CL_Automap_Place (flat[k], origin, c, s, corner[k]);
 			corner[k][2] = k < 2 ? zmin : top;
 		}
-		const byte *rgb = brush || line->kind == AUTOMAP_LEDGE ? ledge_colour : solid_colour;
-		const float fade = CL_Automap_Fade (view, top);
+		/* Walls are red. Yellow is only the top edge of a drop, where a floor
+		 * ends over the floor in front of it, unless the view cuts the wall
+		 * lower down. A brush model's top counts, as a lift's does. */
+		const qboolean edge = zmax <= view->top && (brush || line->kind == AUTOMAP_DROP);
+		const float	   fade = CL_Automap_Fade (view, top);
 		if (faces)
 		{
 			/* The way the wall faces: from a to b turned a quarter clockwise. */
@@ -284,13 +287,13 @@ static void CL_Automap_Walls (const view_t *view, const automap_t *map, int firs
 			for (int j = 0; j < 6; ++j)
 			{
 				CL_Automap_Project (view, corner[quad[j]], 0, &out[j]);
-				CL_Automap_Colour (&out[j], rgb, fade, WALL_ALPHA);
+				CL_Automap_Colour (&out[j], solid_colour, fade, WALL_ALPHA);
 			}
 			continue;
 		}
-		CL_Automap_Line (view, corner[0], corner[1], rgb, CL_Automap_Fade (view, zmin), LINE_BIAS);
+		CL_Automap_Line (view, corner[0], corner[1], solid_colour, CL_Automap_Fade (view, zmin), LINE_BIAS);
 		if (top - zmin >= 1.0f)
-			CL_Automap_Line (view, corner[3], corner[2], rgb, fade, LINE_BIAS);
+			CL_Automap_Line (view, corner[3], corner[2], edge ? drop_colour : solid_colour, fade, LINE_BIAS);
 	}
 }
 

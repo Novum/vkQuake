@@ -106,8 +106,10 @@ int Automap_AddFace (automap_t *map, const float (*corners)[3], int count, const
 		}
 		if (open_above && zmax - zmin <= AUTOMAP_STEP_HEIGHT)
 			kind = AUTOMAP_STAIR; /* until Automap_FindStairs finds it alone */
-		else if (open_above || open_below)
-			kind = AUTOMAP_LEDGE;
+		else if (open_above)
+			kind = AUTOMAP_DROP;
+		else if (open_below)
+			kind = AUTOMAP_LINTEL;
 	}
 
 	if (!Automap_Grow ((void **)&map->lines, &map->max_lines, map->num_lines + 1, sizeof (*map->lines)))
@@ -160,10 +162,10 @@ void Automap_FindStairs (automap_t *map)
 	char *paired = calloc ((size_t)(map->num_lines ? map->num_lines : 1), 1);
 	if (!steps || !paired)
 	{
-		/* No room to look: every step is drawn as a ledge. */
+		/* No room to look: every step is drawn as a drop. */
 		for (int i = 0; i < map->num_lines; ++i)
 			if (map->lines[i].kind == AUTOMAP_STAIR)
-				map->lines[i].kind = AUTOMAP_LEDGE;
+				map->lines[i].kind = AUTOMAP_DROP;
 		free (steps);
 		free (paired);
 		return;
@@ -177,7 +179,7 @@ void Automap_FindStairs (automap_t *map)
 				paired[steps[i]] = paired[steps[j]] = 1;
 	for (int i = 0; i < count; ++i)
 		if (!paired[steps[i]])
-			map->lines[steps[i]].kind = AUTOMAP_LEDGE;
+			map->lines[steps[i]].kind = AUTOMAP_DROP;
 	free (steps);
 	free (paired);
 }

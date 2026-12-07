@@ -1,5 +1,5 @@
-/* The automap's level from above: which faces become floors and which
- * walls are solid, ledges or stairs, in a small level made of boxes. */
+/* The automap's level: which faces become floors and which walls are solid,
+ * drops, lintels or stairs, in a small level made of boxes. */
 #include "automap.h"
 
 #include <assert.h>
@@ -8,8 +8,9 @@
 #include <string.h>
 
 /* The level: solid everywhere except these rooms of air, and these boxes
- * stand in them. Room one has a pillar, a lone step, a high platform and a
- * flight of three stairs; a doorway lower than the rooms leads to room two. */
+ * stand in them. Room one has a pillar, a lone step, a high platform, a
+ * shelf and a flight of three stairs; a doorway lower than the rooms leads
+ * to room two. */
 typedef struct
 {
 	float mins[3], maxs[3];
@@ -23,6 +24,7 @@ static const box_t blocks[] = {
 	{{200, 200, 0}, {232, 232, 256}}, /* a pillar */
 	{{300, 100, 0}, {400, 200, 16}},  /* a lone step */
 	{{300, 300, 0}, {400, 400, 64}},  /* a platform too high to step on */
+	{{450, 450, 64}, {500, 500, 96}}, /* a shelf with room under it */
 	{{100, 300, 0}, {164, 512, 16}},  /* the stairs, from the front */
 	{{100, 332, 0}, {164, 512, 32}},
 	{{100, 364, 0}, {164, 512, 48}},
@@ -108,11 +110,15 @@ int main (void)
 	assert (Wall (&map, 0, 200, -1, 200, 232, 0, 256, 11) == AUTOMAP_SOLID);
 	assert (Wall (&map, 1, 232, 1, 200, 232, 0, 256, 12) == AUTOMAP_SOLID);
 	assert (Wall (&map, 0, 512, -1, 0, 200, 0, 256, 13) == AUTOMAP_SOLID);
-	/* The wall over the doorway has the doorway under it: a ledge. */
-	assert (Wall (&map, 0, 512, -1, 200, 264, 112, 256, 14) == AUTOMAP_LEDGE);
+	/* The wall over the doorway has the doorway under it and nothing over
+	 * it: a lintel. */
+	assert (Wall (&map, 0, 512, -1, 200, 264, 112, 256, 14) == AUTOMAP_LINTEL);
 	/* The high platform's sides have its top above them. */
-	assert (Wall (&map, 1, 300, -1, 300, 400, 0, 64, 15) == AUTOMAP_LEDGE);
-	assert (Wall (&map, 0, 400, 1, 300, 400, 0, 64, 16) == AUTOMAP_LEDGE);
+	assert (Wall (&map, 1, 300, -1, 300, 400, 0, 64, 15) == AUTOMAP_DROP);
+	assert (Wall (&map, 0, 400, 1, 300, 400, 0, 64, 16) == AUTOMAP_DROP);
+	/* The shelf has room over it and under it: its top is an edge all the
+	 * same. */
+	assert (Wall (&map, 0, 450, -1, 450, 500, 64, 96, 17) == AUTOMAP_DROP);
 	/* The lone step and the three stairs could each be a stair until the
 	 * stairs are looked for. */
 	assert (Wall (&map, 1, 100, -1, 300, 400, 0, 16, 20) == AUTOMAP_STAIR);
@@ -130,8 +136,9 @@ int main (void)
 
 	Automap_FindStairs (&map);
 	assert (KindOf (&map, 30) == AUTOMAP_STAIR && KindOf (&map, 31) == AUTOMAP_STAIR && KindOf (&map, 32) == AUTOMAP_STAIR);
-	assert (KindOf (&map, 20) == AUTOMAP_LEDGE && KindOf (&map, 21) == AUTOMAP_LEDGE && KindOf (&map, 33) == AUTOMAP_LEDGE);
-	assert (KindOf (&map, 14) == AUTOMAP_LEDGE && KindOf (&map, 10) == AUTOMAP_SOLID && KindOf (&map, 40) == AUTOMAP_SOLID);
+	assert (KindOf (&map, 20) == AUTOMAP_DROP && KindOf (&map, 21) == AUTOMAP_DROP && KindOf (&map, 33) == AUTOMAP_DROP);
+	assert (KindOf (&map, 14) == AUTOMAP_LINTEL && KindOf (&map, 10) == AUTOMAP_SOLID && KindOf (&map, 40) == AUTOMAP_SOLID);
+	assert (KindOf (&map, 15) == AUTOMAP_DROP);
 
 	/* A face seen edge on from above and a sliver are left out. */
 	const float sliver[3][3] = {{0, 0, 0}, {0.1f, 0, 0}, {0.1f, 0, 50}}, side[3] = {0, -1, 0};

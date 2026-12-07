@@ -10,13 +10,15 @@ off and darker. A level built over another does not hide it, as one drawn
 straight down would.
 
 - Floors are a dark violet.
-- Solid walls are red: an outer wall, the side of a pillar. The side of a
-  wall that faces the viewer is drawn faintly, so the rooms read as boxes;
-  the far side is left out so that one can see into them.
-- Ledges are yellow: a drop to a lower floor, or a lintel over a doorway or
-  any lower ceiling, where one can see from one side to the other.
+- Walls are red, all of them: outer walls, pillars, the wall over a
+  doorway. The side of a wall that faces the viewer is drawn faintly, so the
+  rooms read as boxes; the far side is left out so that one can see into
+  them.
+- Yellow is the edge of a floor one can drop from to a lower one: the top
+  of a ledge, the rim of a stairwell, the top of a lift. It shows only
+  below the cut, where the edge is really there.
 - Stairs are a run of close red lines.
-- Doors, lifts and other moving brushes are yellow, where they are now.
+- Doors, lifts and other moving brushes are drawn where they are now.
 - The player is a green square with a dot in it and a mark the way they
   face, in the middle of the screen.
 
@@ -49,9 +51,10 @@ The map is made from the level's BSP when it is first shown, so every map
 has one, whatever it was built with (`Quake/automap.c`, tested by
 `tests/automap_test.c`; drawn by `Quake/cl_automap.c`). A face facing up is
 a floor and one facing sideways a wall; ceilings are left out, and so are
-sky and water. Whether a wall is solid or a ledge is asked of the BSP: is
-there room behind it above its top or below its bottom? A ledge no higher
-than a step with another such step behind it is a stair.
+sky and water. What a wall is, is asked of the BSP: with room behind it
+above its top it is a drop, whose top is drawn yellow; with room behind it
+below its bottom only it is a lintel; with neither it is solid. A drop no
+higher than a step with another such step behind it is a stair.
 
 Because it is the compiled level, a wall between two rooms is two lines,
 one on each side, as thick as the wall; and the sector editor's own splits
