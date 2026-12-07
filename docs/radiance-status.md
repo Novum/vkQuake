@@ -21,7 +21,10 @@ once the pipelines were warm. The traced specular work is also gated by what it
 can contribute: a lobe below 0.4% normal-incidence reflectance traces nothing,
 per-light specular shadows only run below
 `r_openpbr_specular_shadow_roughness` (default 0.5), and the reflection cone
-drops from 8 to 2 rays as roughness rises. The first launch after shader
+drops from 8 to 2 rays as roughness rises. A lobe that traces no shadow of its
+own is darkened as the surface's diffuse light is, by the share of its direct
+light the receiver found visible; before, it had no shadow at all, and a rough
+floor showed a lamp's highlight through the wall between them. The first launch after shader
 changes still spends time creating the new pipeline variants; the per-frame
 times above are measured once those are warm.
 
@@ -138,6 +141,11 @@ bounces bounded, independently of the receiver gain.
 Emissive-source attenuation falls linearly to zero at the source radius, with
 distance measured from the closest point on the emitting rectangle. This is
 separate from map point-light attenuation and dynamic-light falloff.
+Each emitting surface's rectangle is the smallest that holds it, turned to lie
+along one of its own edges. It used to be turned to the first edge of the
+surface's first triangle, which can be a diagonal of the face; a rectangle so
+turned reached past the face, and a ceiling panel against a wall then lit the
+room on the wall's other side as if it hung there.
 The emissive gain applies both to direct-light proxies and to emissive surfaces
 that are omitted from the proxy budget and reached by probe rays. Zero disables
 both contributions for newly evaluated lighting; previously traced indirect

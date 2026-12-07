@@ -74,6 +74,108 @@ static bool RCEmit_Material(const radiance_material_atlas_t *a, size_t index, do
 	for(int c=0;c<3;++c) rgb[c]=rgb[c]/((double)w*h)*fmax(0,m->emission[c])*fmax(0,m->emission[3]);
 	return true;
 }
+static bool RCEmit_Emits(const rc_scene_triangle_t *t, const double (*colors)[3])
+{
+	uint32_t m=t->metadata[0];
+	return !(t->metadata[1]&RC_SCENE_SKY) && (colors[m][0]>0 || colors[m][1]>0 || colors[m][2]>0);
+}
+static size_t RCEmit_FindGroup(const rc_emit_group_t *groups, const uint32_t *slots, size_t slot_count, const rc_scene_triangle_t *t)
+{
+	uint32_t m=t->metadata[0], surface=t->metadata[2], instance=t->metadata[3], dynamic=t->metadata[1]&RC_SCENE_DYNAMIC;
+	size_t slot=(size_t)RCEmit_Hash(m,surface,instance,dynamic)&(slot_count-1);
+	while(slots[slot]) { const rc_emit_group_t *g=&groups[slots[slot]-1];
+		if(g->material==m && g->surface==surface && g->instance==instance && g->dynamic==dynamic) return slots[slot]-1;
+		slot=(slot+1)&(slot_count-1);
+	}
+	return SIZE_MAX;
+}
+static int RCEmit_PointOrder(const void *a, const void *b)
+{
+	const double *x=a, *y=b;
+	if(x[0]!=y[0]) return x[0]<y[0] ? -1 : 1;
+	return (x[1]>y[1])-(x[1]<y[1]);
+}
+static double RCEmit_Turn(const double *o, const double *a, const double *b)
+{ return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]); }
+/* The area of the rectangle about these points with a side along (dx, dy). */
+static double RCEmit_RectangleArea(const double (*points)[2], size_t count, double dx, double dy)
+{
+	double u0=DBL_MAX,u1=-DBL_MAX,w0=DBL_MAX,w1=-DBL_MAX;
+	for(size_t i=0;i<count;++i) {
+		double u=points[i][0]*dx+points[i][1]*dy, w=points[i][1]*dx-points[i][0]*dy;
+		u0=fmin(u0,u);u1=fmax(u1,u);w0=fmin(w0,w);w1=fmax(w1,w);
+	}
+	return (u1-u0)*(w1-w0);
+}
+/* A group's tangent is the first edge of its first triangle, and that may be
+ * a diagonal of the face: a winding flipped to face the right way starts the
+ * triangle with one. A rectangle turned to a diagonal reaches past the face's
+ * edges, so light came from beyond a wall the face meets: a panel against
+ * one lit the room behind it. Turn each rectangle instead to the direction
+ * that gives it the least area. That rectangle has a side along an edge of
+ * the convex hull of the surface's points, so those are the directions to
+ * try. A turn that gains next to nothing keeps the tangent the group had. */
+static bool RCEmit_FitTangents(const rc_scene_t *s, rc_emit_group_t *groups, size_t group_count,
+	const uint32_t *slots, size_t slot_count, const double (*colors)[3])
+{
+	if(group_count>=SIZE_MAX/sizeof(size_t) || (size_t)s->triangle_count>SIZE_MAX/(6*sizeof(double[2]))-1) return false;
+	size_t *first=calloc(group_count+1,sizeof(*first)), *at=malloc((group_count?group_count:1)*sizeof(*at));
+	uint32_t *owner=malloc((s->triangle_count?s->triangle_count:1)*sizeof(*owner));
+	double (*points)[2]=NULL, (*hull)[2]=NULL; bool ok=false;
+	if(!first||!at||!owner) goto done;
+	for(uint32_t i=0;i<s->triangle_count;++i) {
+		size_t g=RCEmit_Emits(&s->triangles[i],colors) ? RCEmit_FindGroup(groups,slots,slot_count,&s->triangles[i]) : SIZE_MAX;
+		owner[i]=g==SIZE_MAX ? UINT32_MAX : (uint32_t)g;
+		if(g!=SIZE_MAX) first[g+1]+=3;
+	}
+	for(size_t g=0;g<group_count;++g) {first[g+1]+=first[g]; at[g]=first[g];}
+	size_t total=first[group_count];
+	points=malloc((total?total:1)*sizeof(*points)); hull=malloc((2*total+1)*sizeof(*hull));
+	if(!points||!hull) goto done;
+	for(uint32_t i=0;i<s->triangle_count;++i) {
+		if(owner[i]==UINT32_MAX) continue;
+		const rc_emit_group_t *g=&groups[owner[i]]; const rc_scene_triangle_t *t=&s->triangles[i];
+		double v[3]={g->normal[1]*g->tangent[2]-g->normal[2]*g->tangent[1],g->normal[2]*g->tangent[0]-g->normal[0]*g->tangent[2],g->normal[0]*g->tangent[1]-g->normal[1]*g->tangent[0]};
+		for(int p=0;p<3;++p) {
+			double u=0,w=0;
+			for(int c=0;c<3;++c) {double d=t->position[p][c]-g->center[c];u+=d*g->tangent[c];w+=d*v[c];}
+			points[at[owner[i]]][0]=u; points[at[owner[i]]][1]=w; ++at[owner[i]];
+		}
+	}
+	for(size_t gi=0;gi<group_count;++gi) {
+		size_t n=first[gi+1]-first[gi], k=0;
+		if(n<3) continue;
+		double (*p)[2]=points+first[gi];
+		qsort(p,n,sizeof(*p),RCEmit_PointOrder);
+		/* Andrew's monotone chain: the lower hull, then the upper. */
+		for(size_t i=0;i<n;++i) {
+			while(k>=2 && RCEmit_Turn(hull[k-2],hull[k-1],p[i])<=0) --k;
+			hull[k][0]=p[i][0]; hull[k][1]=p[i][1]; ++k;
+		}
+		for(size_t i=n-1,lower=k+1;i-->0;) {
+			while(k>=lower && RCEmit_Turn(hull[k-2],hull[k-1],p[i])<=0) --k;
+			hull[k][0]=p[i][0]; hull[k][1]=p[i][1]; ++k;
+		}
+		if(k<4) continue; /* the points are on one line */
+		double best=RCEmit_RectangleArea((const double (*)[2])hull,k-1,1,0), du=1, dw=0;
+		for(size_t i=0;i+1<k;++i) {
+			double ex=hull[i+1][0]-hull[i][0], ey=hull[i+1][1]-hull[i][1], length=sqrt(ex*ex+ey*ey);
+			if(!(length>1e-9)) continue;
+			double area=RCEmit_RectangleArea((const double (*)[2])hull,k-1,ex/length,ey/length);
+			if(area<best*(1.0-1e-6)) {best=area;du=ex/length;dw=ey/length;}
+		}
+		if(dw==0) continue;
+		rc_emit_group_t *g=&groups[gi];
+		double v[3]={g->normal[1]*g->tangent[2]-g->normal[2]*g->tangent[1],g->normal[2]*g->tangent[0]-g->normal[0]*g->tangent[2],g->normal[0]*g->tangent[1]-g->normal[1]*g->tangent[0]};
+		double turned[3], length=0;
+		for(int c=0;c<3;++c) {turned[c]=du*g->tangent[c]+dw*v[c];length+=turned[c]*turned[c];}
+		length=sqrt(length);
+		if(length>1e-9) for(int c=0;c<3;++c) g->tangent[c]=turned[c]/length;
+	}
+	ok=true;
+done:
+	free(first); free(at); free(owner); free(points); free(hull); return ok;
+}
 static bool RCEmit_BuildWithColors(rc_scene_t *s, const radiance_material_atlas_t *a,
 	const double (*colors)[3], const float camera[3], radiance_light_t *out, rc_emit_key_t *keys,
 	size_t capacity, radiance_emissive_stats_t *stats, bool *changed)
@@ -142,6 +244,7 @@ static bool RCEmit_BuildWithColors(rc_scene_t *s, const radiance_material_atlas_
 		g->score=g->area*peak/(1.0+distance2/(256.0*256.0));
 		ranks[i]=(rc_emit_rank_t){g->score,(uint32_t)i};
 	}
+	if(!RCEmit_FitTangents(s,groups,group_count,slots,slot_count,colors)) goto done;
 	/* Compute each surface's oriented bounds in its real plane. */
 	for(uint32_t i=0;i<s->triangle_count;++i) {
 		const rc_scene_triangle_t *t=&s->triangles[i]; uint32_t m=t->metadata[0];

@@ -144,8 +144,45 @@ static void constant_emission(void)
 	assert(fabsf(lights[0].color_intensity[3]-2.0f*128/256)<1e-5f);
 }
 
+/* A ceiling panel against a wall, 160 by 96, with a point in the middle of
+ * each long side as a compiled face may have. Its winding is flipped, as the
+ * scene flips one to face the right way, so its first triangle begins with a
+ * diagonal of the face. A rectangle turned to that diagonal reached past the
+ * face's edges, and its light then came from beyond the wall. The light's
+ * rectangle must be the face. */
+static void diagonal_first_edge(void)
+{
+	const float face[6][3]={{816,768,208},{816,864,208},{736,864,208},{656,864,208},{656,768,208},{736,768,208}};
+	rc_scene_triangle_t triangles[4]; memset(triangles,0,sizeof(triangles));
+	for(int t=0;t<4;++t) {
+		const int corner[3]={0,t+2,t+1};
+		triangles[t].metadata[2]=51;
+		for(int p=0;p<3;++p) for(int c=0;c<3;++c) triangles[t].position[p][c]=face[corner[p]][c];
+	}
+	rc_scene_t scene={.triangles=triangles,.triangle_count=4};
+	radiance_material_t material={0};
+	for(unsigned c=0;c<4;++c) material.emission[c]=1;
+	uint8_t pixel[4]={0};
+	radiance_material_atlas_t atlas={.materials=&material,.material_count=1,.rgba=pixel,.bytes=4,.width=1,.height=1,.layers=1};
+	radiance_light_t lights[1]; radiance_emissive_stats_t stats; bool changed; float camera[3]={0};
+	assert(Radiance_BuildEmissiveLights(&scene,&atlas,camera,lights,1,&stats,&changed));
+	assert(stats.emitted_lights==1);
+	const radiance_light_t *l=&lights[0];
+	assert(fabsf(l->position_radius[0]-736)<1e-3f && fabsf(l->position_radius[1]-816)<1e-3f && fabsf(l->position_radius[2]-208)<1e-3f);
+	const float wide=l->area_axis[3], high=l->direction_cone[3];
+	assert((fabsf(wide-80)<1e-3f && fabsf(high-48)<1e-3f) || (fabsf(wide-48)<1e-3f && fabsf(high-80)<1e-3f));
+	/* Every corner of the rectangle is on the face. */
+	const float *u=l->area_axis, *n=l->direction_cone;
+	const float v[3]={n[1]*u[2]-n[2]*u[1],n[2]*u[0]-n[0]*u[2],n[0]*u[1]-n[1]*u[0]};
+	for(int a=-1;a<=1;a+=2) for(int b=-1;b<=1;b+=2) {
+		float x=l->position_radius[0]+a*wide*u[0]+b*high*v[0], y=l->position_radius[1]+a*wide*u[1]+b*high*v[1];
+		assert(x>656-1e-3f && x<816+1e-3f && y>768-1e-3f && y<864+1e-3f);
+	}
+}
+
 int main(void)
 {
+	diagonal_first_edge();
 	constant_emission();
 	persistent_material_dependencies();
 	dynamic_line_emitters();

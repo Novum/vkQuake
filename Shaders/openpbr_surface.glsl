@@ -164,11 +164,13 @@ bool OpenPBR_Transmissive () { return OpenPBR_Enabled () && openpbr.transmission
 /* Mirrors RC_EvaluateOneLight without its visibility rays; keep them in step.
  * radiance: colour * intensity * attenuation * gain, without any cosine.
  * cosine: the factor the receiver passes apply for a Lambert surface.
+ * specularL, specularDistance: toward the point the highlight comes from, and
+ * how far it is; for an emitter that is not the point L leads to.
  * Local minimum lights return false: they arrive through the minimum field. */
 bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
-	out vec3 L, out vec3 specularL, out vec3 radiance, out float cosine)
+	out vec3 L, out vec3 specularL, out float specularDistance, out vec3 radiance, out float cosine)
 {
-	L = vec3 (0.0); specularL = vec3 (0.0); radiance = vec3 (0.0); cosine = 0.0;
+	L = vec3 (0.0); specularL = vec3 (0.0); specularDistance = 1e9; radiance = vec3 (0.0); cosine = 0.0;
 	if (light.metadata.x == RC_LIGHT_EMISSIVE && (light.metadata.z & 32u) != 0u &&
 		dot (position - light.position_radius.xyz, light.direction_cone.xyz) <= 0.0) return false;
 	bool compilerLight = (light.metadata.z & 17u) == 1u && light.metadata.x != RC_LIGHT_EMISSIVE && light.area_axis.z == 1.0;
@@ -198,7 +200,7 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 		if (!compilerLight && facing <= 0.0) return false;
 		float distance = length (delta);
 		if (distance < 1e-5 || (compilerLight && facing < -RC_COMPILER_GRAZING_COSINE * distance)) return false;
-		L = delta / distance; specularL = L;
+		L = delta / distance; specularL = L; specularDistance = distance;
 		attenuation = RC_LightFalloff (light, distance);
 		if (light.metadata.x == RC_LIGHT_SPOT)
 		{
@@ -226,7 +228,7 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 				bitangent * clamp (dot (offset, bitangent), -light.direction_cone.w, light.direction_cone.w);
 			vec3 toPoint = point - position;
 			float len = length (toPoint);
-			if (len > 1e-5) specularL = toPoint / len;
+			if (len > 1e-5) { specularL = toPoint / len; specularDistance = len; }
 		}
 	}
 	float rawCosine = dot (normal, L);
@@ -388,6 +390,8 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 
 	/* Unshadowed sums over the same lights the receiver passes used. */
 	vec3 lambert = vec3 (0.0), heightLambert = vec3 (0.0), diffuse = vec3 (0.0), specular = vec3 (0.0), behind = vec3 (0.0);
+	/* Lobes that trace no shadow of their own: the receiver's shadow covers them. */
+	vec3 receiverSpecular = vec3 (0.0);
 	twoSided = twoSided && p.transmission_weight > 0.0;
 	vec3 cellFloat = floor ((position - rcLighting.grid_origin.xyz) * rcLighting.grid_inv_cell_size.xyz);
 	bool useGrid = (rcLighting.counts.w & 1u) != 0u && all (greaterThanEqual (cellFloat, vec3 (0.0))) &&
@@ -408,10 +412,10 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 		if (useGrid && (entry & 0x80000000u) != 0u) continue;
 		uint lightIndex = entry & 0x7fffffffu;
 		if (lightIndex >= rcLighting.counts.x) continue;
-		vec3 L, specularL, radiance; float cosine;
+		vec3 L, specularL, radiance; float cosine, specularDistance;
 		/* The receiver lit this light from the side it is on. */
 		vec3 side = twoSided ? RC_LightSideNormal (rcLights[lightIndex], position, normal) : normal;
-		if (!OpenPBR_Light (rcLights[lightIndex], position, side, reflection, L, specularL, radiance, cosine)) continue;
+		if (!OpenPBR_Light (rcLights[lightIndex], position, side, reflection, L, specularL, specularDistance, radiance, cosine)) continue;
 		radiance *= 0.3183098861837907;
 		if (dot (side, normal) < 0.0) { behind += radiance * cosine; continue; }
 		lambert += radiance * cosine;
@@ -443,22 +447,29 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 			 * specular lobe must instead ask about its own light. A single ray
 			 * would put a hard edge on a glossy surface, so sample the light's
 			 * soft-shadow area and average. Only lobes narrow enough to show
-			 * that edge are worth the rays. */
+			 * that edge are worth the rays. Any other lobe is still shadowed:
+			 * by the receiver's visibility, below, as the diffuse light is. A
+			 * rough lobe left unshadowed lit floors through walls. */
 			float specular_visibility = 1.0;
 			const float specular_shadow = clamp (rcLighting.reflection_parameters.y, 0.0, 1.0);
 			const float shadow_roughness = max (rcLighting.specular_parameters.y, 0.0);
 			const float lobe_energy = max (lobeSpecular.r, max (lobeSpecular.g, lobeSpecular.b));
-			if (specular_shadow > 0.0 && trace_specular && lobe_energy > 1e-6 &&
-				p.specular_roughness < shadow_roughness)
+			const bool traced = specular_shadow > 0.0 && trace_specular && lobe_energy > 1e-6 &&
+				p.specular_roughness < shadow_roughness;
+			if (traced)
 			{
 				const bool directional = rcLights[lightIndex].metadata.x == RC_LIGHT_DIRECTIONAL;
 				vec3 source = position;
 				float distance = 1e9;
 				if (!directional)
 				{
-					source = rcLights[lightIndex].metadata.x == RC_LIGHT_EMISSIVE ?
-						RC_ClosestEmissionPoint (rcLights[lightIndex], position) : rcLights[lightIndex].position_radius.xyz;
-					distance = length (source - position);
+					/* Where this lobe's light comes from: for an emitter, the
+					 * point its highlight shows, not the point nearest the
+					 * surface. A search toward the one that only goes as far
+					 * as the other stops short of walls in between: a floor
+					 * beside a lit room showed its lamp's highlight. */
+					distance = specularDistance;
+					source = position + specularL * distance;
 				}
 				const int   samples = int (clamp (rcLighting.specular_parameters.x, 1.0, 8.0));
 				const float source_radius = max (rcLighting.shadow_parameters.y, 0.0);
@@ -516,7 +527,8 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 					specular_visibility = mix (1.0, float (lit) / float (samples), specular_shadow);
 				}
 			}
-			specular += radiance * lobeSpecular * emissive_lift * specular_visibility;
+			if (traced) specular += radiance * lobeSpecular * emissive_lift * specular_visibility;
+			else receiverSpecular += radiance * lobeSpecular * emissive_lift;
 		}
 	}
 
@@ -547,7 +559,8 @@ vec3 OpenPBR_Shade (vec3 texel, vec2 uv, vec3 position, vec3 normal, vec3 direct
 	const float heightShadow = 1.0 - heightVisibility;
 	front *= heightVisibility;
 	specular *= heightVisibility;
-	vec3 color = front * response + (rcLighting.reflection_parameters.y > 0.0 ? specular : specular * visibility) * specular_gain +
+	receiverSpecular *= heightVisibility;
+	vec3 color = front * response + (specular + receiverSpecular * visibility) * specular_gain +
 		max (back, vec3 (0.0)) * s.transmission;
 	/* The far side's ambient light is taken to equal this side's. */
 	/* Ambient specular looks along the reflection direction into the
