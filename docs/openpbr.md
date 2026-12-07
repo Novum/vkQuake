@@ -12,16 +12,17 @@ material files looks the same as with `r_openpbr 0`.
 ## Material files
 
 A material is a file named after the texture it belongs to, with the
-extension `.openpbr` or `.mtlx`, found through the normal game search path.
-An `.openpbr` file wins when both exist for one name. A MaterialX file may
-also be picked in the editor's material browser; it is named after the
-`.mtlx` file and shown by the base-colour image inside it.
+extension `.openpbr`, `.mtlx`, `.usda`, `.usdc` or `.usd`, found through the
+normal game search path and tried in that order, so an `.openpbr` file wins
+when several exist for one name. A MaterialX file or USD layer may also be
+picked in the editor's material browser; it is named after the file and shown
+by the base-colour image inside it.
 
 | Texture | Material file tried, in order |
 | --- | --- |
 | World texture `wall14_5` on `maps/e1m1.bsp` | `textures/e1m1/wall14_5.openpbr`, `textures/wall14_5.openpbr` |
 | Liquid `*lava1` | `textures/<map>/#lava1.openpbr`, `textures/#lava1.openpbr` |
-| World texture with a [full name](texture-names.md) `walls/brick_red` on `maps/yard.bsp` | `textures/yard/walls/brick_red.openpbr`, `textures/walls/brick_red.openpbr` (or `.mtlx`) |
+| World texture with a [full name](texture-names.md) `walls/brick_red` on `maps/yard.bsp` | `textures/yard/walls/brick_red.openpbr`, `textures/walls/brick_red.openpbr` (or `.mtlx`, `.usda`, `.usdc`, `.usd`) |
 | MD5 / external skin `progs/sponza_00_00` | `progs/sponza_00_00.openpbr` |
 | Embedded MDL skin 0 of `progs/ogre.mdl` | `progs/ogre.mdl_0.openpbr` |
 
@@ -57,7 +58,10 @@ after.
 Separate roughness and metalness images, as Poly Haven provides, are packed
 into the renderer's ORM map at load: green from roughness, blue from
 metalness, and a displacement image supplies the alpha for parallax
-occlusion. A constant fills the channel that has no image. Images may be PNG,
+occlusion. A constant fills the channel that has no image. Each value is read
+from the channel the shader picks: the red one, unless an `extract` node, a
+`separate` node's output or a USD texture's `r`, `g`, `b` or `a` output names
+another, so a packed picture can feed several values. Images may be PNG,
 TGA, JPEG or OpenEXR; `.exr` is looked for after the other three, so a PNG
 beside an EXR still wins. Scanline OpenEXR files with NONE, RLE, ZIP, ZIPS, PIZ or DWA (DWAA/DWAB)
 compression are read, including half and float channels and grey roughness
@@ -69,7 +73,39 @@ scale of `0.2` or less is used as the height depth; larger scales use the
 default, because MaterialX writes it in world units. Emission and opacity
 images are read but not sampled yet, and a coat roughness image uses `0.3`
 because the renderer has one coat roughness value. Advanced MaterialX nodes
-other than simple images, normal maps and displacement are ignored.
+other than simple images, normal maps, displacement and the nodes that pass a
+picture on (`convert`, `extract`, `separate2` to `separate4`, `dot`) are
+ignored.
+
+### USD
+
+A `.usda` (text) or `.usdc` (binary) USD layer, or a `.usd` file of either
+kind, is read for its material; `.usdz` packages are not. The layer's default
+prim is used when it is a material, else the material named as the file is,
+else the first one under the default prim, else the first one. Both shading
+networks USD files carry are read:
+
+- `UsdPreviewSurface` with `UsdUVTexture` readers, as ambientCG and most
+  exporters write. Its inputs become OpenPBR ones (`diffuseColor` is
+  `base_color`, `metallic` is `base_metalness`, `roughness` is
+  `specular_roughness`, `normal`, `opacity`, `ior`, `clearcoat`,
+  `clearcoatRoughness`, `displacement`, and `occlusion`, which fills the ORM
+  map's red channel). `emissiveColor` is split into a colour and its
+  strength. With `useSpecularWorkflow` on, `specularColor` is read and
+  `metallic` is not. Inputs a file leaves out take UsdPreviewSurface's
+  defaults: a `0.18` grey, roughness `0.5`, IOR `1.5`.
+- MaterialX nodes inside the layer (`ND_open_pbr_surface_surfaceshader`,
+  `ND_standard_surface_surfaceshader`, `ND_image_color4` and the like), as
+  Blender writes with **MaterialX Network** ticked in its USD export. These
+  are read as a `.mtlx` file's are, through node graph outputs and interface
+  inputs, and the material's `outputs:mtlx:displacement` gives the height
+  map. A material with both networks is read from its MaterialX one.
+
+Texture paths are relative to the layer's folder, as USD defines them, even
+when they start with `textures/`. Composition (references, payloads,
+sublayers, variants) is not followed: the material and its textures must be
+in the one layer. `tests/usd_material_test.c` reads ambientCG's Fence008A and
+a Blender export in both formats.
 
 The engine carries one material itself: `textures/stone1.openpbr`, for the
 placeholder stone bricks that new editor maps are built from, with a normal

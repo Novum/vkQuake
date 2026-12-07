@@ -1,0 +1,327 @@
+#usda 1.0
+(
+    defaultPrim = "root"
+    doc = "Blender v5.4.0 Alpha"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "root" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+    customData = {
+        dictionary Blender = {
+            bool generated = 1
+        }
+    }
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def Xform "Cube"
+    {
+        custom string userProperties:blender:object_name = "Cube"
+
+        def Mesh "Cube_001" (
+            active = true
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform bool doubleSided = 1
+            float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 2, 3, 1, 0, 1, 5, 4, 4, 5, 7, 6, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5]
+            rel material:binding = </root/_materials/Brick>
+            normal3f[] normals = [(0, 0, -1), (0, -1, 0), (0, 0, 1), (0, 1, 0), (-1, 0, 0), (1, 0, 0)] (
+                interpolation = "uniform"
+            )
+            point3f[] points = [(-1, -1, -1), (1, -1, -1), (-1, 1, -1), (1, 1, -1), (-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1)]
+            texCoord2f[] primvars:st = [(0.25, 0.375), (0.5, 0.375), (0.25, 0.125), (1, 0.375), (0, 0.375), (0.5, 0.125), (0.75, 0.375), (0.25, 0.625), (0.5, 0.625), (0.25, 0.875), (1, 0.625), (0, 0.625), (0.5, 0.875), (0.75, 0.625)] (
+                interpolation = "faceVarying"
+            )
+            int[] primvars:st:indices = [0, 2, 5, 1, 0, 1, 8, 7, 7, 8, 12, 9, 3, 10, 13, 6, 0, 7, 11, 4, 1, 6, 13, 8]
+            uniform token subdivisionScheme = "none"
+            custom string userProperties:blender:data_name = "Cube.001"
+        }
+    }
+
+    def Scope "_materials"
+    {
+        def Material "Brick" (
+            prepend apiSchemas = ["MaterialXConfigAPI", "ColorSpaceAPI"]
+        )
+        {
+            uniform token colorSpace:name = "lin_rec709_scene"
+            string config:mtlx:version = "1.39"
+            token outputs:mtlx:surface.connect = </root/_materials/Brick/bnode__Principled_BSDF.outputs:surface>
+            token outputs:surface.connect = </root/_materials/Brick/Principled_BSDF.outputs:surface>
+            custom string userProperties:blender:data_name = "Brick"
+
+            def Shader "Principled_BSDF"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                float inputs:clearcoat = 0
+                float inputs:clearcoatRoughness = 0.03
+                color3f inputs:diffuseColor.connect = </root/_materials/Brick/Image_Texture.outputs:rgb>
+                color3f inputs:emissiveColor = (3, 1.5, 0.75)
+                float inputs:ior = 1.45
+                float inputs:metallic.connect = </root/_materials/Brick/Image_Texture_003.outputs:r>
+                normal3f inputs:normal.connect = </root/_materials/Brick/Image_Texture_002.outputs:rgb>
+                float inputs:opacity = 1
+                float inputs:roughness.connect = </root/_materials/Brick/Image_Texture_001.outputs:r>
+                float inputs:specular = 0.5
+                token outputs:surface
+            }
+
+            def Shader "Image_Texture" (
+                prepend apiSchemas = ["ColorSpaceAPI"]
+            )
+            {
+                uniform token colorSpace:name = "srgb_rec709_display"
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/brick_color.png@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </root/_materials/Brick/uvmap.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                float3 outputs:rgb
+            }
+
+            def Shader "uvmap"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+
+            def Shader "Image_Texture_003" (
+                prepend apiSchemas = ["ColorSpaceAPI"]
+            )
+            {
+                uniform token colorSpace:name = "data"
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/brick_metal.png@
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </root/_materials/Brick/uvmap.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                float outputs:r
+            }
+
+            def Shader "Image_Texture_001" (
+                prepend apiSchemas = ["ColorSpaceAPI"]
+            )
+            {
+                uniform token colorSpace:name = "data"
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/brick_rough.png@
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </root/_materials/Brick/uvmap.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                float outputs:r
+            }
+
+            def Shader "Image_Texture_002" (
+                prepend apiSchemas = ["ColorSpaceAPI"]
+            )
+            {
+                uniform token colorSpace:name = "data"
+                uniform token info:id = "UsdUVTexture"
+                float4 inputs:bias = (-1, -1, -1, -1)
+                asset inputs:file = @./textures/brick_normal.png@
+                float4 inputs:scale = (2, 2, 2, 2)
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </root/_materials/Brick/uvmap.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                float3 outputs:rgb
+            }
+
+            def Shader "bnode__Principled_BSDF"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color.connect = </root/_materials/Brick/NodeGraphs.outputs:node_out>
+                float inputs:base_diffuse_roughness = 0
+                float inputs:base_metalness.connect = </root/_materials/Brick/NodeGraphs.outputs:node_001_out>
+                float inputs:base_weight = 1
+                color3f inputs:coat_color = (1, 1, 1)
+                float inputs:coat_darkening
+                float inputs:coat_ior = 1.5
+                float inputs:coat_roughness = 0.03
+                float inputs:coat_roughness_anisotropy
+                float inputs:coat_weight = 0
+                color3f inputs:emission_color = (1, 0.5, 0.25)
+                float inputs:emission_luminance = 3
+                color3f inputs:fuzz_color = (1, 1, 1)
+                float inputs:fuzz_roughness = 0.5
+                float inputs:fuzz_weight = 0
+                float3 inputs:geometry_coat_normal
+                float3 inputs:geometry_coat_tangent
+                float3 inputs:geometry_normal.connect = </root/_materials/Brick/NodeGraphs.outputs:bnode__Normal_Map_out>
+                float inputs:geometry_opacity = 1
+                float3 inputs:geometry_tangent.connect = </root/_materials/Brick/NodeGraphs.outputs:node_005_out>
+                bool inputs:geometry_thin_walled = 0
+                color3f inputs:specular_color = (1, 1, 1)
+                float inputs:specular_ior = 1.45
+                float inputs:specular_roughness.connect = </root/_materials/Brick/NodeGraphs.outputs:node_002_out>
+                float inputs:specular_roughness_anisotropy = 0
+                float inputs:specular_weight = 1
+                color3f inputs:subsurface_color.connect = </root/_materials/Brick/NodeGraphs.outputs:node_out>
+                float inputs:subsurface_radius = 0.005
+                color3f inputs:subsurface_radius_scale = (1, 0.2, 0.1)
+                float inputs:subsurface_scatter_anisotropy = 0
+                float inputs:subsurface_weight = 0
+                float inputs:thin_film_ior = 1.33
+                float inputs:thin_film_thickness = 0
+                float inputs:thin_film_weight = 0
+                color3f inputs:transmission_color.connect = </root/_materials/Brick/NodeGraphs.outputs:node_out>
+                float inputs:transmission_depth
+                float inputs:transmission_dispersion_abbe_number
+                float inputs:transmission_dispersion_scale
+                color3f inputs:transmission_scatter
+                float inputs:transmission_scatter_anisotropy
+                float inputs:transmission_weight = 0
+                token outputs:surface
+            }
+
+            def NodeGraph "NodeGraphs"
+            {
+                float3 outputs:bnode__Normal_Map_out.connect = </root/_materials/Brick/NodeGraphs/bnode__Normal_Map.outputs:out>
+                float outputs:node_001_out.connect = </root/_materials/Brick/NodeGraphs/node_001.outputs:out>
+                float outputs:node_002_out.connect = </root/_materials/Brick/NodeGraphs/node_002.outputs:out>
+                float3 outputs:node_005_out.connect = </root/_materials/Brick/NodeGraphs/node_005.outputs:out>
+                color3f outputs:node_out.connect = </root/_materials/Brick/NodeGraphs/node.outputs:out>
+
+                def Shader "node_texcoord"
+                {
+                    uniform token info:id = "ND_texcoord_vector2"
+                    float2 outputs:out
+                }
+
+                def Shader "bnode__Image_Texture_Color"
+                {
+                    uniform token info:id = "ND_image_color4"
+                    asset inputs:file = @./textures/brick_color.png@ (
+                        colorSpace = "srgb_texture"
+                    )
+                    string inputs:filtertype = "linear"
+                    float2 inputs:texcoord.connect = </root/_materials/Brick/NodeGraphs/node_texcoord.outputs:out>
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    color4f outputs:out
+                }
+
+                def Shader "node"
+                {
+                    uniform token info:id = "ND_convert_color4_color3"
+                    color4f inputs:in.connect = </root/_materials/Brick/NodeGraphs/bnode__Image_Texture_Color.outputs:out>
+                    color3f outputs:out
+                }
+
+                def Shader "bnode__Image_Texture_003_Color"
+                {
+                    uniform token info:id = "ND_image_vector4"
+                    asset inputs:file = @./textures/brick_metal.png@
+                    string inputs:filtertype = "linear"
+                    float2 inputs:texcoord.connect = </root/_materials/Brick/NodeGraphs/node_texcoord.outputs:out>
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    float4 outputs:out
+                }
+
+                def Shader "node_001"
+                {
+                    uniform token info:id = "ND_extract_vector4"
+                    float4 inputs:in.connect = </root/_materials/Brick/NodeGraphs/bnode__Image_Texture_003_Color.outputs:out>
+                    int inputs:index = 0
+                    float outputs:out
+                }
+
+                def Shader "bnode__Image_Texture_001_Color"
+                {
+                    uniform token info:id = "ND_image_vector4"
+                    asset inputs:file = @./textures/brick_rough.png@
+                    string inputs:filtertype = "linear"
+                    float2 inputs:texcoord.connect = </root/_materials/Brick/NodeGraphs/node_texcoord.outputs:out>
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    float4 outputs:out
+                }
+
+                def Shader "node_002"
+                {
+                    uniform token info:id = "ND_extract_vector4"
+                    float4 inputs:in.connect = </root/_materials/Brick/NodeGraphs/bnode__Image_Texture_001_Color.outputs:out>
+                    int inputs:index = 0
+                    float outputs:out
+                }
+
+                def Shader "bnode__Image_Texture_002_Color"
+                {
+                    uniform token info:id = "ND_image_vector4"
+                    asset inputs:file = @./textures/brick_normal.png@
+                    string inputs:filtertype = "linear"
+                    float2 inputs:texcoord.connect = </root/_materials/Brick/NodeGraphs/node_texcoord.outputs:out>
+                    string inputs:uaddressmode = "periodic"
+                    string inputs:vaddressmode = "periodic"
+                    float4 outputs:out
+                }
+
+                def Shader "node_003"
+                {
+                    uniform token info:id = "ND_convert_vector4_vector3"
+                    float4 inputs:in.connect = </root/_materials/Brick/NodeGraphs/bnode__Image_Texture_002_Color.outputs:out>
+                    float3 outputs:out
+                }
+
+                def Shader "bnode__Normal_Map"
+                {
+                    uniform token info:id = "ND_normalmap_float"
+                    float3 inputs:in.connect = </root/_materials/Brick/NodeGraphs/node_003.outputs:out>
+                    float inputs:scale = 1
+                    float3 outputs:out
+                }
+
+                def Shader "node_004"
+                {
+                    uniform token info:id = "ND_tangent_vector3"
+                    string inputs:space = "world"
+                    float3 outputs:out
+                }
+
+                def Shader "node_005"
+                {
+                    uniform token info:id = "ND_normalize_vector3"
+                    float3 inputs:in.connect = </root/_materials/Brick/NodeGraphs/node_004.outputs:out>
+                    float3 outputs:out
+                }
+
+                def Shader "node_006"
+                {
+                    uniform token info:id = "ND_rotate3d_vector3"
+                    float inputs:amount = -90
+                    float3 inputs:axis.connect = </root/_materials/Brick/NodeGraphs/bnode__Normal_Map.outputs:out>
+                    float3 inputs:in.connect = </root/_materials/Brick/NodeGraphs/node_005.outputs:out>
+                    float3 outputs:out
+                }
+
+                def Shader "node_007"
+                {
+                    uniform token info:id = "ND_normalize_vector3"
+                    float3 inputs:in.connect = </root/_materials/Brick/NodeGraphs/node_006.outputs:out>
+                    float3 outputs:out
+                }
+            }
+        }
+    }
+
+    def DomeLight "env_light" (
+        prepend apiSchemas = ["ColorSpaceAPI"]
+    )
+    {
+        uniform token colorSpace:name = "lin_rec709_scene"
+        float inputs:intensity = 1
+        asset inputs:texture:file = @./textures/color_0C0C0C.exr@
+    }
+}
+

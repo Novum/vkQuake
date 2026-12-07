@@ -2,6 +2,7 @@
 #include "quakedef.h"
 #include "editor_material_assets.h"
 #include "materialx.h"
+#include "usd_material.h"
 
 #define THUMBNAIL_SIZE		 128
 #define THUMBNAILS_PER_FRAME 4
@@ -47,12 +48,13 @@ static void EditorMaterialAssets_ReleaseThumbnails (void)
 }
 
 static byte *EditorMaterialAssets_ReadFile (const char *path, size_t *length);
+/* A MaterialX document or a USD layer. */
 static qboolean EditorMaterialAssets_IsMtlx (const char *name)
 {
 	const size_t length = strlen (name);
-	return length > 5 && !q_strcasecmp (name + length - 5, ".mtlx");
+	return (length > 5 && !q_strcasecmp (name + length - 5, ".mtlx")) || UsdMaterial_IsFile (name);
 }
-/* A MaterialX file becomes one material: its name is the file's and its
+/* A material file becomes one material: its name is the file's and its
  * picture the base-colour image the shader names. Other maps are read by the
  * renderer from the same file when the material is used. */
 static void EditorMaterialAssets_AddMtlx (const char *path, const char *data, size_t length)
@@ -60,7 +62,9 @@ static void EditorMaterialAssets_AddMtlx (const char *path, const char *data, si
 	if (!data || !length) return;
 	openpbr_params_t params;
 	materialx_maps_t maps;
-	if (!MaterialX_Parse (data, length, path, &params, &maps, NULL, NULL) || !maps.base_color[0]) return;
+	const qboolean read = UsdMaterial_IsFile (path) ? UsdMaterial_Parse (data, length, path, &params, &maps, NULL, 0) :
+		MaterialX_Parse (data, length, path, &params, &maps, NULL, NULL);
+	if (!read || !maps.base_color[0]) return;
 	EditorMaterials_AddMtlx (&assets.library, path, maps.base_color);
 }
 static void EditorMaterialAssets_ScanFolder (const char *root, const char *folder, int depth)

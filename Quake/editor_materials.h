@@ -21,7 +21,7 @@ typedef enum
 	EDITOR_MATERIAL_IMAGE = 1, /* an image file, such as textures/brick.png */
 	EDITOR_MATERIAL_WAD = 2,   /* a texture inside a WAD file */
 	EDITOR_MATERIAL_BSP = 4,   /* a texture embedded in a BSP map */
-	EDITOR_MATERIAL_MTLX = 8   /* a MaterialX file, drawn by its base-colour image */
+	EDITOR_MATERIAL_MTLX = 8   /* a MaterialX file or USD layer, drawn by its base-colour image */
 } editor_material_source_t;
 
 typedef struct
@@ -31,7 +31,7 @@ typedef struct
 	char	 image[EDITOR_MATERIAL_PATH_MAX]; /* the image file as the game finds it, or empty */
 	char	 wad[EDITOR_MATERIAL_PATH_MAX];	  /* the WAD file that holds it, or empty */
 	char	 bsp[EDITOR_MATERIAL_PATH_MAX];	  /* the BSP map that holds it, or empty */
-	char	 mtlx[EDITOR_MATERIAL_PATH_MAX];  /* the MaterialX file that describes it, or empty */
+	char	 mtlx[EDITOR_MATERIAL_PATH_MAX];  /* the MaterialX file or USD layer that describes it, or empty */
 	/* For an embedded texture: the compiled short name inside the map, and,
 	 * when the map carries a Q_TEXTURE_NAMES entry for it, the original full
 	 * name (which may have folders and mixed case). */
@@ -70,12 +70,14 @@ bool EditorMaterials_AddImage (editor_materials_t *library, const char *path);
  * textures were taken; a damaged file gives up to the damage and no more. */
 size_t EditorMaterials_AddWad (editor_materials_t *library, const char *wad_name, const void *data, size_t length);
 
-/* Add a MaterialX material. path is the .mtlx file as the game finds it and
+/* Add a material described by a file: a MaterialX document (.mtlx) or a USD
+ * layer (.usda, .usdc, .usd). path is that file as the game finds it and
  * image its base-colour image, both under textures/. The material is named
- * after the .mtlx file; the game is told the file's own spelling. */
+ * after the file; the game is told the file's own spelling, and finds
+ * whichever of those files there is. */
 bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image);
-/* The material name a MaterialX file stands for, lower case and without
- * "textures/" or ".mtlx". False for a path that is not one. */
+/* The material name a material file stands for, lower case and without
+ * "textures/" or its extension. False for a path that is not one. */
 bool EditorMaterials_NameFromMtlx (const char *path, char name[EDITOR_MATERIAL_NAME_MAX]);
 
 /* Add the textures embedded in a BSP map, given its whole contents. This is

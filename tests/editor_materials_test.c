@@ -341,6 +341,18 @@ static void test_materialx (void)
 	assert (!strcmp (name, "Walls/Office"));
 	assert (!EditorMaterials_AddMtlx (&library, "textures/Office.MTLX", ""));
 	assert (!EditorMaterials_AddMtlx (NULL, "textures/Office.MTLX", "textures/Office_Color"));
+	/* USD layers are material files too; a text and a binary one of the same
+	 * name are one material. */
+	assert (EditorMaterials_NameFromMtlx ("textures/Fence008A_4K-JPG.usda", name) && !strcmp (name, "fence008a_4k-jpg"));
+	assert (EditorMaterials_NameFromMtlx ("textures/props/Crate.USD", name) && !strcmp (name, "props/crate"));
+	assert (!EditorMaterials_NameFromMtlx ("textures/Crate.usdz", name) && !EditorMaterials_NameFromMtlx ("textures/.usdc", name));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usda", "textures/Fence008A_4K_Color"));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usdc", "textures/Fence008A_4K_Color"));
+	assert (library.count == 2);
+	material = EditorMaterials_Find (&library, "fence008a_4k-jpg");
+	assert (material && (material->sources & EDITOR_MATERIAL_MTLX));
+	EditorMaterials_GameName (material, name);
+	assert (!strcmp (name, "Fence008A_4K-JPG"));
 	EditorMaterials_Free (&library);
 }
 

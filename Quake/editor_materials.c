@@ -182,14 +182,26 @@ bool EditorMaterials_IsLiquid (const char *name)
 
 static uint32_t read_u32 (const unsigned char *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
+/* The length of a material file's extension, ".mtlx" or a USD layer's; 0 for another file. */
+static size_t material_file_suffix (const char *path)
+{
+	static const char *const suffixes[] = {".mtlx", ".usda", ".usdc", ".usd"};
+	const size_t length = strlen (path);
+	for (size_t s = 0; s < sizeof (suffixes) / sizeof (suffixes[0]); ++s)
+	{
+		const size_t n = strlen (suffixes[s]);
+		bool same = length > n;
+		for (size_t i = 0; same && i < n; ++i) same = tolower ((unsigned char)path[length - n + i]) == suffixes[s][i];
+		if (same) return n;
+	}
+	return 0;
+}
 bool EditorMaterials_NameFromMtlx (const char *path, char name[EDITOR_MATERIAL_NAME_MAX])
 {
-	static const char folder[] = "textures/", suffix[] = ".mtlx";
+	static const char folder[] = "textures/";
 	if (!path || !name || strncmp (path, folder, sizeof (folder) - 1)) return false;
-	const size_t length = strlen (path), folder_length = sizeof (folder) - 1, suffix_length = sizeof (suffix) - 1;
-	if (length <= folder_length + suffix_length) return false;
-	for (size_t i = 0; i < suffix_length; ++i)
-		if (tolower ((unsigned char)path[length - suffix_length + i]) != suffix[i]) return false;
+	const size_t length = strlen (path), folder_length = sizeof (folder) - 1, suffix_length = material_file_suffix (path);
+	if (!suffix_length || length <= folder_length + suffix_length) return false;
 	const size_t end = length - suffix_length;
 	if (end - folder_length >= EDITOR_MATERIAL_NAME_MAX) return false;
 	char candidate[EDITOR_MATERIAL_NAME_MAX];
@@ -205,8 +217,8 @@ bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, con
 	if (!library || !path || !image || !*image || !EditorMaterials_NameFromMtlx (path, name)) return false;
 	editor_material_t *material = entry (library, name);
 	if (!material) return false;
-	static const char folder[] = "textures/", suffix[] = ".mtlx";
-	const size_t length = strlen (path), suffix_length = sizeof (suffix) - 1;
+	static const char folder[] = "textures/";
+	const size_t length = strlen (path), suffix_length = material_file_suffix (path);
 	material->sources |= EDITOR_MATERIAL_IMAGE | EDITOR_MATERIAL_MTLX;
 	if (strlen (image) >= sizeof (material->image) || strlen (path) >= sizeof (material->mtlx)) return false;
 	strcpy (material->image, image);

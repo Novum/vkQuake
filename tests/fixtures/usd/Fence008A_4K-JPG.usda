@@ -1,0 +1,113 @@
+#usda 1.0
+(
+    customLayerData = {
+        string author = "ambientCG (ambientCG.com)"
+        string copyright = "CC0 1.0 Public Domain Dedication (https://creativecommons.org/publicdomain/zero/1.0/)"
+        string generator = "ambientCG USD Script v3 (build_usda_pbr_material.py)"
+        string title = "Fence008A by ambientCG"
+        string url = "https://ambientcg.com/a/Fence008A"
+    }
+    defaultPrim = "ambientCG_Material_Fence008A_4K_JPG"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Material "ambientCG_Material_Fence008A_4K_JPG"
+{
+    token outputs:surface.connect = </ambientCG_Material_Fence008A_4K_JPG/PBRShader.outputs:surface>
+
+    def Shader "TextureCoordinateReader"
+    {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        token inputs:varname = "st"
+        float2 outputs:result
+    }
+
+    def Shader "PBRShader"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </ambientCG_Material_Fence008A_4K_JPG/diffuseColor.outputs:rgb>
+        float inputs:displacement.connect = </ambientCG_Material_Fence008A_4K_JPG/displacement.outputs:r>
+        float inputs:metallic.connect = </ambientCG_Material_Fence008A_4K_JPG/metallic.outputs:r>
+        normal3f inputs:normal.connect = </ambientCG_Material_Fence008A_4K_JPG/normal.outputs:rgb>
+        float inputs:opacity.connect = </ambientCG_Material_Fence008A_4K_JPG/opacity.outputs:r>
+        float inputs:roughness.connect = </ambientCG_Material_Fence008A_4K_JPG/roughness.outputs:r>
+        int inputs:useSpecularWorkflow = 0
+        token outputs:surface
+    }
+
+    def Shader "roughness"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:fallback = (0.5, 0.5, 0.5, 1)
+        asset inputs:file = @Fence008A_4K_Roughness.jpg@
+        token inputs:sourceColorSpace = "raw"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:r
+    }
+
+    def Shader "displacement"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:fallback = (0, 0, 0, 1)
+        asset inputs:file = @Fence008A_4K_Displacement.jpg@
+        token inputs:sourceColorSpace = "raw"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:r
+    }
+
+    def Shader "normal"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:bias = (-1, -1, -1, 0)
+        float4 inputs:fallback = (0, 0, 1, 1)
+        asset inputs:file = @Fence008A_4K_NormalGL.jpg@
+        float4 inputs:scale = (2, 2, 2, 1)
+        token inputs:sourceColorSpace = "raw"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:rgb
+    }
+
+    def Shader "diffuseColor"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:fallback = (0.75, 0.75, 0.75, 1)
+        asset inputs:file = @Fence008A_4K_Color.jpg@
+        token inputs:sourceColorSpace = "sRGB"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:rgb
+    }
+
+    def Shader "metallic"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:fallback = (0, 0, 0, 1)
+        asset inputs:file = @Fence008A_4K_Metalness.jpg@
+        token inputs:sourceColorSpace = "raw"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:r
+    }
+
+    def Shader "opacity"
+    {
+        uniform token info:id = "UsdUVTexture"
+        float4 inputs:fallback = (1, 1, 1, 1)
+        asset inputs:file = @Fence008A_4K_Opacity.jpg@
+        token inputs:sourceColorSpace = "raw"
+        token inputs:st.connect = </ambientCG_Material_Fence008A_4K_JPG/TextureCoordinateReader.outputs:result>
+        token inputs:wrapS = "repeat"
+        token inputs:wrapT = "repeat"
+        float3 outputs:r
+    }
+}
+

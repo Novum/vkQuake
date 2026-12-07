@@ -509,6 +509,8 @@ srcs = [
     'Quake/openpbr.c',
     'Quake/openpbr_material.c',
     'Quake/materialx.c',
+    'Quake/usd.c',
+    'Quake/usd_material.c',
     'Quake/r_ssao.c',
     'Quake/gl_screen.c',
     'Quake/gl_sky.c',
@@ -1548,6 +1550,11 @@ materialx_test = executable('materialx_test',
     ['tests/materialx_test.c', 'Quake/materialx.c', 'Quake/openpbr_material.c'],
     include_directories : 'Quake', override_options : ['b_ndebug=false'])
 test('MaterialX materials', materialx_test)
+usd_material_test = executable('usd_material_test',
+    ['tests/usd_material_test.c', 'Quake/usd.c', 'Quake/usd_material.c', 'Quake/materialx.c', 'Quake/openpbr_material.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false),
+    override_options : ['b_ndebug=false'])
+test('USD materials', usd_material_test, args : [meson.current_source_dir() / 'tests/fixtures/usd'])
 exr_image_test = executable('exr_image_test',
     ['tests/exr_image_test.c', 'Quake/exr_image.c', 'Quake/miniz.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false),

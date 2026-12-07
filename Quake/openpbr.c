@@ -2,6 +2,7 @@
 #include "openpbr.h"
 #include "openpbr_material.h"
 #include "materialx.h"
+#include "usd_material.h"
 #include <ctype.h>
 
 extern cvar_t vid_anisotropic;
@@ -159,56 +160,92 @@ static gltexture_t *OpenPBR_LoadMap (const char *path)
 	return texture;
 }
 
-/* The renderer has one packed ORM sampler; MaterialX exports usually keep
- * roughness and metalness in separate pictures. Pack them here, using the
- * shader's constant for a channel that has no picture. */
-static float OpenPBR_PictureSample (const byte *pixels, int width, int height, int x, int y, int out_width, int out_height)
+/* The renderer has one packed ORM sampler; MaterialX and USD exports usually
+ * keep occlusion, roughness and metalness in separate pictures, each value in
+ * one channel. Pack them here, using the shader's constant for a channel that
+ * has no picture. */
+typedef struct
 {
-	if (!pixels || width < 1 || height < 1) return 1.0f;
-	const int sx = out_width > 1 ? (int)((long long)x * width / out_width) : 0;
-	const int sy = out_height > 1 ? (int)((long long)y * height / out_height) : 0;
-	return pixels[((size_t)sy * width + (size_t)sx) * 4] / 255.0f;
-}
-/* Pack the maps the model needs into the one ORM sampler: occlusion and
- * roughness/metalness in RGB, and the parallax height in alpha. */
-static gltexture_t *OpenPBR_LoadPackedMaps (int index, const char *orm_path, const char *roughness_path,
-	const char *metalness_path, const char *height_path)
+	const char *path;
+	int			channel; /* 0 red to 3 alpha */
+} openpbr_source_t;
+typedef struct
 {
-	const qboolean has_orm = orm_path && orm_path[0], has_roughness = roughness_path && roughness_path[0];
-	const qboolean has_metalness = metalness_path && metalness_path[0], has_height = height_path && height_path[0];
-	if (!has_orm && !has_roughness && !has_metalness && !has_height) return NULL;
-	if (has_orm && !has_height && !has_roughness && !has_metalness) return OpenPBR_LoadMap (orm_path);
-	int orm_width = 0, orm_height = 0, roughness_width = 0, roughness_height = 0;
-	int metalness_width = 0, metalness_height = 0, height_width = 0, height_height = 0;
-	enum srcformat orm_format = SRC_RGBA, roughness_format = SRC_RGBA, metalness_format = SRC_RGBA, height_format = SRC_RGBA;
-	byte *orm = has_orm ? Image_LoadImage (orm_path, &orm_width, &orm_height, &orm_format, 0) : NULL;
-	byte *roughness = has_roughness ? Image_LoadImage (roughness_path, &roughness_width, &roughness_height, &roughness_format, 0) : NULL;
-	byte *metalness = has_metalness ? Image_LoadImage (metalness_path, &metalness_width, &metalness_height, &metalness_format, 0) : NULL;
-	byte *height = has_height ? Image_LoadImage (height_path, &height_width, &height_height, &height_format, 0) : NULL;
-	if ((orm && orm_format != SRC_RGBA) || (roughness && roughness_format != SRC_RGBA) ||
-		(metalness && metalness_format != SRC_RGBA) || (height && height_format != SRC_RGBA) ||
-		(!orm && !roughness && !metalness && !height))
-	{ Mem_Free (orm); Mem_Free (roughness); Mem_Free (metalness); Mem_Free (height); return NULL; }
-	const int width = orm ? orm_width : roughness ? roughness_width : metalness ? metalness_width : height_width;
-	const int height_pixels = orm ? orm_height : roughness ? roughness_height : metalness ? metalness_height : height_height;
-	byte *packed = malloc ((size_t)width * (size_t)height_pixels * 4);
-	if (!packed) { Mem_Free (orm); Mem_Free (roughness); Mem_Free (metalness); Mem_Free (height); return NULL; }
-	for (int y = 0; y < height_pixels; ++y) for (int x = 0; x < width; ++x)
+	byte		  *pixels;
+	int			   width, height, channel;
+	enum srcformat format;
+} openpbr_picture_t;
+
+static qboolean OpenPBR_LoadPicture (openpbr_source_t source, openpbr_picture_t *picture)
+{
+	memset (picture, 0, sizeof (*picture));
+	if (!source.path || !source.path[0]) return false;
+	picture->format = SRC_RGBA;
+	picture->channel = CLAMP (0, source.channel, 3);
+	picture->pixels = Image_LoadImage (source.path, &picture->width, &picture->height, &picture->format, 0);
+	if (picture->pixels && picture->format != SRC_RGBA)
 	{
-		byte *pixel = packed + ((size_t)y * width + (size_t)x) * 4;
-		const int sx = width > 1 ? (int)((long long)x * orm_width / width) : 0;
-		const int sy = height_pixels > 1 ? (int)((long long)y * orm_height / height_pixels) : 0;
-		pixel[0] = orm ? orm[((size_t)sy * orm_width + (size_t)sx) * 4] : 255;
-		pixel[1] = roughness ? (byte)(OpenPBR_PictureSample (roughness, roughness_width, roughness_height, x, y, width, height_pixels) * 255.0f + 0.5f) :
-			orm ? orm[((size_t)sy * orm_width + (size_t)sx) * 4 + 1] : 255;
-		pixel[2] = metalness ? (byte)(OpenPBR_PictureSample (metalness, metalness_width, metalness_height, x, y, width, height_pixels) * 255.0f + 0.5f) :
-			orm ? orm[((size_t)sy * orm_width + (size_t)sx) * 4 + 2] : 255;
-		pixel[3] = height ? (byte)(OpenPBR_PictureSample (height, height_width, height_height, x, y, width, height_pixels) * 255.0f + 0.5f) : 255;
+		Con_Warning ("OpenPBR: map \"%s\" is not 8-bit RGBA and is not packed\n", source.path);
+		Mem_Free (picture->pixels);
+		picture->pixels = NULL;
 	}
-	char name[64];
-	q_snprintf (name, sizeof (name), "openpbr_maps_%d", index);
-	gltexture_t *texture = TexMgr_LoadImage (NULL, name, width, height_pixels, SRC_RGBA, packed, name, 0, TEXPREF_MIPMAP | TEXPREF_PERSIST | TEXPREF_OVERWRITE);
-	Mem_Free (orm); Mem_Free (roughness); Mem_Free (metalness); Mem_Free (height); free (packed);
+	else if (!picture->pixels) Con_Warning ("OpenPBR: map \"%s\" not found\n", source.path);
+	return picture->pixels != NULL;
+}
+
+/* A picture's channel at a pixel of a picture of another size, 0..255; fallback when there is no picture. */
+static byte OpenPBR_PictureSample (const openpbr_picture_t *picture, int x, int y, int out_width, int out_height, byte fallback)
+{
+	if (!picture->pixels || picture->width < 1 || picture->height < 1) return fallback;
+	const int sx = out_width > 1 ? (int)((long long)x * picture->width / out_width) : 0;
+	const int sy = out_height > 1 ? (int)((long long)y * picture->height / out_height) : 0;
+	return picture->pixels[((size_t)sy * picture->width + (size_t)sx) * 4 + picture->channel];
+}
+
+/* Pack the maps the model needs into the one ORM sampler: occlusion,
+ * roughness and metalness in RGB, and the parallax height in alpha. An ORM
+ * picture fills the channels no picture of their own covers. */
+static gltexture_t *OpenPBR_LoadPackedMaps (int index, const char *orm_path, openpbr_source_t occlusion_source,
+	openpbr_source_t roughness_source, openpbr_source_t metalness_source, openpbr_source_t height_source)
+{
+	const qboolean has_orm = orm_path && orm_path[0];
+	const qboolean has_own = (occlusion_source.path && occlusion_source.path[0]) || (roughness_source.path && roughness_source.path[0]) ||
+		(metalness_source.path && metalness_source.path[0]) || (height_source.path && height_source.path[0]);
+	if (!has_orm && !has_own) return NULL;
+	if (has_orm && !has_own) return OpenPBR_LoadMap (orm_path);
+	openpbr_picture_t orm, occlusion, roughness, metalness, height;
+	OpenPBR_LoadPicture ((openpbr_source_t){orm_path, 0}, &orm);
+	OpenPBR_LoadPicture (occlusion_source, &occlusion);
+	OpenPBR_LoadPicture (roughness_source, &roughness);
+	OpenPBR_LoadPicture (metalness_source, &metalness);
+	OpenPBR_LoadPicture (height_source, &height);
+	/* The packed picture is as large as the first there is. */
+	const openpbr_picture_t *pictures[] = {&orm, &roughness, &metalness, &occlusion, &height};
+	int width = 0, height_pixels = 0;
+	for (size_t i = 0; i < countof (pictures) && !width; ++i)
+		if (pictures[i]->pixels) { width = pictures[i]->width; height_pixels = pictures[i]->height; }
+	byte *packed = width ? malloc ((size_t)width * (size_t)height_pixels * 4) : NULL;
+	gltexture_t *texture = NULL;
+	if (packed)
+	{
+		for (int y = 0; y < height_pixels; ++y) for (int x = 0; x < width; ++x)
+		{
+			byte *pixel = packed + ((size_t)y * width + (size_t)x) * 4;
+			for (int c = 0; c < 3; ++c)
+			{
+				const openpbr_picture_t *own = c == 0 ? &occlusion : c == 1 ? &roughness : &metalness;
+				orm.channel = c;
+				pixel[c] = own->pixels ? OpenPBR_PictureSample (own, x, y, width, height_pixels, 255) :
+					OpenPBR_PictureSample (&orm, x, y, width, height_pixels, 255);
+			}
+			pixel[3] = OpenPBR_PictureSample (&height, x, y, width, height_pixels, 255);
+		}
+		char name[64];
+		q_snprintf (name, sizeof (name), "openpbr_maps_%d", index);
+		texture = TexMgr_LoadImage (NULL, name, width, height_pixels, SRC_RGBA, packed, name, 0, TEXPREF_MIPMAP | TEXPREF_PERSIST | TEXPREF_OVERWRITE);
+	}
+	for (size_t i = 0; i < countof (pictures); ++i) Mem_Free (pictures[i]->pixels);
+	free (packed);
 	return texture;
 }
 static void OpenPBR_ParseWarning (int line, const char *text, void *user)
@@ -260,19 +297,31 @@ static qboolean OpenPBR_LoadFile (int index)
 	char				file[2 * OPENPBR_PATH_LENGTH + 16];
 	q_snprintf (file, sizeof (file), "%s.openpbr", m->path);
 	char *text = (char *)COM_LoadFile (file, NULL);
-	qboolean materialx = false;
-	if (!text)
+	/* Otherwise a MaterialX document or a USD layer of the same name. */
+	static const char *const others[] = {"mtlx", "usda", "usdc", "usd"};
+	const char *kind = NULL;
+	for (size_t i = 0; i < countof (others) && !text; ++i)
 	{
-		q_snprintf (file, sizeof (file), "%s.mtlx", m->path);
-		text = (char *)COM_LoadFile (file, NULL);
-		materialx = text != NULL;
+		q_snprintf (file, sizeof (file), "%s.%s", m->path, others[i]);
+		if ((text = (char *)COM_LoadFile (file, NULL))) kind = others[i];
 	}
 	if (!text) return false;
+	const size_t length = (size_t)com_filesize;
 	materialx_maps_t maps = {0};
-	if (materialx)
+	if (kind && !strcmp (kind, "mtlx"))
 	{
 		if (!MaterialX_Parse (text, strlen (text), m->path, &m->params, &maps, NULL, NULL))
 		{ Mem_Free (text); return false; }
+	}
+	else if (kind)
+	{
+		char error[256];
+		if (!UsdMaterial_Parse (text, length, file, &m->params, &maps, error, sizeof (error)))
+		{
+			Con_Warning ("OpenPBR: %s: %s\n", file, error);
+			Mem_Free (text);
+			return false;
+		}
 	}
 	else
 	{
@@ -282,9 +331,12 @@ static qboolean OpenPBR_LoadFile (int index)
 	Mem_Free (text);
 	m->enabled = true;
 	m->normal_map = OpenPBR_LoadMap (m->params.normal_map);
-	m->orm_map = materialx ?
-		OpenPBR_LoadPackedMaps (index, NULL, maps.roughness, maps.metalness, maps.displacement) :
-		OpenPBR_LoadPackedMaps (index, m->params.orm_map, NULL, NULL, m->params.height_map);
+	const openpbr_source_t none = {NULL, 0};
+	m->orm_map = kind ?
+		OpenPBR_LoadPackedMaps (index, NULL, (openpbr_source_t){maps.occlusion, maps.occlusion_channel},
+			(openpbr_source_t){maps.roughness, maps.roughness_channel}, (openpbr_source_t){maps.metalness, maps.metalness_channel},
+			(openpbr_source_t){maps.displacement, maps.displacement_channel}) :
+		OpenPBR_LoadPackedMaps (index, m->params.orm_map, none, none, none, (openpbr_source_t){m->params.height_map, 0});
 	OpenPBR_WriteRecord (index);
 	OpenPBR_WriteSet (index);
 	OpenPBR_DeriveFrom (index);
@@ -319,8 +371,13 @@ static qboolean OpenPBR_HasFile (const char *path)
 	char file[2 * OPENPBR_PATH_LENGTH + 16];
 	q_snprintf (file, sizeof (file), "%s.openpbr", path);
 	if (COM_FileExists (file, NULL)) return true;
-	q_snprintf (file, sizeof (file), "%s.mtlx", path);
-	return COM_FileExists (file, NULL);
+	static const char *const others[] = {"mtlx", "usda", "usdc", "usd"};
+	for (size_t i = 0; i < countof (others); ++i)
+	{
+		q_snprintf (file, sizeof (file), "%s.%s", path, others[i]);
+		if (COM_FileExists (file, NULL)) return true;
+	}
+	return false;
 }
 /* Caller holds the mutex. 0 when no file exists for the path. */
 static int OpenPBR_FindOrLoad (const char *path)

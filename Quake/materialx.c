@@ -23,7 +23,13 @@ typedef struct
 	mtlx_node_t *nodes;
 	size_t		 count, capacity;
 	char		 fileprefix[OPENPBR_PATH_LENGTH];
+	bool		 layer_relative; /* see MaterialX_GraphCreate */
 } mtlx_doc_t;
+
+struct materialx_graph_s
+{
+	mtlx_doc_t doc;
+};
 
 static char *copy_range (const char *s, size_t n)
 {
@@ -122,13 +128,51 @@ static bool clean_path (const char *input, char *out, size_t size)
 	for (size_t i = 0; input[i]; )
 	{
 		if (input[i] == '/' && used && out[used - 1] == '/') { ++i; continue; }
-		if (input[i] == '.' && input[i + 1] == '/') { i += 2; continue; }
+		/* "./" as a whole folder only: "../" stays. */
+		if (input[i] == '.' && input[i + 1] == '/' && (!used || out[used - 1] == '/')) { i += 2; continue; }
 		if (used + 1 >= size) return false;
 		out[used++] = input[i++] == '\\' ? '/' : input[i - 1];
 	}
 	if (used && out[used - 1] == '/') --used;
 	out[used] = 0;
 	return used > 0;
+}
+
+/* Drop "." folders and fold "folder/.." away, as far as the path goes. */
+static void collapse_dots (char *path)
+{
+	char copy[OPENPBR_PATH_LENGTH * 2];
+	const size_t length = strlen (path);
+	if (length >= sizeof (copy)) return;
+	memcpy (copy, path, length + 1);
+	/* Each folder is written followed by a slash; kept counts those ".." may remove. */
+	size_t used = 0, kept = 0;
+	const char *in = copy;
+	if (*in == '/') path[used++] = *in++;
+	const size_t root = used;
+	while (*in)
+	{
+		const char *slash = strchr (in, '/');
+		const size_t n = slash ? (size_t)(slash - in) : strlen (in);
+		const bool up = n == 2 && in[0] == '.' && in[1] == '.';
+		if (n == 0 || (n == 1 && in[0] == '.')) { /* nothing */ }
+		else if (up && kept)
+		{
+			--used;
+			while (used > root && path[used - 1] != '/') --used;
+			--kept;
+		}
+		else
+		{
+			memcpy (path + used, in, n);
+			used += n;
+			path[used++] = '/';
+			if (!up) ++kept;
+		}
+		in += n + (slash ? 1 : 0);
+	}
+	if (used > root) --used;
+	path[used] = 0;
 }
 
 static const char *extension (const char *path)
@@ -163,7 +207,7 @@ static bool resolve_file (const mtlx_doc_t *doc, const char *source_path, const 
 	}
 	char cleaned[OPENPBR_PATH_LENGTH * 2];
 	if (!clean_path (joined, cleaned, sizeof (cleaned))) return false;
-	if (cleaned[0] != '/' && !(isalpha ((unsigned char)cleaned[0]) && cleaned[1] == ':') && !known_root (cleaned))
+	if (cleaned[0] != '/' && !(isalpha ((unsigned char)cleaned[0]) && cleaned[1] == ':') && (doc->layer_relative || !known_root (cleaned)))
 	{
 		const char *slash = strrchr (source_path, '/');
 		const size_t folder = slash ? (size_t)(slash - source_path) : 0;
@@ -175,6 +219,7 @@ static bool resolve_file (const mtlx_doc_t *doc, const char *source_path, const 
 			strcpy (cleaned, with_folder);
 		}
 	}
+	collapse_dots (cleaned);
 	const char *dot = extension (cleaned);
 	if (dot)
 	{
@@ -205,8 +250,33 @@ static mtlx_input_t *find_input (mtlx_node_t *node, const char *name)
 	return NULL;
 }
 
+/* The channel a node output names: a USD texture's r, g, b or a, or a
+ * separate node's outr to outa (outx to outw). -1 when it names none. */
+static int output_channel (const char *output)
+{
+	if (!output) return -1;
+	if (!strncmp (output, "out", 3) && output[3] && !output[4]) output += 3;
+	if (!output[0] || output[1]) return -1;
+	switch (output[0])
+	{
+	case 'r': case 'x': return 0;
+	case 'g': case 'y': return 1;
+	case 'b': case 'z': return 2;
+	case 'a': case 'w': return 3;
+	default: return -1;
+	}
+}
+
+static bool is_type (const mtlx_node_t *node, const char *type)
+{
+	return node->type && !strcmp (node->type, type);
+}
+
+/* The image a reference comes from, through nodes that pass a picture on
+ * unchanged or pick one of its channels. channel receives the channel the
+ * outermost such node picks, when it is still -1. */
 static bool resolve_reference (mtlx_doc_t *doc, const char *source_path, const char *nodename,
-	const char *nodegraph, const char *output, char *out, size_t size, int depth)
+	const char *nodegraph, const char *output, char *out, size_t size, int *channel, int depth)
 {
 	if (depth > 16) return false;
 	if (nodename)
@@ -214,33 +284,46 @@ static bool resolve_reference (mtlx_doc_t *doc, const char *source_path, const c
 		mtlx_node_t *node = find_node (doc, nodename);
 		if (node)
 		{
-			if (node->type && (!strcmp (node->type, "tiledimage") || !strcmp (node->type, "image")))
+			if (is_type (node, "tiledimage") || is_type (node, "image"))
 			{
 				mtlx_input_t *file = find_input (node, "file");
+				if (*channel < 0) *channel = output_channel (output);
 				if (file && file->value) return resolve_file (doc, source_path, file->value, out, size);
 			}
-			if (node->type && !strcmp (node->type, "normalmap"))
+			if (*channel < 0 && is_type (node, "extract"))
+			{
+				mtlx_input_t *index = find_input (node, "index");
+				const int picked = index && index->value ? atoi (index->value) : 0;
+				*channel = picked >= 0 && picked <= 3 ? picked : 0;
+			}
+			if (*channel < 0 && node->type && !strncmp (node->type, "separate", 8)) *channel = output_channel (output);
+			if (is_type (node, "normalmap") || is_type (node, "convert") || is_type (node, "extract") || is_type (node, "dot") ||
+				(node->type && !strncmp (node->type, "separate", 8)))
 			{
 				mtlx_input_t *in = find_input (node, "in");
-				if (in) return resolve_reference (doc, source_path, in->nodename, in->nodegraph, in->output, out, size, depth + 1);
+				if (in) return resolve_reference (doc, source_path, in->nodename, in->nodegraph, in->output, out, size, channel, depth + 1);
 			}
 			if (node->nodename)
-				return resolve_reference (doc, source_path, node->nodename, node->nodegraph, node->output, out, size, depth + 1);
+				return resolve_reference (doc, source_path, node->nodename, node->nodegraph, node->output, out, size, channel, depth + 1);
 		}
 	}
 	if (nodegraph && output)
 	{
 		mtlx_node_t *node = find_node (doc, output);
 		if (node && node->nodename)
-			return resolve_reference (doc, source_path, node->nodename, node->nodegraph, node->output, out, size, depth + 1);
+			return resolve_reference (doc, source_path, node->nodename, node->nodegraph, node->output, out, size, channel, depth + 1);
 	}
 	return false;
 }
 
-static bool input_image (mtlx_doc_t *doc, const char *source_path, mtlx_input_t *input, char *out, size_t size)
+/* channel may be NULL when the picture's colour is wanted. */
+static bool input_image (mtlx_doc_t *doc, const char *source_path, mtlx_input_t *input, char *out, size_t size, int *channel)
 {
 	if (!input) return false;
-	return resolve_reference (doc, source_path, input->nodename, input->nodegraph, input->output, out, size, 0);
+	int picked = -1;
+	const bool found = resolve_reference (doc, source_path, input->nodename, input->nodegraph, input->output, out, size, &picked, 0);
+	if (channel) *channel = picked < 0 ? 0 : picked;
+	return found;
 }
 
 static bool set_constant (openpbr_params_t *params, const char *name, const char *value)
@@ -299,9 +382,10 @@ static void apply_surface (mtlx_doc_t *doc, const char *source_path, mtlx_node_t
 		if (!name) continue;
 		const bool mapped = input->nodename || input->nodegraph || input->output;
 		char image[OPENPBR_PATH_LENGTH];
+		int channel = 0;
 		if (mapped)
 		{
-			bool resolved = input_image (doc, source_path, input, image, sizeof (image));
+			bool resolved = input_image (doc, source_path, input, image, sizeof (image), &channel);
 			if (resolved)
 			{
 				if (!strcmp (input->name, "base_color") || (!standard && !strcmp (name, "base_color")))
@@ -309,15 +393,18 @@ static void apply_surface (mtlx_doc_t *doc, const char *source_path, mtlx_node_t
 				if (!strcmp (input->name, "normal") || !strcmp (input->name, "geometry_normal"))
 				{ strcpy (maps->normal, image); continue; }
 				if (!strcmp (input->name, "specular_roughness"))
-				{ strcpy (maps->roughness, image); set_constant (params, "specular_roughness", "1"); continue; }
+				{ strcpy (maps->roughness, image); maps->roughness_channel = channel; set_constant (params, "specular_roughness", "1"); continue; }
 				if (!strcmp (input->name, "metalness") || !strcmp (input->name, "base_metalness"))
-				{ strcpy (maps->metalness, image); set_constant (params, "base_metalness", "1"); continue; }
+				{ strcpy (maps->metalness, image); maps->metalness_channel = channel; set_constant (params, "base_metalness", "1"); continue; }
 				if (!strcmp (input->name, "emission_color"))
 				{ strcpy (maps->emission, image); set_constant (params, "emission_luminance", "0"); continue; }
-				if (!strcmp (input->name, "opacity"))
-				{ strcpy (maps->opacity, image); continue; }
+				if (!strcmp (input->name, "opacity") || !strcmp (input->name, "geometry_opacity"))
+				{ strcpy (maps->opacity, image); maps->opacity_channel = channel; continue; }
 				if (!strcmp (input->name, "displacement"))
-				{ strcpy (maps->displacement, image); continue; }
+				{ strcpy (maps->displacement, image); maps->displacement_channel = channel; continue; }
+				/* Not an OpenPBR input: USD's UsdPreviewSurface has it. */
+				if (!strcmp (input->name, "occlusion"))
+				{ strcpy (maps->occlusion, image); maps->occlusion_channel = channel; continue; }
 				if (!strcmp (input->name, "coat_roughness"))
 				{ set_constant (params, "coat_roughness", "0.3"); continue; }
 			}
@@ -334,6 +421,49 @@ static void apply_surface (mtlx_doc_t *doc, const char *source_path, mtlx_node_t
 			if (thickness > 0) set_constant (params, "thin_film_weight", "1");
 		}
 	}
+}
+
+/* Read a surface shader node, and the document's displacement nodes, into
+ * params and maps. */
+static bool apply_document (mtlx_doc_t *doc, mtlx_node_t *surface, const char *source_path, openpbr_params_t *params, materialx_maps_t *maps)
+{
+	if (!source_path) source_path = "";
+	OpenPBR_Defaults (params);
+	memset (maps, 0, sizeof (*maps));
+	apply_surface (doc, source_path, surface, params, maps);
+	if (maps->normal[0]) strcpy (params->normal_map, maps->normal);
+	/* A displacement shader connects the height picture to the material,
+	 * not to the surface shader. Its scale is in world units; keep the
+	 * useful UV-sized values and otherwise use a small default. */
+	for (size_t i = 0; i < doc->count; ++i)
+	{
+		mtlx_node_t *node = &doc->nodes[i];
+		if (!is_type (node, "displacement")) continue;
+		mtlx_input_t *input = find_input (node, "displacement");
+		char image[OPENPBR_PATH_LENGTH];
+		int channel = 0;
+		if (input && input_image (doc, source_path, input, image, sizeof (image), &channel))
+		{
+			strcpy (maps->displacement, image);
+			maps->displacement_channel = channel;
+		}
+		mtlx_input_t *scale = find_input (node, "scale");
+		if (scale && scale->value)
+		{
+			char *end = NULL;
+			const float value = strtof (scale->value, &end);
+			if (end && end != scale->value && isfinite (value))
+			{
+				float height = value <= 0 ? 0 : value <= 0.2f ? value : 0.05f;
+				params->height_scale = height;
+			}
+		}
+	}
+	if (maps->displacement[0]) strcpy (params->height_map, maps->displacement);
+	/* No emission map is sampled, so an emission colour map must not
+	 * become a uniform glow from the constant next to it. */
+	if (maps->emission[0]) set_constant (params, "emission_luminance", "0");
+	return true;
 }
 
 bool MaterialX_Parse (const char *text, size_t length, const char *source_path,
@@ -449,42 +579,69 @@ bool MaterialX_Parse (const char *text, size_t length, const char *source_path,
 		if (named && named->type && (!strcmp (named->type, "standard_surface") || !strcmp (named->type, "open_pbr_surface")))
 			surface_index = (size_t)(named - doc.nodes);
 	}
-	bool ok = false;
-	if (surface_index != SIZE_MAX)
-	{
-		OpenPBR_Defaults (params);
-		memset (maps, 0, sizeof (*maps));
-		apply_surface (&doc, source_path ? source_path : "", &doc.nodes[surface_index], params, maps);
-		if (maps->normal[0]) strcpy (params->normal_map, maps->normal);
-		/* A displacement shader connects the height picture to the material,
-		 * not to the surface shader. Its scale is in world units; keep the
-		 * useful UV-sized values and otherwise use a small default. */
-		for (size_t i = 0; i < doc.count; ++i)
-		{
-			mtlx_node_t *node = &doc.nodes[i];
-			if (!node->type || strcmp (node->type, "displacement")) continue;
-			mtlx_input_t *input = find_input (node, "displacement");
-			char image[OPENPBR_PATH_LENGTH];
-			if (input && input_image (&doc, source_path ? source_path : "", input, image, sizeof (image)))
-				strcpy (maps->displacement, image);
-			mtlx_input_t *scale = find_input (node, "scale");
-			if (scale && scale->value)
-			{
-				char *end = NULL;
-				const float value = strtof (scale->value, &end);
-				if (end && end != scale->value && isfinite (value))
-				{
-					float height = value <= 0 ? 0 : value <= 0.2f ? value : 0.05f;
-					params->height_scale = height;
-				}
-			}
-		}
-		if (maps->displacement[0]) strcpy (params->height_map, maps->displacement);
-		/* No emission map is sampled, so an emission colour map must not
-		 * become a uniform glow from the constant next to it. */
-		if (maps->emission[0]) set_constant (params, "emission_luminance", "0");
-		ok = true;
-	}
+	const bool ok = surface_index != SIZE_MAX && apply_document (&doc, &doc.nodes[surface_index], source_path, params, maps);
 	doc_free (&doc);
 	return ok;
+}
+
+materialx_graph_t *MaterialX_GraphCreate (bool layer_relative)
+{
+	materialx_graph_t *graph = calloc (1, sizeof (*graph));
+	if (graph) graph->doc.layer_relative = layer_relative;
+	return graph;
+}
+
+void MaterialX_GraphFree (materialx_graph_t *graph)
+{
+	if (!graph) return;
+	doc_free (&graph->doc);
+	free (graph);
+}
+
+bool MaterialX_GraphNode (materialx_graph_t *graph, const char *name, const char *type)
+{
+	if (!graph || !name || !type || find_node (&graph->doc, name)) return false;
+	mtlx_node_t *node = doc_add_node (&graph->doc, name, strlen (name));
+	if (!node) return false;
+	node->type = copy_range (type, strlen (type));
+	if (node->name && node->type) return true;
+	node_free (node);
+	--graph->doc.count;
+	return false;
+}
+
+bool MaterialX_GraphHas (const materialx_graph_t *graph, const char *name)
+{
+	return graph && find_node ((mtlx_doc_t *)&graph->doc, name);
+}
+
+static char *copy_or_null (const char *s, bool *failed)
+{
+	if (!s) return NULL;
+	char *copy = copy_range (s, strlen (s));
+	if (!copy) *failed = true;
+	return copy;
+}
+
+bool MaterialX_GraphInput (materialx_graph_t *graph, const char *node_name, const char *name, const char *value,
+	const char *nodename, const char *output)
+{
+	mtlx_node_t *node = graph && name ? find_node (&graph->doc, node_name) : NULL;
+	if (!node) return false;
+	bool failed = false;
+	mtlx_input_t input = {0};
+	input.name = copy_or_null (name, &failed);
+	input.value = copy_or_null (value, &failed);
+	input.nodename = copy_or_null (nodename, &failed);
+	input.output = copy_or_null (output, &failed);
+	if (failed || !node_add_input (node, &input)) { input_free (&input); return false; }
+	return true;
+}
+
+bool MaterialX_GraphApply (materialx_graph_t *graph, const char *surface, const char *source_path,
+	openpbr_params_t *params, materialx_maps_t *maps)
+{
+	mtlx_node_t *node = graph && params && maps ? find_node (&graph->doc, surface) : NULL;
+	if (!node || !(is_type (node, "open_pbr_surface") || is_type (node, "standard_surface"))) return false;
+	return apply_document (&graph->doc, node, source_path, params, maps);
 }
