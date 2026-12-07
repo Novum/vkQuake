@@ -26,7 +26,7 @@ uint RC_SplitPixelKey (ivec2 pixel)
 	vec3 position, normal;
 	if (!RC_SplitReceiver (pixel, position, normal)) return RC_SPLIT_EMPTY;
 	uint lod = RC_SplitLod (rcSplit, position);
-	return RC_SplitKey (RC_SplitNearestCell (rcSplit, position, RC_SplitSpacing (rcSplit, 0u, lod)), lod);
+	return RC_SplitKey (RC_SplitNearestCell (rcSplit, RC_SplitCellPoint (rcSplit, position, normal, lod), RC_SplitSpacing (rcSplit, 0u, lod)), lod);
 }
 
 vec3 RC_SplitProbeCenter (uint cascade, uint probe)

@@ -149,16 +149,18 @@ void RC_SplitShade ()
 	vec3 position, normal;
 	if (!RC_SplitReceiver (pixel, position, normal)) return;
 	uint lod = RC_SplitLod (rcSplit, position);
+	/* Cells and blend weights from the point the pixel's cell came from. */
+	vec3 point = RC_SplitCellPoint (rcSplit, position, normal, lod);
 	RCSplitNeighbours n;
 	float total = 0.0;
 	/* This pixel inserted its own cell, so one lookup finds the probe whose
 	 * neighbour table holds every trilinear corner. */
 	float spacing = RC_SplitSpacing (rcSplit, 0u, lod);
-	ivec3 own = RC_SplitNearestCell (rcSplit, position, spacing);
+	ivec3 own = RC_SplitNearestCell (rcSplit, point, spacing);
 	uint self = RC_SplitFind (0u, RC_SplitKey (own, lod));
 	if (self != 0u)
 	{
-		vec3 coord = position / spacing - 0.5;
+		vec3 coord = point / spacing - 0.5;
 		ivec3 base = ivec3 (floor (coord));
 		vec3 f = coord - vec3 (base);
 		/* base is own - 1 or own per axis, so corners are offsets -1..1. */
@@ -175,7 +177,7 @@ void RC_SplitShade ()
 			total += n.weight[i];
 		}
 	}
-	else total = RC_SplitNeighbours (0u, lod, position, n);
+	else total = RC_SplitNeighbours (0u, lod, point, n);
 	vec3 irradiance = vec3 (0.0);
 	if (total > 0.0)
 		for (uint i = 0u; i < 8u; ++i)

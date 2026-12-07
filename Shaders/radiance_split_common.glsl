@@ -127,6 +127,19 @@ vec3 RC_SplitCellCenter (RCSplitFrame f, ivec3 cell, float spacing)
 {
 	return (vec3 (cell + RC_SplitCameraCell (f, spacing)) + 0.5) * spacing;
 }
+/* The point a surface's cascade 0 cell is chosen from, a little in front of
+ * it. A wall of a map built on a grid can lie exactly on cell boundaries
+ * (both are powers of two). There the depth noise in receiver positions,
+ * which changes whenever the camera moves, would put neighbouring points of
+ * the wall in the cells on either side by turns, and each frame's probes
+ * would be other cells than the last's, without their history
+ * (RC_SplitHistory). 7/24 of a cell keeps walls on whole or half units at
+ * least a sixth of a unit from any boundary, at every LOD of a spacing of 4
+ * or another power of two above it. */
+vec3 RC_SplitCellPoint (RCSplitFrame f, vec3 position, vec3 normal, uint lod)
+{
+	return position + normal * ((7.0 / 24.0) * RC_SplitSpacing (f, 0u, lod));
+}
 /* 9 bits per axis (camera-relative cells within +-255) and 3 LOD bits; 0 is
  * reserved for empty slots. Out-of-range cells have no key. */
 uint RC_SplitKey (ivec3 cell, uint lod)

@@ -686,6 +686,21 @@ between two captures), and the blotches on dim walls are gone. Scenes tuned
 with `r_radiance_bounce_gain` may need less gain. Light that changes takes a
 few frames to follow: at 0.9, about ten.
 
+A surface's cascade 0 cell is chosen from a point 7/24 of a cell in front of
+it (`RC_SplitCellPoint`), not from the surface itself. Walls of a map on a
+grid often lie exactly on cell boundaries. There, the depth noise in receiver
+positions, which changes as the camera moves, put neighbouring points of a
+wall in the cells on either side by turns. On hld_e1m1, turning at 4 degrees a
+second, a quarter of the probes (6,000 of 24,000) were new cells each frame
+and started without history, which showed as dark blotches that came and went
+while moving. Now 1% are new, as many as the view change itself makes. With a
+spacing of 4 or another power of two above it, walls on whole or half units
+stay at least a sixth of a unit from a boundary at every LOD. Each wall's
+receivers now feed one layer of probes instead of two, so its probes get
+twice the rays and are brighter: a still view of that room went from 27.8 to
+31.5 (8-bit mean). On the leak map the spawn stays at 0 and the lit room is
+unchanged.
+
 The receiver filter (`r_radiance_receiver_filter 1`) can blur the split
 indirect light separately from the probe field: `r_radiance_split_blur` is the
 strength, 0 to 2, measured in `r_radiance_split_spacing` cells (`1` gives the

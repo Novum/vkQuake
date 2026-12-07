@@ -154,7 +154,8 @@ bool RC_SplitPreviousIrradiance (vec3 position, vec3 normal, out vec3 irradiance
 	if (!(rcSplitPreviousCameraSpacing.w > 0.0)) return false;
 	RCSplitFrame previous = RC_SplitPreviousFrame ();
 	uint lod = RC_SplitLod (previous, position);
-	uint probe = RC_SplitFindPrevious (RC_SplitKey (RC_SplitNearestCell (previous, position, RC_SplitSpacing (previous, 0u, lod)), lod));
+	vec3 point = RC_SplitCellPoint (previous, position, normal, lod);
+	uint probe = RC_SplitFindPrevious (RC_SplitKey (RC_SplitNearestCell (previous, point, RC_SplitSpacing (previous, 0u, lod)), lod));
 	if (probe == 0u) return false;
 	const uint side = RC_SPLIT_IRRADIANCE_SIDE;
 	uvec2 texel = min (uvec2 (RC_SplitOctEncode (normal) * float (side)), uvec2 (side - 1u));
