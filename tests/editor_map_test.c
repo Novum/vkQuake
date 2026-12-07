@@ -140,19 +140,29 @@ static void model_entities(void)
     const char *invalid[]={"","/tmp/a.mdl","../a.mdl","progs/../a.mdl","progs//a.mdl","progs/a.md5anim","progs/a.bsp","progs/a.mdl;quit"};
     for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);++i)assert(!EditorMap_ValidModelPath(invalid[i]));
     assert(EditorMap_AddModel(&map,"progs/sponza.md5mesh",origin,&index));
-    assert(EditorMap_GetModel(&map,index,&model)&&model.modelscale==1&&model.skin==0&&model.collision);
+    assert(EditorMap_GetModel(&map,index,&model)&&model.modelscale==1&&model.skin==0&&model.collision&&!model.automap);
+    assert(!EditorMap_GetProperty(&map.entities[index],"automap")&&model.automap_color==-1);
     assert(!memcmp(model.origin,origin,sizeof(origin))&&model.angles[0]==0&&model.angles[1]==0);
     assert(EditorMap_Clone(&saved,&map));
     model.angles[0]=-15;model.angles[1]=90;model.angles[2]=12;model.modelscale=1.25;model.skin=2;model.collision=false;
+    model.automap=true;model.automap_color=0xff8000;
     assert(EditorMap_SetModel(&map,index,&model));
+    assert(!strcmp(EditorMap_GetProperty(&map.entities[index],"automap"),"1"));
+    assert(!strcmp(EditorMap_GetProperty(&map.entities[index],"automap_color"),"255 128 0"));
     assert(EditorMap_GetModel(&saved,index,&check)&&check.modelscale==1&&check.collision); /* undo snapshot */
     assert(EditorMap_DuplicatePoint(&map,index,offset,&duplicate));
     assert(EditorMap_GetModel(&map,duplicate,&check)&&check.origin[0]==56&&check.origin[2]==112);
-    assert(check.modelscale==1.25&&check.skin==2&&!check.collision&&!strcmp(check.model,model.model));
+    assert(check.modelscale==1.25&&check.skin==2&&!check.collision&&check.automap&&!strcmp(check.model,model.model));
     for(int a=0;a<3;++a)assert(check.angles[a]==model.angles[a]);
     char *text=NULL,error[128];size_t length;
     assert(EditorMap_Serialize(&map,&text,&length)&&EditorMap_Parse(&loaded,text,length,error,sizeof(error)));free(text);
-    assert(EditorMap_GetModel(&loaded,duplicate,&check)&&check.skin==2&&check.angles[1]==90);
+    assert(EditorMap_GetModel(&loaded,duplicate,&check)&&check.skin==2&&check.angles[1]==90&&check.automap&&check.automap_color==0xff8000);
+    /* Off again, the key goes, so a model not on the map reads as before. */
+    model.automap=false;model.automap_color=-1;assert(EditorMap_SetModel(&map,index,&model));
+    assert(!EditorMap_GetProperty(&map.entities[index],"automap")&&EditorMap_GetModel(&map,index,&check)&&!check.automap);
+    assert(!EditorMap_GetProperty(&map.entities[index],"automap_color")&&check.automap_color==-1);
+    model.automap_color=0x1000000;assert(!EditorMap_SetModel(&map,index,&model));model.automap_color=-1;
+    model.automap=true;
     editor_map_model_t transform=model;transform.origin[0]=10;transform.origin[1]=20;transform.origin[2]=30;
     transform.angles[0]=transform.angles[2]=0;transform.angles[1]=90;transform.modelscale=2;
     const double mins[3]={0,0,0},maxs[3]={1,2,3};double corners[8][3];
@@ -170,11 +180,18 @@ static void model_entities(void)
     model.origin[2]=NAN;assert(!EditorMap_SetModel(&map,index,&model));model.origin[2]=96;
     assert(EditorMap_GetModel(&map,index,&check)&&check.modelscale==1.25&&check.skin==2&&check.origin[2]==96);
     assert(EditorMap_SetProperty(&loaded.entities[duplicate],"collision","maybe"));assert(!EditorMap_GetModel(&loaded,duplicate,&check));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"collision","1"));assert(EditorMap_GetModel(&loaded,duplicate,&check));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"automap","2"));assert(!EditorMap_GetModel(&loaded,duplicate,&check));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"automap","1"));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"automap_color","256 0 0"));assert(!EditorMap_GetModel(&loaded,duplicate,&check));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"automap_color","0 0.5 0"));assert(!EditorMap_GetModel(&loaded,duplicate,&check));
+    assert(EditorMap_SetProperty(&loaded.entities[duplicate],"automap_color","0 64 255"));
+    assert(EditorMap_GetModel(&loaded,duplicate,&check)&&check.automap_color==0x0040ff);
     assert(EditorMap_RemoveEntity(&map,duplicate)&&map.num_entities==saved.num_entities);
     /* Optional fields use schema defaults for hand-authored MAP entities. */
     assert(EditorMap_AddEntity(&map,"quiver_static_model",&duplicate));
     assert(EditorMap_SetProperty(&map.entities[duplicate],"model","progs/animated.md5mesh"));
-    assert(EditorMap_GetModel(&map,duplicate,&check)&&check.modelscale==1&&check.skin==0&&check.collision);
+    assert(EditorMap_GetModel(&map,duplicate,&check)&&check.modelscale==1&&check.skin==0&&check.collision&&!check.automap);
     EditorMap_Free(&map);EditorMap_Free(&saved);EditorMap_Free(&loaded);
 }
 

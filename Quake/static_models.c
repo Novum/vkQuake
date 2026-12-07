@@ -69,7 +69,7 @@ static bool QSM_Validate (const qsm_data_t *data, char *error, size_t size)
 		const qsm_instance_t *m=&data->instances[i];
 		if (!memchr(m->model,0,sizeof(m->model)) || !QSM_ValidModelPath(m->model) ||
 			!isfinite(m->modelscale) || m->modelscale<=0 || m->modelscale>1024 ||
-			m->skin>INT_MAX || (m->flags & ~QSM_COLLISION) || m->first_triangle!=expected ||
+			m->skin>INT_MAX || (m->flags & 0xf8u) || (!(m->flags & QSM_AUTOMAP_COLOR) && m->flags >> QSM_AUTOMAP_COLOR_SHIFT) || m->first_triangle!=expected ||
 			!m->triangle_count || m->triangle_count>data->triangle_count-expected)
 			return QSM_Error(error,size,"Invalid compiled static model %u",i);
 		for (unsigned a=0;a<3;++a)

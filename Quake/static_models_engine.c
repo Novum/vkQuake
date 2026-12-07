@@ -56,7 +56,9 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 		q_strlcpy(instance->model,source.model,sizeof(instance->model));
 		for(unsigned a=0;a<3;++a) {instance->origin[a]=(float)source.origin[a];instance->angles[a]=(float)source.angles[a];}
 		instance->modelscale=(float)source.modelscale;instance->skin=(uint32_t)source.skin;
-		instance->flags=source.collision?QSM_COLLISION:0;instance->first_triangle=extracted.triangle_count;
+		instance->flags=(source.collision?QSM_COLLISION:0)|(source.automap?QSM_AUTOMAP:0);
+		instance->first_triangle=extracted.triangle_count;
+		if(source.automap_color>=0)instance->flags|=QSM_AUTOMAP_COLOR|(uint32_t)source.automap_color<<QSM_AUTOMAP_COLOR_SHIFT;
 		float matrix[16];IdentityMatrix(matrix);
 		R_RotateForEntityScale(matrix,instance->origin,instance->angles,instance->modelscale);
 		uint32_t surface_index=0;

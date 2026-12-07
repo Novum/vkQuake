@@ -53,7 +53,7 @@ static const editor_prop_t start_props[] = {
 static const char *const start_hidden[] = {"classname"};
 
 /* A static model's own properties have fields of their own in the inspector. */
-static const char *const model_hidden[] = {"classname", "model", "origin", "angles", "modelscale", "skin", "collision"};
+static const char *const model_hidden[] = {"classname", "model", "origin", "angles", "modelscale", "skin", "collision", "automap", "automap_color"};
 static const char *const other_hidden[] = {"classname"};
 
 static const editor_schema_t light_schema = {"Light", light_props, COUNT (light_props), light_hidden, COUNT (light_hidden)};

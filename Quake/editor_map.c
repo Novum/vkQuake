@@ -391,7 +391,7 @@ static bool EditorMap_ValidModel (const editor_map_model_t *model)
 {
 	if (!model || !memchr (model->model, 0, sizeof (model->model)) || !EditorMap_ValidModelPath (model->model) ||
 		!isfinite (model->modelscale) || model->modelscale <= 0 || model->modelscale > FLT_MAX ||
-		(float)model->modelscale <= 0 || model->skin < 0) return false;
+		(float)model->modelscale <= 0 || model->skin < 0 || model->automap_color < -1 || model->automap_color > 0xffffff) return false;
 	for (unsigned i = 0; i < 3; ++i)
 		if (!isfinite (model->origin[i]) || fabs (model->origin[i]) > EDITOR_MAP_POINT_COORD_LIMIT ||
 			!isfinite (model->angles[i]) || fabs (model->angles[i]) > EDITOR_MAP_POINT_COORD_LIMIT) return false;
@@ -402,7 +402,7 @@ bool EditorMap_GetModel (const editor_map_t *map, size_t index, editor_map_model
 {
 	if (!model || !EditorMap_IsModel (map, index)) return false;
 	const editor_map_entity_t *entity = &map->entities[index];
-	editor_map_model_t value = {.modelscale = 1, .collision = true};
+	editor_map_model_t value = {.modelscale = 1, .collision = true, .automap_color = -1};
 	const char *path = EditorMap_GetProperty (entity, "model");
 	if (!EditorMap_ValidModelPath (path)) return false;
 	memcpy (value.model, path, strlen (path) + 1);
@@ -424,6 +424,24 @@ bool EditorMap_GetModel (const editor_map_t *map, size_t index, editor_map_model
 		if (strcmp (text, "0") && strcmp (text, "1")) return false;
 		value.collision = !strcmp (text, "1");
 	}
+	text = EditorMap_GetProperty (entity, "automap");
+	if (text && *text)
+	{
+		if (strcmp (text, "0") && strcmp (text, "1")) return false;
+		value.automap = !strcmp (text, "1");
+	}
+	text = EditorMap_GetProperty (entity, "automap_color");
+	if (text && *text)
+	{
+		double rgb[3];
+		if (!EditorMap_ParseNumbers (text, rgb, 3)) return false;
+		value.automap_color = 0;
+		for (int i = 0; i < 3; ++i)
+		{
+			if (rgb[i] < 0 || rgb[i] > 255 || floor (rgb[i]) != rgb[i]) return false;
+			value.automap_color = value.automap_color << 8 | (int)rgb[i];
+		}
+	}
 	if (!EditorMap_ValidModel (&value)) return false;
 	*model = value;
 	return true;
@@ -434,21 +452,28 @@ bool EditorMap_SetModel (editor_map_t *map, size_t index, const editor_map_model
 	if (!EditorMap_IsModel (map, index) || !EditorMap_ValidModel (model)) return false;
 	editor_map_t copy = {0};
 	if (!EditorMap_Clone (&copy, map)) return false;
-	char angles[160], scale[64], skin[32];
+	char angles[160], scale[64], skin[32], color[32];
 	snprintf (angles, sizeof (angles), "%.17g %.17g %.17g", model->angles[0], model->angles[1], model->angles[2]);
 	snprintf (scale, sizeof (scale), "%.17g", model->modelscale); snprintf (skin, sizeof (skin), "%d", model->skin);
+	snprintf (color, sizeof (color), "%d %d %d", model->automap_color >> 16 & 255, model->automap_color >> 8 & 255, model->automap_color & 255);
 	editor_map_entity_t *entity = &copy.entities[index];
 	if (!EditorMap_SetProperty (entity, "model", model->model) || !EditorMap_SetPointOrigin (&copy, index, model->origin) ||
 		!EditorMap_SetProperty (entity, "angles", angles) || !EditorMap_SetProperty (entity, "modelscale", scale) ||
-		!EditorMap_SetProperty (entity, "skin", skin) || !EditorMap_SetProperty (entity, "collision", model->collision ? "1" : "0"))
+		!EditorMap_SetProperty (entity, "skin", skin) || !EditorMap_SetProperty (entity, "collision", model->collision ? "1" : "0") ||
+		(model->automap && !EditorMap_SetProperty (entity, "automap", "1")) ||
+		(model->automap_color >= 0 && !EditorMap_SetProperty (entity, "automap_color", color)))
 	{ EditorMap_Free (&copy); return false; }
+	/* Only a model on the map says so, and only one with a colour of its own
+	 * there, so that every other keeps its text. */
+	if (!model->automap) EditorMap_RemoveProperty (entity, "automap");
+	if (model->automap_color < 0) EditorMap_RemoveProperty (entity, "automap_color");
 	EditorMap_Free (map); *map = copy; return true;
 }
 
 bool EditorMap_AddModel (editor_map_t *map, const char *path, const double origin[3], size_t *out_index)
 {
 	if (!map || !origin || !EditorMap_ValidModelPath (path)) return false;
-	editor_map_model_t value = {.modelscale = 1, .collision = true};
+	editor_map_model_t value = {.modelscale = 1, .collision = true, .automap_color = -1};
 	memcpy (value.model, path, strlen (path) + 1); memcpy (value.origin, origin, sizeof (value.origin));
 	if (!EditorMap_ValidModel (&value)) return false;
 	editor_map_t copy = {0}; size_t index;

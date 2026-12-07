@@ -189,6 +189,7 @@ typedef struct
 	int index;
 	int count; /* items selected */
 	qboolean supported, collision_enabled;
+	qboolean automap_enabled; /* a static model drawn on the Tab map */
 	qboolean script_supported;
 	qboolean model_supported;
 	qboolean light_color_supported;
@@ -253,6 +254,8 @@ void EditorUI_SetScale (float scale);
 float EditorUI_Scale (void);
 void EditorUI_GetInspectorState (editor_inspector_state_t *state);
 qboolean EditorUI_SetInspectorCollision (const editor_inspector_state_t *selection, qboolean enabled);
+/* Whether the selected static model is drawn on the Tab map. */
+qboolean EditorUI_SetInspectorAutomap (const editor_inspector_state_t *selection, qboolean enabled);
 qboolean EditorUI_SetInspectorScript (const editor_inspector_state_t *selection, const char *path);
 qboolean EditorUI_SetInspectorLightColor (const editor_inspector_state_t *selection, const double rgb[3]);
 qboolean EditorUI_SetInspectorModel (const editor_inspector_state_t *selection, const editor_map_model_t *model);

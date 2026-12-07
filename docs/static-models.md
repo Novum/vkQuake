@@ -14,7 +14,12 @@ editor_model progs/sponza.md5mesh
 ```
 
 Select the model marker to edit its path, origin, pitch/yaw/roll, positive scale,
-skin and **Collision** checkbox. Collision defaults to enabled. Models support
+skin and **Collision** checkbox. Collision defaults to enabled. Under the
+fields, **On the map** draws the model on the Tab map ([The map](automap.md)),
+as a sign or a logo one finds one's way by; it is off by default and is saved
+as `"automap" "1"`. **Map colour** under it takes red, green and blue from 0
+to 255 (`"automap_color" "255 160 0"`); left empty, the map's pale grey is
+used. Models support
 move, duplicate, delete, undo and redo in both brush and sector documents.
 The source view shows the textured model in perspective, top, front and right
 views. Neutral directional shading makes its shape visible while editing;
@@ -63,7 +68,10 @@ triangle count.
 
 The version 1 wire format is explicitly little endian: a 16-byte header contains
 version, instance count, triangle count and record size. Each 300-byte instance
-stores a 256-byte relative model path, float origin/angles/scale, skin, flags and
+stores a 256-byte relative model path, float origin/angles/scale, skin, flags
+(1: collision, 2: on the map, 4: a colour of its own there, given as
+0xRRGGBB in the top 24 bits, which are 0 without it; readers refuse any
+other) and
 a contiguous triangle range. Each 36-byte triangle stores three world-space
 float positions. Readers validate bounds, counts, paths and finite values
 before publishing; collision BVHs are runtime acceleration data and are not

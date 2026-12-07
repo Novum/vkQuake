@@ -19,6 +19,11 @@ straight down would.
   below the cut, where the edge is really there.
 - Stairs are a run of close red lines.
 - Doors, lifts and other moving brushes are drawn where they are now.
+- A static model whose **On the map** box is ticked in the editor (a sign,
+  a logo, a landmark) is drawn whole while its foot is below the cut, the
+  way the walls are: its sides facing the viewer faintly, and lines along
+  its outline, its sharp edges and its border. It is a pale grey, or the
+  colour given under the box (**Map colour**, red, green and blue).
 - The player is a green square with a dot in it and a mark the way they
   face, in the middle of the screen.
 
@@ -64,6 +69,15 @@ rooms under it would draw their walls' tops on it. A wall's top is drawn
 where the view cuts it, at a drop, and on stairs and moving brushes; where
 the view cuts a wall that faces away from it, whose face is not drawn, only
 its foot is.
+
+A marked model is drawn from the triangles its placement was compiled with
+([Compiled static models](static-models.md)), so it needs no model loaded,
+and moves only when the map is played again. Its outline is the edges of
+its mesh where it turns from facing the viewer to facing away, wherever two
+of its faces meet at more than 50 degrees, and wherever the mesh ends;
+corners less than a sixteenth of a unit apart count as one, so a mesh cut
+along its texture's seams has no lines there. Other entities cannot be
+marked: brush entities are drawn already, and point entities are not.
 
 Because it is the compiled level, a wall between two rooms is two lines,
 one on each side, as thick as the wall; and the sector editor's own splits

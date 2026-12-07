@@ -628,7 +628,8 @@ static qboolean Editor_SetPointModel (void *ctx, int index, const editor_map_mod
 	(void)ctx;editor_map_model_t old;
 	if (!model || !memchr(model->model,0,sizeof(model->model)) || index<0 || !EditorMap_GetModel (Editor_PointMap (),(size_t)index,&old)) return false;
 	if (!strcmp (old.model,model->model) && !memcmp(old.origin,model->origin,sizeof(old.origin)) &&
-		!memcmp(old.angles,model->angles,sizeof(old.angles)) && old.modelscale==model->modelscale && old.skin==model->skin && old.collision==model->collision) return true;
+		!memcmp(old.angles,model->angles,sizeof(old.angles)) && old.modelscale==model->modelscale && old.skin==model->skin && old.collision==model->collision &&
+		old.automap==model->automap && old.automap_color==model->automap_color) return true;
 	editor_sector_map_t sectors;editor_map_t map,*points;
 	if (!Editor_ClonePointDocument (&sectors,&map,&points)) return false;
 	if (!EditorMap_SetModel (points,(size_t)index,model))

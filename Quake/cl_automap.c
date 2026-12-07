@@ -7,11 +7,16 @@
  * it. Floors are a dark violet and walls red; the edge of a floor one can
  * drop from (a ledge, a lift's top) is yellow, stairs are a run of red
  * lines, and the player a green square with a mark the way they face.
+ * Static models whose maker ticked "On the map" in the editor are drawn
+ * whole, outlined as the walls are, in a pale grey or the colour the editor
+ * gave them: a sign, a logo, a landmark.
  *
  * What is drawn comes from the level's BSP (automap.c sorts its faces), so
  * every map has one. See docs/automap.md. */
 #include "quakedef.h"
 #include "automap.h"
+#include "static_models.h"
+#include <float.h>
 
 /* 1: the scores key shows the map as well, but not in deathmatch, where it
  * shows the scores alone; 2: in deathmatch too, under the scores; 0: only
@@ -35,7 +40,7 @@ static cvar_t scr_automap_cut = {"scr_automap_cut", "96", CVAR_ARCHIVE};
 static cvar_t scr_automap_depth = {"scr_automap_depth", "768", CVAR_ARCHIVE};
 
 static const byte floor_colour[3] = {60, 60, 120}, solid_colour[3] = {255, 80, 80}, drop_colour[3] = {255, 255, 0},
-				  player_colour[3] = {0, 255, 0};
+				  player_colour[3] = {0, 255, 0}, model_colour[3] = {215, 215, 225};
 #define WALL_ALPHA	 0.16f /* the walls facing the viewer are seen through */
 #define DEPTH_RANGE	 131072.0f
 #define LINE_BIAS	 2.0f /* lines are drawn this much nearer than the faces they edge */
@@ -55,9 +60,18 @@ static void CL_Automap_Up (void)
 	automap_held = false;
 }
 
+/* A static model on the map: the edges of its mesh, and how high it is. */
+typedef struct
+{
+	automap_mesh_t mesh;
+	float		   zmin, zmax;
+	byte		   colour[3];
+	qboolean	   shown;
+} automap_model_t;
+
 /* What the map is made of, for one level: the world's faces, and the faces
  * of every brush model (doors, lifts) one after another, each at a range of
- * its own. */
+ * its own; and the static models marked to be on it. */
 static struct
 {
 	qmodel_t  *model;
@@ -66,7 +80,10 @@ static struct
 	automap_t  world, brushes;
 	int (*ranges)[4]; /* for each submodel: its first line, lines, first area and areas */
 	int		   num_ranges;
-	qboolean   failed;
+	const qsm_data_t *statics;
+	automap_model_t	 *models; /* one for each of the statics' instances */
+	uint32_t		  num_models;
+	qboolean		  failed;
 } cache;
 
 /* The corners drawn this frame. */
@@ -78,6 +95,9 @@ void CL_Automap_Clear (void)
 	Automap_Free (&cache.world);
 	Automap_Free (&cache.brushes);
 	free (cache.ranges);
+	for (uint32_t i = 0; i < cache.num_models; ++i)
+		Automap_FreeMesh (&cache.models[i].mesh);
+	free (cache.models);
 	memset (&cache, 0, sizeof (cache));
 }
 
@@ -136,6 +156,36 @@ static qboolean CL_Automap_Build (qmodel_t *world)
 		cache.ranges[k][3] = cache.brushes.num_areas - cache.ranges[k][2];
 	}
 	Automap_FindEdges (&cache.brushes);
+	/* The marked static models, from the triangles they were compiled with. */
+	const qsm_data_t *statics = world->static_models;
+	cache.statics = statics;
+	if (!statics || !statics->instances || !statics->triangles || !statics->instance_count)
+		return true;
+	cache.models = calloc (statics->instance_count, sizeof (*cache.models));
+	if (!cache.models)
+		return false;
+	cache.num_models = statics->instance_count;
+	for (uint32_t i = 0; i < statics->instance_count; ++i)
+	{
+		const qsm_instance_t *instance = &statics->instances[i];
+		automap_model_t		 *model = &cache.models[i];
+		if (!(instance->flags & QSM_AUTOMAP) || (uint64_t)instance->first_triangle + instance->triangle_count > statics->triangle_count ||
+			instance->triangle_count > INT_MAX / 3)
+			continue;
+		const qsm_triangle_t *triangles = &statics->triangles[instance->first_triangle];
+		model->zmin = FLT_MAX;
+		model->zmax = -FLT_MAX;
+		for (uint32_t t = 0; t < instance->triangle_count; ++t)
+			for (int v = 0; v < 3; ++v)
+			{
+				model->zmin = q_min (model->zmin, triangles[t].position[v][2]);
+				model->zmax = q_max (model->zmax, triangles[t].position[v][2]);
+			}
+		for (int k = 0; k < 3; ++k)
+			model->colour[k] = (instance->flags & QSM_AUTOMAP_COLOR) ? (byte)(instance->flags >> (QSM_AUTOMAP_COLOR_SHIFT + 16 - 8 * k)) : model_colour[k];
+		/* Without the memory for its edges it is not drawn. */
+		model->shown = Automap_MeshEdges (&model->mesh, (const float (*)[3][3])triangles, (int)instance->triangle_count);
+	}
 	return true;
 }
 
@@ -385,6 +435,50 @@ static void CL_Automap_Player (const view_t *view, const float origin[3], float 
 	}
 }
 
+/* The static models marked to be on the map, in the level's own place, as
+ * the walls are drawn: the sides facing the viewer faintly (pass 1), and
+ * lines (pass 2) along the mesh's border, its sharp creases and, from
+ * here, its silhouette. One is drawn whole while its foot is under the cut,
+ * so a model the cut passes through keeps its shape. */
+static void CL_Automap_Models (const view_t *view, int pass)
+{
+	const qsm_data_t *statics = cache.statics;
+	for (uint32_t i = 0; i < cache.num_models; ++i)
+	{
+		const automap_model_t *model = &cache.models[i];
+		if (!model->shown || model->zmin >= view->top || model->zmax < view->bottom)
+			continue;
+		const automap_mesh_t *mesh = &model->mesh;
+		const float			  fade = CL_Automap_Fade (view, model->zmax);
+		if (pass == 1)
+		{
+			const qsm_triangle_t *triangles = &statics->triangles[statics->instances[i].first_triangle];
+			for (int t = 0; t < mesh->num_faces; ++t)
+			{
+				if (DotProduct (mesh->normals[t], view->into) >= 0)
+					continue;
+				draw_corner_t *out = CL_Automap_Corners (3);
+				if (!out)
+					return;
+				for (int v = 0; v < 3; ++v)
+				{
+					CL_Automap_Project (view, triangles[t].position[v], 0, &out[v]);
+					CL_Automap_Colour (&out[v], model->colour, fade, WALL_ALPHA);
+				}
+			}
+			continue;
+		}
+		for (int e = 0; e < mesh->num_edges; ++e)
+		{
+			const automap_edge_t *edge = &mesh->edges[e];
+			if (!edge->sharp && (DotProduct (mesh->normals[edge->faces[0]], view->into) < 0) ==
+									(DotProduct (mesh->normals[edge->faces[1]], view->into) < 0))
+				continue;
+			CL_Automap_Line (view, edge->a, edge->b, model->colour, fade, LINE_BIAS);
+		}
+	}
+}
+
 qboolean CL_Automap_Showing (void)
 {
 	extern qboolean sb_showscores;
@@ -400,7 +494,7 @@ void CL_Automap_Draw (cb_context_t *cbx)
 	qmodel_t *world = cl.worldmodel;
 	if (!world || world->type != mod_brush)
 		return;
-	if (cache.model != world || cache.numsurfaces != world->numsurfaces || strcmp (cache.name, world->name))
+	if (cache.model != world || cache.numsurfaces != world->numsurfaces || strcmp (cache.name, world->name) || cache.statics != world->static_models)
 		cache.failed = !CL_Automap_Build (world);
 	if (cache.failed)
 		return;
@@ -438,9 +532,11 @@ void CL_Automap_Draw (cb_context_t *cbx)
 	CL_Automap_Flush (cbx, DRAW_DEPTH_WRITE);
 	CL_Automap_Walls (&view, &cache.world, 0, cache.world.num_lines, still, 0, true, false);
 	CL_Automap_Brushes (&view, 1);
+	CL_Automap_Models (&view, 1);
 	CL_Automap_Flush (cbx, DRAW_DEPTH_TEST);
 	CL_Automap_Walls (&view, &cache.world, 0, cache.world.num_lines, still, 0, false, false);
 	CL_Automap_Brushes (&view, 2);
+	CL_Automap_Models (&view, 2);
 	CL_Automap_Flush (cbx, DRAW_DEPTH_TEST);
 	CL_Automap_Player (&view, origin, yaw);
 	CL_Automap_Flush (cbx, DRAW_DEPTH_NONE);

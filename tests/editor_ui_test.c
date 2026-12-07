@@ -393,7 +393,7 @@ static qboolean ModelCreate(void *ctx,const char *path,const vec3_t origin)
 	if(strlen(path)>=EDITOR_MAP_MODEL_PATH_MAX || !PointCreate(ctx,origin))return false;
 	int index=test_point_selected;test_is_model[index]=true;memset(&test_models[index],0,sizeof(test_models[index]));
 	q_strlcpy(test_models[index].model,path,sizeof(test_models[index].model));
-	test_models[index].modelscale=1;test_models[index].collision=true;return true;
+	test_models[index].modelscale=1;test_models[index].collision=true;test_models[index].automap_color=-1;return true;
 }
 static qboolean ModelBounds(void *ctx,int index,vec3_t corners[8])
 {
@@ -940,7 +940,7 @@ static void ModelFieldText(int y,const char *text)
 	Mouse(1260,y);Click(K_MOUSE1,true);Click(K_MOUSE1,false);
 	Click(K_HOME,true);Click(K_HOME,false);
 	for(unsigned i=0;i<256;++i){Click(K_DEL,true);Click(K_DEL,false);}
-	assert(EditorControls_TextInput(text));Click(K_ENTER,true);Click(K_ENTER,false);EditorUI_Update();
+	assert(!*text || EditorControls_TextInput(text));Click(K_ENTER,true);Click(K_ENTER,false);EditorUI_Update(); /* nothing typed: an empty field */
 }
 static void LightFieldText (int y, const char *text, qboolean submit)
 {
@@ -1013,6 +1013,14 @@ static void TestModelProperties(editor_ui_adapter_t *base)
 	ModelFieldText(383,"2");assert(test_models[0].skin==2);
 	ModelFieldText(222,"progs/other.md3");assert(!strcmp(test_models[0].model,"progs/other.md3"));
 	Mouse(1170,105);Click(K_MOUSE1,true);Click(K_MOUSE1,false);assert(!test_models[0].collision);
+	/* Under the fields: whether the Tab map draws it. */
+	assert(!test_models[0].automap);
+	Mouse(1170,411);Click(K_MOUSE1,true);Click(K_MOUSE1,false);assert(test_models[0].automap && !test_models[0].collision);
+	EditorUI_GetInspectorState(&selection);assert(selection.automap_enabled);
+	/* Its colour there, under the box; nothing typed is the map's own. */
+	ModelFieldText(453,"255 128 0");assert(test_models[0].automap_color==0xff8000);
+	ModelFieldText(453,"300 0 0");assert(test_models[0].automap_color==0xff8000);
+	ModelFieldText(453,"");assert(test_models[0].automap_color==-1);
 	/* Stale inspector snapshots cannot change a newly revised document. */
 	EditorUI_GetInspectorState(&selection);++sector_revision;
 	editor_map_model_t stale=selection.model;stale.skin=8;

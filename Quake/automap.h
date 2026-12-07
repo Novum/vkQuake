@@ -82,4 +82,32 @@ int Automap_FindEdges (automap_t *map);
 
 void Automap_Free (automap_t *map);
 
+/* A model drawn on the map is outlined as a wall is: along the edges of its
+ * mesh that are its border, a crease sharper than AUTOMAP_CREASE degrees,
+ * or, from where it is seen, its silhouette. An edge of the mesh: where it
+ * runs and the triangles it is a side of, the second -1 on the border. */
+typedef struct
+{
+	float a[3], b[3];
+	int	  faces[2];
+	int	  sharp; /* a border, a crease, or an edge of three faces or more: drawn from anywhere */
+} automap_edge_t;
+
+typedef struct
+{
+	automap_edge_t *edges;
+	int				num_edges;
+	float (*normals)[3]; /* each triangle's, of unit length, or nothing for one with no area */
+	int num_faces;
+} automap_mesh_t;
+
+#define AUTOMAP_CREASE 50.0f
+
+/* The edges of count triangles, each three corners. Corners closer than a
+ * sixteenth of a unit are one corner, so a mesh cut along its texture's
+ * seams is still whole. Returns 0 if out of memory. */
+int Automap_MeshEdges (automap_mesh_t *mesh, const float (*triangles)[3][3], int count);
+
+void Automap_FreeMesh (automap_mesh_t *mesh);
+
 #endif

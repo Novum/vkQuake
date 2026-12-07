@@ -172,6 +172,42 @@ int main (void)
 	assert (pieces.lines[4].bottom_count == 0 && pieces.lines[4].top_count == 1);
 	assert (pieces.lines[5].bottom_count == 1 && pieces.lines[5].top_count == 1);
 	Automap_Free (&pieces);
+
+	/* A model's outline: a cube, wound outwards, two triangles a side. Its
+	 * twelve edges are creases; the diagonals across its sides are not. One
+	 * side's corners are a hundredth of a unit off, as a mesh cut along its
+	 * texture's seams can be, and still meet the others. */
+	static const float cube[8][3] = {{0, 0, 0}, {64, 0, 0}, {64, 64, 0}, {0, 64, 0}, {0, 0, 64}, {64, 0, 64}, {64, 64, 64}, {0, 64, 64}};
+	static const int   quads[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+	float			   tris[14][3][3];
+	for (int q = 0; q < 6; ++q)
+		for (int h = 0; h < 2; ++h)
+			for (int c = 0; c < 3; ++c)
+				for (int k = 0; k < 3; ++k)
+				{
+					const int corner = quads[q][h ? (c == 0 ? 0 : c + 1) : c];
+					tris[q * 2 + h][c][k] = cube[corner][k] + (q == 1 ? 0.01f : 0.0f);
+				}
+	/* And a lone flat square beside it: its four sides are its border. */
+	const float square[2][3][3] = {{{100, 0, 0}, {132, 0, 0}, {132, 32, 0}}, {{100, 0, 0}, {132, 32, 0}, {100, 32, 0}}};
+	memcpy (tris[12], square, sizeof (square));
+	automap_mesh_t mesh;
+	assert (Automap_MeshEdges (&mesh, (const float (*)[3][3])tris, 14));
+	assert (mesh.num_faces == 14 && mesh.num_edges == 18 + 5);
+	int creases = 0, borders = 0, flat = 0;
+	for (int i = 0; i < mesh.num_edges; ++i)
+	{
+		const automap_edge_t *edge = &mesh.edges[i];
+		if (edge->faces[1] < 0)
+			++borders, assert (edge->sharp && edge->a[0] >= 100);
+		else if (edge->sharp)
+			++creases, assert (edge->a[0] < 100);
+		else
+			++flat;
+	}
+	assert (creases == 12 && borders == 4 && flat == 6 + 1);
+	assert (fabsf (mesh.normals[0][2] + 1.0f) < 1e-5f && fabsf (mesh.normals[2][2] - 1.0f) < 1e-5f); /* the bottom faces down, the top up */
+	Automap_FreeMesh (&mesh);
 	printf ("automap: ok\n");
 	return 0;
 }

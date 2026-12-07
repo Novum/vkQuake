@@ -328,3 +328,107 @@ void Automap_Free (automap_t *map)
 	free (map->spans);
 	memset (map, 0, sizeof (*map));
 }
+
+/* One side of one triangle, by its ends rounded to a sixteenth of a unit,
+ * the lesser end first, so that the two triangles a side is shared by give
+ * the same key. */
+typedef struct
+{
+	long long key[6];
+	int		  face, corner;
+} automap_side_t;
+
+static int Automap_SideOrder (const void *x, const void *y)
+{
+	const automap_side_t *a = x, *b = y;
+	for (int k = 0; k < 6; ++k)
+		if (a->key[k] != b->key[k])
+			return a->key[k] < b->key[k] ? -1 : 1;
+	return a->face - b->face;
+}
+
+static int Automap_EndOrder (const long long *a, const long long *b)
+{
+	for (int k = 0; k < 3; ++k)
+		if (a[k] != b[k])
+			return a[k] < b[k] ? -1 : 1;
+	return 0;
+}
+
+int Automap_MeshEdges (automap_mesh_t *mesh, const float (*triangles)[3][3], int count)
+{
+	memset (mesh, 0, sizeof (*mesh));
+	if (count <= 0)
+		return 1;
+	automap_side_t *sides = malloc ((size_t)count * 3 * sizeof (*sides));
+	mesh->normals = malloc ((size_t)count * sizeof (*mesh->normals));
+	mesh->edges = malloc ((size_t)count * 3 * sizeof (*mesh->edges));
+	if (!sides || !mesh->normals || !mesh->edges)
+	{
+		free (sides);
+		Automap_FreeMesh (mesh);
+		return 0;
+	}
+	mesh->num_faces = count;
+	int num_sides = 0;
+	for (int t = 0; t < count; ++t)
+	{
+		const float(*p)[3] = triangles[t];
+		const float e1[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]};
+		const float e2[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+		float		n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+		const float length = sqrtf (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		for (int k = 0; k < 3; ++k)
+			mesh->normals[t][k] = length > 0 ? n[k] / length : 0;
+		if (!(length > 0))
+			continue; /* a triangle with no area has no sides to draw */
+		for (int c = 0; c < 3; ++c)
+		{
+			long long ends[2][3];
+			for (int k = 0; k < 3; ++k)
+			{
+				ends[0][k] = llroundf (p[c][k] * 16.0f);
+				ends[1][k] = llroundf (p[(c + 1) % 3][k] * 16.0f);
+			}
+			const int order = Automap_EndOrder (ends[0], ends[1]);
+			if (!order)
+				continue;
+			automap_side_t *side = &sides[num_sides++];
+			memcpy (side->key, ends[order < 0 ? 0 : 1], sizeof (ends[0]));
+			memcpy (side->key + 3, ends[order < 0 ? 1 : 0], sizeof (ends[0]));
+			side->face = t;
+			side->corner = c;
+		}
+	}
+	qsort (sides, (size_t)num_sides, sizeof (*sides), Automap_SideOrder);
+	const float crease = cosf (AUTOMAP_CREASE * 3.14159265f / 180.0f);
+	for (int i = 0; i < num_sides;)
+	{
+		int j = i + 1;
+		while (j < num_sides && !memcmp (sides[j].key, sides[i].key, sizeof (sides[i].key)))
+			++j;
+		automap_edge_t *edge = &mesh->edges[mesh->num_edges++];
+		const float(*p)[3] = triangles[sides[i].face];
+		memcpy (edge->a, p[sides[i].corner], sizeof (edge->a));
+		memcpy (edge->b, p[(sides[i].corner + 1) % 3], sizeof (edge->b));
+		edge->faces[0] = sides[i].face;
+		edge->faces[1] = j - i == 2 ? sides[i + 1].face : -1;
+		if (j - i != 2)
+			edge->sharp = 1;
+		else
+		{
+			const float *n0 = mesh->normals[edge->faces[0]], *n1 = mesh->normals[edge->faces[1]];
+			edge->sharp = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < crease;
+		}
+		i = j;
+	}
+	free (sides);
+	return 1;
+}
+
+void Automap_FreeMesh (automap_mesh_t *mesh)
+{
+	free (mesh->edges);
+	free (mesh->normals);
+	memset (mesh, 0, sizeof (*mesh));
+}

@@ -40,10 +40,10 @@ static struct
 	ui_control_t *menus[16];
 	int menu_item_count, menu_count;
 	qboolean docked;
-	ui_control_t *inspector, *inspector_selection, *collision, *inspector_hint;
+	ui_control_t *inspector, *inspector_selection, *collision, *automap, *inspector_hint;
 	ui_control_t *script_label, *script_edit;
 	ui_control_t *model_add_label, *model_add_path, *model_add;
-	ui_control_t *model_labels[5], *model_fields[5];
+	ui_control_t *model_labels[6], *model_fields[6];
 	ui_control_t *light_label, *light_labels[3], *light_fields[3], *light_swatch;
 	/* Every other property of what is selected, a row each. */
 	ui_control_t		 *properties;
@@ -62,7 +62,7 @@ static struct
 	int context_groups[EDITOR_CONTEXT_ITEMS], context_item_count, context_x, context_y;
 	editor_inspector_state_t selection, inspector_press;
 	editor_inspector_state_t script_focus;
-	editor_inspector_state_t model_focus[5];
+	editor_inspector_state_t model_focus[6];
 	editor_inspector_state_t light_focus[3];
 } controls = {.view = -1, .scale = 1};
 
@@ -130,6 +130,25 @@ static void EditorControls_CollisionAction (ui_control_t *control, void *user)
 		UI_SetChecked (control, current.collision_enabled);
 	}
 }
+static void EditorControls_AutomapAction (ui_control_t *control, void *user)
+{
+	(void)user;
+	const editor_inspector_state_t *selection = &controls.selection;
+	if (controls.inspector_release)
+	{
+		if (!controls.inspector_press_valid)
+		{
+			UI_SetChecked (control, controls.selection.automap_enabled);
+			return;
+		}
+		selection = &controls.inspector_press;
+	}
+	if (!EditorUI_SetInspectorAutomap (selection, UI_IsChecked (control)))
+	{
+		editor_inspector_state_t current; EditorUI_GetInspectorState (&current);
+		UI_SetChecked (control, current.automap_enabled);
+	}
+}
 static bool EditorControls_ScriptEvent (ui_control_t *control, const ui_event_t *event, void *user)
 {
 	(void)control; (void)user;
@@ -149,7 +168,7 @@ static void EditorControls_ScriptAction (ui_control_t *control, void *user)
 static bool EditorControls_ModelEvent (ui_control_t *control, const ui_event_t *event, void *user)
 {
 	(void)control; unsigned field=(unsigned)(uintptr_t)user;
-	if(event->type==UI_EVENT_FOCUS_IN && field<5) controls.model_focus[field]=controls.selection;
+	if(event->type==UI_EVENT_FOCUS_IN && field<6) controls.model_focus[field]=controls.selection;
 	return false;
 }
 static qboolean EditorControls_Numbers (const char *text,double *out,unsigned count)
@@ -195,7 +214,7 @@ static void EditorControls_LightSwatch (ui_control_t *control, ui_rect_t rect, u
 static void EditorControls_ModelAction (ui_control_t *control,void *user)
 {
 	unsigned field=(unsigned)(uintptr_t)user;
-	if(field>=5)return;
+	if(field>=6)return;
 	editor_map_model_t model=controls.model_focus[field].model;const char *text=UI_GetText(control);
 	qboolean valid=true;
 	if(field==0)
@@ -206,6 +225,23 @@ static void EditorControls_ModelAction (ui_control_t *control,void *user)
 	else if(field==1)valid=EditorControls_Numbers(text,model.origin,3);
 	else if(field==2)valid=EditorControls_Numbers(text,model.angles,3);
 	else if(field==3)valid=EditorControls_Numbers(text,&model.modelscale,1);
+	else if(field==5)
+	{
+		/* The colour on the Tab map: red, green and blue, or nothing for the map's own. */
+		double rgb[3];const char *rest=text;
+		while(*rest==' ' || *rest=='\t')++rest;
+		if(!*rest)model.automap_color=-1;
+		else
+		{
+			valid=EditorControls_Numbers(text,rgb,3);model.automap_color=0;
+			for(unsigned c=0;valid && c<3;++c)
+			{
+				valid=rgb[c]>=0 && rgb[c]<=255 && floor(rgb[c])==rgb[c];
+				model.automap_color=model.automap_color<<8|(int)rgb[c];
+			}
+			if(!valid){EditorUI_SetStatus("Map colour is red, green and blue, each 0 to 255, or nothing");return;}
+		}
+	}
 	else
 	{
 		double skin;valid=EditorControls_Numbers(text,&skin,1) && skin>=0 && skin<=INT_MAX && floor(skin)==skin;
@@ -533,13 +569,13 @@ static void EditorControls_Create (void)
 	UI_SetRect(controls.model_add,(ui_edges_t){0,0,1,0},(ui_edges_t){8,116,-8,138});
 	UI_SetAction(controls.model_add,EditorControls_AddModel,NULL);
 	UI_SetAction(controls.model_add_path,EditorControls_AddModel,NULL);
-	static const char *const model_names[]={"Model path:","Origin: X Y Z","Angles: pitch yaw roll","Scale:","Skin:"};
-	for(unsigned i=0;i<5;++i)
+	static const char *const model_names[]={"Model path:","Origin: X Y Z","Angles: pitch yaw roll","Scale:","Skin:","Map colour R G B (0-255):"};
+	for(unsigned i=0;i<6;++i)
 	{
 		controls.model_labels[i]=UI_Add(controls.inspector,UI_LABEL,model_names[i]);
 		controls.model_fields[i]=UI_Add(controls.inspector,UI_LINE_EDIT,"");
 		if(!controls.model_labels[i] || !controls.model_fields[i]){EditorControls_SetActive(false);return;}
-		float top=146+i*40;
+		float top=i<5?146+i*40:378; /* the colour is under the On the map box */
 		UI_SetRect(controls.model_labels[i],(ui_edges_t){0,0,1,0},(ui_edges_t){8,top,-8,top+12});
 		UI_SetRect(controls.model_fields[i],(ui_edges_t){0,0,1,0},(ui_edges_t){8,top+14,-8,top+36});
 		UI_SetEvent(controls.model_fields[i],EditorControls_ModelEvent,(void *)(uintptr_t)i);
@@ -547,6 +583,12 @@ static void EditorControls_Create (void)
 		UI_SetVisible(controls.model_labels[i],false);UI_SetVisible(controls.model_fields[i],false);
 	}
 	UI_SetVisible(controls.model_add_label,false);UI_SetVisible(controls.model_add_path,false);UI_SetVisible(controls.model_add,false);
+	/* Under the model's fields: whether the Tab map draws it. */
+	controls.automap = UI_Add (controls.inspector, UI_CHECKBOX, "On the map");
+	if (!controls.automap) { EditorControls_SetActive (false); return; }
+	UI_SetRect (controls.automap, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,348,-8,372});
+	UI_SetAction (controls.automap, EditorControls_AutomapAction, NULL);
+	UI_SetVisible (controls.automap, false);
 	controls.properties = UI_Add (controls.inspector, UI_VBOX, "");
 	if (!controls.properties) { EditorControls_SetActive (false); return; }
 	UI_SetPadding (controls.properties, 0); UI_SetSpacing (controls.properties, 2);
@@ -638,7 +680,7 @@ void EditorControls_Update (int x, int y)
 		(selection.kind == EDITOR_INSPECT_MULTIPLE && selection.count != controls.selection.count);
 	if (selection_changed)
 	{
-		qboolean editing_model=false;for(unsigned i=0;i<5;++i)editing_model|=UI_GetFocus(controls.context)==controls.model_fields[i];
+		qboolean editing_model=false;for(unsigned i=0;i<6;++i)editing_model|=UI_GetFocus(controls.context)==controls.model_fields[i];
 		for (unsigned i = 0; i < 3; ++i) editing_model |= UI_GetFocus (controls.context) == controls.light_fields[i];
 		if (UI_GetFocus (controls.context) == controls.script_edit || editing_model) UI_Focus (controls.context, NULL);
 		static const char *const names[] = {"Nothing selected", "Brush", "World sector", "prop_static", "prop_dynamic", "prop_movable", "Light", "Static model"};
@@ -666,9 +708,10 @@ void EditorControls_Update (int x, int y)
 		}
 	}
 	qboolean show_model=selection.kind==EDITOR_INSPECT_MODEL && selection.model_supported;
+	UI_SetVisible (controls.automap, show_model);
 	UI_SetVisible(controls.model_add_label,selection.model_supported);UI_SetVisible(controls.model_add_path,selection.model_supported);
 	UI_SetVisible(controls.model_add,selection.model_supported);
-	for(unsigned i=0;i<5;++i)
+	for(unsigned i=0;i<6;++i)
 	{
 		UI_SetVisible(controls.model_labels[i],show_model);UI_SetVisible(controls.model_fields[i],show_model);
 		if(show_model && UI_GetFocus(controls.context)!=controls.model_fields[i])
@@ -678,6 +721,11 @@ void EditorControls_Update (int x, int y)
 			else if(i==1)q_snprintf(value,sizeof(value),"%.9g %.9g %.9g",selection.model.origin[0],selection.model.origin[1],selection.model.origin[2]);
 			else if(i==2)q_snprintf(value,sizeof(value),"%.9g %.9g %.9g",selection.model.angles[0],selection.model.angles[1],selection.model.angles[2]);
 			else if(i==3)q_snprintf(value,sizeof(value),"%.9g",selection.model.modelscale);
+			else if(i==5)
+			{
+				const int c=selection.model.automap_color;
+				if(c<0)value[0]=0;else q_snprintf(value,sizeof(value),"%d %d %d",c>>16&255,c>>8&255,c&255);
+			}
 			else q_snprintf(value,sizeof(value),"%d",selection.model.skin);
 			if(strcmp(UI_GetText(controls.model_fields[i]),value))UI_SetText(controls.model_fields[i],value);
 		}
@@ -687,13 +735,13 @@ void EditorControls_Update (int x, int y)
 		UI_SetRect (controls.model_add_label, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top,-8,add_top+12});
 		UI_SetRect (controls.model_add_path, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+14,-8,add_top+36});
 		UI_SetRect (controls.model_add, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+38,-8,add_top+60});
-		float height = show_model ? 368 : show_light ? (selection.model_supported ? 266 : 186) : selection.model_supported ? 166 : 102;
+		float height = show_model ? 444 : show_light ? (selection.model_supported ? 266 : 186) : selection.model_supported ? 166 : 102;
 		const float top = chrome.menu_height + 4;
 		height = q_min (height, units_high - top - chrome.status_height - 4);
 		if (controls.docked)
 			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,1}, (ui_edges_t){-chrome.inspector_width, chrome.menu_height, 0, -chrome.status_height});
 		else UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224, top, -4, top + height});
-		float hint = show_model ? 348 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
+		float hint = show_model ? 424 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
 		UI_SetRect (controls.inspector_hint, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,hint,-8,hint+12});
 		/* The list of properties follows whatever fields the selection has of its own. */
 		const float properties_height = EditorControls_RefreshProperties ();
@@ -708,6 +756,7 @@ void EditorControls_Update (int x, int y)
 	if (UI_GetFocus (controls.context) != controls.script_edit && strcmp (UI_GetText (controls.script_edit), selection.world_script))
 		UI_SetText (controls.script_edit, selection.world_script);
 	UI_SetChecked (controls.collision, selection.collision_enabled);
+	UI_SetChecked (controls.automap, selection.automap_enabled);
 	if (panel_visible != controls.inspector_visible)
 	{
 		UI_SetVisible (controls.inspector, panel_visible);
@@ -787,7 +836,8 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 	{
 		if (button == 1)
 		{
-			controls.inspector_press_valid = UI_GetHover (controls.context) == controls.collision && controls.inspector_visible;
+			ui_control_t *hover = UI_GetHover (controls.context);
+			controls.inspector_press_valid = (hover == controls.collision || hover == controls.automap) && controls.inspector_visible;
 			if (controls.inspector_press_valid) controls.inspector_press = controls.selection;
 		}
 		qboolean handled = UI_MouseButton (controls.context, button, true, x / controls.scale, y / controls.scale);

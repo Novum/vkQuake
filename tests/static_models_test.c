@@ -23,6 +23,7 @@ int main(void)
 	strcpy(instances[0].model,valid[0]);instances[0].modelscale=1;instances[0].flags=QSM_COLLISION;instances[0].triangle_count=1;
 	strcpy(instances[1].model,valid[1]);instances[1].modelscale=2.5f;instances[1].origin[0]=-123.25f;instances[1].angles[2]=45;
 	instances[1].skin=3;instances[1].first_triangle=1;instances[1].triangle_count=1;
+	instances[1].flags=QSM_AUTOMAP|QSM_AUTOMAP_COLOR|0xff8000u<<QSM_AUTOMAP_COLOR_SHIFT; /* orange on the map */
 	qsm_data_t source={.instances=instances,.triangles=triangles,.instance_count=2,.triangle_count=2},decoded={0};
 	uint8_t *encoded=NULL;size_t bytes=0;char error[256];
 	assert(QSM_Encode(&source,&encoded,&bytes,error,sizeof(error)) && bytes==16+600+72);
@@ -32,7 +33,7 @@ int main(void)
 	assert(!memcmp(decoded.instances,instances,sizeof(instances)) && !memcmp(decoded.triangles,triangles,sizeof(triangles)));
 	qsm_instance_t *kept=decoded.instances;uint8_t *bad=malloc(bytes+1);assert(bad);
 	for(size_t n=0;n<bytes;++n) assert(!QSM_Decode(&decoded,encoded,n,error,sizeof(error)) && decoded.instances==kept);
-	for(unsigned mutation=0;mutation<8;++mutation) {
+	for(unsigned mutation=0;mutation<9;++mutation) {
 		memcpy(bad,encoded,bytes);
 		switch(mutation) {
 		case 0:put32(bad,2);break;
@@ -40,7 +41,8 @@ int main(void)
 		case 2:put32(bad+12,304);break;
 		case 3:memcpy(bad+16,"../",3);break;
 		case 4:put32(bad+16+280,0x7fc00000);break;
-		case 5:put32(bad+16+288,2);break;
+		case 5:put32(bad+16+288,8);break; /* a flag there is none of */
+		case 8:put32(bad+16+288,QSM_AUTOMAP|0x100u);break; /* a colour without the flag that says there is one */
 		case 6:put32(bad+16+292,1);break;
 		case 7:put32(bad+16+600,0x7f800000);break;
 		}

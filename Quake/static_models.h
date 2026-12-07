@@ -10,6 +10,11 @@
 #define QSM_VERSION 1u
 #define QSM_MODEL_PATH 256u
 #define QSM_COLLISION 1u
+#define QSM_AUTOMAP 2u /* drawn on the Tab map */
+/* Drawn there in a colour of its own, 0xRRGGBB in the flags' top 24 bits;
+ * without this flag those bits are 0. */
+#define QSM_AUTOMAP_COLOR 4u
+#define QSM_AUTOMAP_COLOR_SHIFT 8u
 #define QSM_MAX_INSTANCES 65536u
 #define QSM_MAX_TRIANGLES (8u * 1024u * 1024u)
 

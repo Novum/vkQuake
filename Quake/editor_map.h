@@ -80,6 +80,8 @@ typedef struct
 	double origin[3], angles[3], modelscale;
 	int skin;
 	bool collision;
+	bool automap; /* drawn on the Tab map: "automap" "1" */
+	int automap_color; /* its colour there, 0xRRGGBB, or -1 for the map's own: "automap_color" "R G B" */
 } editor_map_model_t;
 /* Static model entities remain ordinary source point entities. These helpers
  * validate document values only; compile validates asset existence/static poses. */

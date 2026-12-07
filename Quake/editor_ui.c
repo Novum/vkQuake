@@ -955,7 +955,7 @@ void EditorUI_GetInspectorState (editor_inspector_state_t *state)
 	{
 		state->kind = EDITOR_INSPECT_LIGHT; state->index = point;
 		if (state->model_supported && ui.api.point_model (ui.api.context, point, &state->model))
-		{ state->kind = EDITOR_INSPECT_MODEL; state->collision_enabled = state->model.collision; }
+		{ state->kind = EDITOR_INSPECT_MODEL; state->collision_enabled = state->model.collision; state->automap_enabled = state->model.automap; }
 		if (state->kind == EDITOR_INSPECT_LIGHT && state->light_color_supported)
 			state->light_color_supported = ui.api.point_light_color (ui.api.context, point, state->light_color);
 		return;
@@ -1044,6 +1044,18 @@ qboolean EditorUI_SetInspectorCollision (const editor_inspector_state_t *selecti
 		return false;
 	}
 	return true;
+}
+qboolean EditorUI_SetInspectorAutomap (const editor_inspector_state_t *selection, qboolean enabled)
+{
+	editor_inspector_state_t now; EditorUI_GetInspectorState (&now);
+	if (!selection || !now.model_supported || now.kind != EDITOR_INSPECT_MODEL ||
+		selection->kind != now.kind || selection->index != now.index || selection->revision != now.revision || ui.drag != EDIT_DRAG_NONE)
+	{
+		EditorUI_SetStatus ("Selection changed; the map flag was not modified");
+		return false;
+	}
+	editor_map_model_t model = now.model; model.automap = enabled;
+	return EditorUI_SetInspectorModel (selection, &model);
 }
 qboolean EditorUI_SetInspectorLightColor (const editor_inspector_state_t *selection, const double rgb[3])
 {
