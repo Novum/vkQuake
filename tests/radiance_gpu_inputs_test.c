@@ -21,6 +21,32 @@ static rc_vk_shader_t ReadShader (const char *path)
 	return (rc_vk_shader_t){words, (size_t)size};
 }
 
+/* After the records, an interval buffer keeps two vec4 per probe: how far it
+ * sees along each axis, whether it is solid, and which coarser probes it sees
+ * (RCVk_ReachLayout). A test that fills the whole buffer to stand in for
+ * traced records then writes these as a probe that sees everything and is in
+ * no wall, after a transfer barrier. */
+static void ClearReach (VkCommandBuffer command, const rc_vulkan_t *cascade, uint32_t buffer)
+{
+	static float pattern[2048][8];
+	if (pattern[0][7] != 255.0f)
+		for (int i = 0; i < 2048; ++i)
+		{
+			for (int c = 0; c < 6; ++c) pattern[i][c] = 1e9f;
+			pattern[i][6] = 0.0f;
+			pattern[i][7] = 255.0f;
+		}
+	VkMemoryBarrier order = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &order, 0, NULL, 0, NULL);
+	const VkDeviceSize size = cascade->records[buffer].size;
+	for (VkDeviceSize offset = (VkDeviceSize)cascade->record_count * 16; offset < size; offset += sizeof (pattern))
+	{
+		VkDeviceSize span = size - offset < sizeof (pattern) ? size - offset : sizeof (pattern);
+		vkCmdUpdateBuffer (command, cascade->records[buffer].buffer, offset, span, pattern);
+	}
+}
+
 static void ReadAtlas (VkDevice device, VkQueue queue, VkCommandPool pool, VkCommandBuffer command,
 	radiance_gpu_inputs_t *inputs, unsigned frame, const readback_t *readback, const uint8_t *expected, size_t size)
 {
@@ -609,6 +635,8 @@ int main (int argc, char **argv)
 	const uint32_t fills[6] = {0x3f800000u, 0x3f800000u, 0x461c4000u, 0x44048000u, 1u, 1u};
 	for (int i = 0; i < 6; ++i)
 		vkCmdFillBuffer (command, cascade.records[i].buffer, 0, cascade.records[i].size, fills[i]);
+	ClearReach (command, &cascade, 0);
+	ClearReach (command, &cascade, 1);
 	VkMemoryBarrier transfer_to_compute = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
 		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
 	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &transfer_to_compute, 0, NULL, 0, NULL);
@@ -669,6 +697,7 @@ int main (int argc, char **argv)
 			assert (vkResetCommandPool (device, pool, 0) == VK_SUCCESS);
 			assert (vkBeginCommandBuffer (command, &begin) == VK_SUCCESS);
 			vkCmdFillBuffer (command, cascade.records[1].buffer, 0, cascade.records[1].size, 0x3f800000u);
+			ClearReach (command, &cascade, 1);
 			vkCmdFillBuffer (command, cascade.records[3].buffer, 0, cascade.records[3].size, pass == 7 ? 0x40800000u : 0x461c4000u);
 			vkCmdFillBuffer (command, cascade.records[5].buffer, 0, cascade.records[5].size, (pass == 1 || pass >= 4) ? 1 : 0);
 			vkCmdFillBuffer (command, cascade.records[4].buffer, 0, cascade.records[4].size, 0);

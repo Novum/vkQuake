@@ -8,6 +8,9 @@
 const uint RC_LEVELS = 5u;
 const float RC_PI = 3.14159265358979323846;
 const float RC_NO_HIT = 1e30;
+/* Alpha of an interval whose probe meets a surface before the interval
+ * starts (radiance_trace_impl.glsl): its light is unknown, not black. */
+const float RC_INTERVAL_BLOCKED = -1.0;
 struct RCCascade
 {
 	vec4 origin_spacing; /* origin xyz; probe spacing */
@@ -86,6 +89,20 @@ bool RC_DecodeWork (RCCascade c, uint localIndex, uint activeBase, out uvec3 cel
 vec3 RC_ProbePosition (RCCascade c, uvec3 cell)
 {
 	return c.origin_spacing.xyz + (vec3 (cell) + 0.5) * c.origin_spacing.w;
+}
+/* Where a probe keeps what its first two directions' work traced besides
+ * them (radiance_vulkan.c): two vec4 after the records, the first how far it
+ * sees along +x, -x, +y and -y, the second along +z and -z, 1 if it is inside
+ * a wall or out in the void, and which of the eight coarser probes it merges
+ * from it can see, as bits. probeBase is its first direction's record.
+ * RC_ABSENT for a cascade that keeps none, as a test's. */
+uint RC_ReachSlot (RCCascade c, uint probeBase)
+{
+	uint start = floatBitsToUint (c.interval.z), first = floatBitsToUint (c.interval.w);
+	uint directions = c.meta.y * c.meta.y;
+	if (start == 0u || directions == 0u || probeBase < first) return RC_ABSENT;
+	uint index = start + ((probeBase - first) / directions) * 2u;
+	return index < start || index + 1u >= rcMerged.length () || index + 1u >= rcRaw.length () ? RC_ABSENT : index;
 }
 /* Equal-solid-angle latitude/azimuth bins; each bin has four children at the
  * next level. The azimuth seam wraps. */

@@ -42,6 +42,46 @@ uint RC_ReceiverProbeBase (RCCascade c, uvec3 cell)
 	return base > 0xffffffffu - within ? RC_ABSENT : base + within;
 }
 
+/* How much of a level zero probe's light a point may take for what lies
+ * between them: 1 while the point is no farther along any axis than the
+ * probe saw clear along it, falling to 0 just past that. The probe's axis
+ * rays (radiance_trace_impl.glsl) stop at the walls around it, so a point
+ * behind one, as in the room next door, is past it; the probe's four
+ * directions alone never look along x. A probe inside a wall or out in the
+ * void gives 0 everywhere, as does one whose first direction is neither
+ * merged nor, where lookups take raw intervals, traced. A cascade without
+ * the record (a test's) gives 1, as before. */
+float RC_ProbeReachVisibility (RCCascade c, uint probeBase, vec3 separation)
+{
+	/* As RC_ReachSlot; tests that stand in for the cascade lack it. */
+	uint start = floatBitsToUint (c.interval.z), first = floatBitsToUint (c.interval.w);
+	uint directions = c.meta.y * c.meta.y;
+	if (start == 0u || directions == 0u || probeBase < first) return 1.0;
+	uint index = start + ((probeBase - first) / directions) * 2u;
+	if (index < start || index + 1u >= rcMerged.length ()) return 1.0;
+	vec4 across, up; /* +x, -x, +y, -y; +z, -z, solid */
+	if (probeBase < rcMergedValid.length () && rcMergedValid[probeBase] != 0u)
+	{
+		across = rcMerged[index];
+		up = rcMerged[index + 1u];
+	}
+#if !RC_INDIRECT_BOUNCE
+	/* Before its first merge, as RC_SampleDiffuseMode's raw intervals. */
+	else if (probeBase < rcRawValid.length () && rcRawValid[probeBase] != 0u && index + 1u < rcRaw.length ())
+	{
+		across = rcRaw[index];
+		up = rcRaw[index + 1u];
+	}
+#endif
+	else return 0.0;
+	if (up.z > 0.5) return 0.0;
+	vec3 reach = vec3 (separation.x >= 0.0 ? across.x : across.y, separation.y >= 0.0 ? across.z : across.w,
+		separation.z >= 0.0 ? up.x : up.y);
+	vec3 beyond = abs (separation) - reach;
+	float tolerance = max (1.0, c.origin_spacing.w / 64.0);
+	return 1.0 - smoothstep (tolerance, 2.0 * tolerance, max (beyond.x, max (beyond.y, beyond.z)));
+}
+
 bool RC_SampleDiffuseMode (vec3 point, vec3 normal, float strength, out vec3 irradiance)
 {
 	RCCascade c = rcLevels[0];
@@ -106,8 +146,9 @@ bool RC_SampleDiffuseMode (vec3 point, vec3 normal, float strength, out vec3 irr
 		 * brick table only once instead of once per directional sample. */
 		uint probeBase = RC_ReceiverProbeBase (c, cell);
 		if (probeBase == RC_ABSENT) continue;
-		float visibility = 1.0;
 		vec3 separation = point - RC_ProbePosition (c, cell);
+		float visibility = RC_ProbeReachVisibility (c, probeBase, separation);
+		if (visibility <= 0.0) continue;
 		float distance = length (separation);
 		if (distance > 0.0001)
 		{
@@ -128,7 +169,7 @@ bool RC_SampleDiffuseMode (vec3 point, vec3 normal, float strength, out vec3 irr
 			else continue;
 			float bias = max (0.5, c.origin_spacing.w * 0.05);
 			float transition = max (2.0, c.origin_spacing.w * 0.25);
-			visibility = 1.0 - smoothstep (bias, bias + transition, distance - visibleDistance);
+			visibility *= 1.0 - smoothstep (bias, bias + transition, distance - visibleDistance);
 			if (visibility <= 0.0) continue;
 		}
 		vec3 light = vec3 (0.0);
@@ -215,6 +256,8 @@ bool RC_SampleRadiance (vec3 point, vec3 direction, out vec3 radiance, out float
 		const uvec3 cell = uvec3 (clamp (base + ivec3 (delta), ivec3 (0), ivec3 (c.meta.x) - ivec3 (1)));
 		const uint probeBase = RC_ReceiverProbeBase (c, cell);
 		if (probeBase == RC_ABSENT) continue;
+		const float seen = weight * RC_ProbeReachVisibility (c, probeBase, point - RC_ProbePosition (c, cell));
+		if (seen <= 0.0) continue;
 		for (int dy = 0; dy < 2; ++dy)
 			for (int dx = 0; dx < 2; ++dx)
 			{
@@ -225,8 +268,8 @@ bool RC_SampleRadiance (vec3 point, vec3 direction, out vec3 radiance, out float
 				const uint index = probeBase + uint (by) * side + uint (bx);
 				if (index >= rcMergedValid.length () || index >= rcMerged.length ()) continue;
 				if (rcMergedValid[index] == 0u) continue;
-				sum += rcMerged[index].rgb * (weight * wd);
-				total += weight * wd;
+				sum += rcMerged[index].rgb * (seen * wd);
+				total += seen * wd;
 			}
 	}
 	coverage = total;

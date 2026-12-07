@@ -187,6 +187,9 @@ bool RC_SplitPreviousIrradiance (vec3 position, vec3 normal, out vec3 irradiance
 vec3 RC_SplitShadeHit (RCSceneHit hit, vec3 direction, inout uint random)
 {
 	if ((hit.flags & RC_SCENE_SKY) != 0u) return RC_SkyRadiance (direction);
+	/* The back of a one-sided face is the inside of a wall (RC_ShadeHit). */
+	if ((hit.flags & (RC_SCENE_ORIENTED | RC_SCENE_LIQUID)) == RC_SCENE_ORIENTED &&
+		dot (hit.normal, direction) >= 0.0) return vec3 (0.0);
 	vec3 normal = dot (hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
 	vec3 indirect = vec3 (0.0);
 	float bounceGain = min (RC_BounceGain (), 0.95);
@@ -204,8 +207,7 @@ vec3 RC_SplitShadeHit (RCSceneHit hit, vec3 direction, inout uint random)
 	}
 	vec3 incoming = RC_CombineDirectIndirect (direct, minimum, max (indirect, RC_SkyAmbient (normal)));
 	vec3 diffuse = RC_MaterialDiffuse (hit);
-	bool backFace = (hit.flags & RC_SCENE_ORIENTED) != 0u && dot (hit.normal, direction) >= 0.0;
-	vec3 emission = (hit.flags & RC_SCENE_EMISSIVE_PROXY) != 0u || backFace ? vec3 (0.0) : RC_MaterialEmission (hit);
+	vec3 emission = (hit.flags & RC_SCENE_EMISSIVE_PROXY) != 0u ? vec3 (0.0) : RC_MaterialEmission (hit);
 	if ((rcLighting.counts.w & 4u) != 0u) emission *= max (rcLighting.grid_inv_cell_size.w, 0.0);
 	return emission + diffuse * incoming;
 }

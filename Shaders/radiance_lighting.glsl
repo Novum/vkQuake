@@ -738,6 +738,13 @@ vec3 RC_ShadeHit (RCSceneHit hit, vec3 ray_direction)
 {
 	if ((hit.flags & RC_SCENE_SKY) != 0u)
 		return RC_SkyRadiance (ray_direction);
+	/* The back of a one-sided face is the inside of a wall: a ray that meets
+	 * it started in solid, as from a probe inside a wall or out in the void,
+	 * and sees nothing. Lit as a surface, it would pass the light of the
+	 * room on the face's side to the room behind the wall. Sky and liquid
+	 * faces come in coincident pairs facing both ways, and are exempt. */
+	if ((hit.flags & (RC_SCENE_ORIENTED | RC_SCENE_LIQUID)) == RC_SCENE_ORIENTED &&
+		dot (hit.normal, ray_direction) >= 0.0) return vec3 (0.0);
 	vec3 normal = dot (hit.normal, ray_direction) > 0.0 ? -hit.normal : hit.normal;
 	vec3 diffuse = RC_MaterialDiffuse (hit);
 	vec3 indirect = vec3 (0.0);
@@ -754,8 +761,7 @@ vec3 RC_ShadeHit (RCSceneHit hit, vec3 ray_direction)
 	vec3 incoming = RC_EvaluateLighting (hit.position, normal, max (indirect, RC_SkyAmbient (normal)));
 	/* Complete proxy coverage supplies direct emission separately; preserve
 	 * hit emission for any material with omitted proxies. */
-	bool backFace = (hit.flags & RC_SCENE_ORIENTED) != 0u && dot (hit.normal, ray_direction) >= 0.0;
-	vec3 emission = (hit.flags & RC_SCENE_EMISSIVE_PROXY) != 0u || backFace ? vec3 (0.0) : RC_MaterialEmission (hit);
+	vec3 emission = (hit.flags & RC_SCENE_EMISSIVE_PROXY) != 0u ? vec3 (0.0) : RC_MaterialEmission (hit);
 	/* Proxy-covered emitters receive this gain in direct-light evaluation.
 	 * Omitted surfaces still emit through traced hits and must use the same
 	 * control, including when emission is disabled. */

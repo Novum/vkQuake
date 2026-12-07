@@ -46,6 +46,9 @@ const rc_sparse_brick_t *RC_SparseActive (const rc_sparse_t *state, uint32_t *co
 const rc_sparse_range_t *RC_SparseClears (const rc_sparse_t *state, uint32_t *count);
 bool RC_SparseLevelWork (const rc_sparse_t *state, uint32_t level, uint32_t *active_base,
 	uint32_t *active_count, uint32_t *records_per_brick, uint32_t *overflow);
+/* How many records a level holds at most, from its first, which for level
+ * zero is record zero. Zero for no state or no such level. */
+uint32_t RC_SparseLevelRecords (const rc_sparse_t *state, uint32_t level);
 
 /* Schedule actual active-brick records, not the logical grid size. Empty
  * levels are skipped, and cursors are clamped when the sparse set shrinks. */

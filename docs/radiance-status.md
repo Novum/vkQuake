@@ -505,15 +505,46 @@ covers clearing both validity buffers and retry after a discarded recording.
 
 Sky faces remain two-sided: stock maps contain coincident faces with opposite
 orientations, so the acceleration structure can return either side first.
-Probe visibility uses coarse directional distances, and cascade merging does
-not test geometry between neighboring probes, so light can leak through walls.
-The receiver tests the stored distance along a representative ray in the
+Probes on a regular grid land inside walls and look into the rooms beside
+theirs, so the probe field keeps light on its own side of a wall in five ways:
+
+- Each probe also traces six axis rays, out to three probe spacings. Diffuse
+  and reflection lookups give a level-zero probe no weight at a point farther
+  along any axis than that probe saw clear. A point in the next room is behind
+  the wall that stopped the ray.
+- A probe whose axis rays meet more backs of faces than fronts is inside a
+  wall or out in the void. It is kept as solid, and no lookup or merge takes
+  its light.
+- The back of a one-sided BSP face shades black, in probe and split rays: a
+  ray that meets it started inside a wall. Sky and liquid faces are exempt,
+  since they come in coincident pairs facing both ways, and the solid test
+  above does not count them either.
+- A probe takes light from beyond its own interval only from the coarser
+  probes it can see (one ray to each of the eight it merges from), and not
+  from solid ones.
+- A coarser level's interval starts hundreds of units from its probe. Its ray
+  is traced from the probe, and a surface before the interval starts marks the
+  interval unknown, not the light of the room it would otherwise start in.
+  Merging skips unknown intervals. When every coarser interval is unknown, the
+  result is black. Sky before the interval is still sky: it lies past
+  everything.
+
+On the hld `leak` test map, these stopped a lit room's light from reaching
+the unlit spawn shaft beside it and the corridor below that. The mean of an
+8-bit capture of the spawn wall fell from 16.9 to 0.0 (`r_radiance 2`, bounce
+gain 10). The lit rooms kept their brightness. A large room next to the lit
+building lost about 9%, evenly: its light had come through the 32-unit wall
+between them. Each probe's first two directions also trace six and eight
+rays, and coarser intervals are traced from their probes: on that map the
+probe prepass took 0.17 ms where it had taken 0.09 (medians of 14 readings at
+1280x720).
+
+The receiver still tests the stored distance along a representative ray in the
 probe-to-receiver angular bin, not an exact ray between those points. A thin
 wall can block the actual segment while the representative ray misses it;
-the 2×2 base direction grid makes this especially visible. Wider filtering
-can draw from more probes on the far side of a wall. An exact segment query
-would address that receiver case at additional tracing cost, but would not on
-its own fix leakage introduced during cascade merging.
+the 2×2 base direction grid makes this especially visible. The axis reach above
+covers walls along the grid axes. Wider filtering can draw from more probes on
+the far side of a wall.
 
 Reduced opaque-world receivers also support `r_radiance_receiver_filter 1`:
 eight visibility-tested probe corners per reduced receiver, followed by a

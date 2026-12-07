@@ -100,6 +100,49 @@ void RCVk_Destroy (rc_vulkan_t *vk)
 	memset (vk, 0, sizeof (*vk));
 }
 
+/* After the records, the interval buffers keep two vec4 for every probe of
+ * every level, traced with its first two directions: how far it sees along
+ * each axis (+x, -x, +y, -y, then +z, -z), whether it is inside a wall or out
+ * in the void, and which of the eight coarser probes it merges from it can
+ * see. Lookups and merges take nothing of a probe's light past where it is
+ * stopped, so that a wall between keeps a lit room's light out of the room
+ * behind. Each level's interval.z holds the first of its own, as bits, and
+ * interval.w its first record; zero in interval.z means there are none. */
+static bool RCVk_ReachLayout (const rc_sparse_t *sparse, const rc_layout_t *layout, uint32_t start[RC_CASCADE_COUNT],
+	uint32_t first[RC_CASCADE_COUNT], uint64_t *slots)
+{
+	uint64_t records = 0, total = 0;
+	for (uint32_t level = 0; level < RC_CASCADE_COUNT; ++level)
+	{
+		const uint64_t directions = (uint64_t)layout->levels[level].layout[1] * layout->levels[level].layout[1];
+		const uint64_t count = RC_SparseLevelRecords (sparse, level);
+		if (!directions || records > UINT32_MAX || (uint64_t)layout->record_count + total > UINT32_MAX) return false;
+		start[level] = (uint32_t)(layout->record_count + total);
+		first[level] = (uint32_t)records;
+		records += count;
+		total += 2u * (count / directions);
+	}
+	if (records != layout->record_count || (uint64_t)layout->record_count + total > UINT32_MAX) return false;
+	*slots = total;
+	return true;
+}
+
+static bool RCVk_UploadLevels (const rc_vulkan_t *vk, uint32_t frame, const rc_sparse_t *sparse, const rc_layout_t *layout)
+{
+	uint32_t start[RC_CASCADE_COUNT], first[RC_CASCADE_COUNT];
+	uint64_t slots;
+	if (!RCVk_ReachLayout (sparse, layout, start, first, &slots)) return false;
+	rc_level_t levels[RC_CASCADE_COUNT];
+	memcpy (levels, layout->levels, sizeof (levels));
+	for (uint32_t level = 0; level < RC_CASCADE_COUNT; ++level)
+	{
+		memcpy (&levels[level].interval[2], &start[level], sizeof (start[level]));
+		memcpy (&levels[level].interval[3], &first[level], sizeof (first[level]));
+	}
+	memcpy (vk->metadata[frame].mapped, levels, sizeof (levels));
+	return true;
+}
+
 bool RCVk_Create (rc_vulkan_t *vk, VkDevice device, const VkPhysicalDeviceMemoryProperties *memory_properties,
 	const VkPhysicalDeviceLimits *limits, const rc_sparse_t *sparse, uint32_t frames,
 	VkDescriptorSetLayout software_scene_layout, VkDescriptorSetLayout hardware_scene_layout,
@@ -121,7 +164,10 @@ bool RCVk_Create (rc_vulkan_t *vk, VkDevice device, const VkPhysicalDeviceMemory
 	vk->record_count = layout->record_count;
 	vk->table_capacity = table_count;
 	vk->max_workgroups = limits->maxComputeWorkGroupCount[0];
-	VkDeviceSize large = (VkDeviceSize)layout->record_count * 4 * sizeof (float);
+	uint32_t reach_start[RC_CASCADE_COUNT], reach_first[RC_CASCADE_COUNT];
+	uint64_t reach;
+	if (!RCVk_ReachLayout (sparse, layout, reach_start, reach_first, &reach)) goto fail;
+	VkDeviceSize large = ((VkDeviceSize)layout->record_count + reach) * 4 * sizeof (float);
 	VkDeviceSize small = (VkDeviceSize)layout->record_count * sizeof (float);
 	if (large > limits->maxStorageBufferRange || (VkDeviceSize)table_count * sizeof (rc_sparse_brick_t) > limits->maxStorageBufferRange ||
 		sizeof (layout->levels) > limits->maxUniformBufferRange) goto fail;
@@ -171,7 +217,7 @@ bool RCVk_Create (rc_vulkan_t *vk, VkDevice device, const VkPhysicalDeviceMemory
 				.pBufferInfo = &buffers[i]};
 		}
 		vkUpdateDescriptorSets (device, 9, writes, 0, NULL);
-		memcpy (vk->metadata[frame].mapped, layout->levels, sizeof (layout->levels));
+		if (!RCVk_UploadLevels (vk, frame, sparse, layout)) goto fail;
 	}
 	if (!RCVk_PipelineLayout (vk, software_scene_layout, lights_layout, &vk->software_layout) ||
 		!RCVk_ComputePipeline (device, pipeline_cache, vk->software_layout, trace_software, &vk->trace_software) ||
@@ -218,7 +264,7 @@ bool RCVk_UpdateSparse (rc_vulkan_t *vk, uint32_t frame, const rc_sparse_t *spar
 	}
 	for (uint32_t i = 0; i < clear_count; ++i)
 		if (clears[i].first > vk->record_count || clears[i].count > vk->record_count - clears[i].first) return false;
-	memcpy (vk->metadata[frame].mapped, layout->levels, sizeof (layout->levels));
+	if (!RCVk_UploadLevels (vk, frame, sparse, layout)) return false;
 	memcpy (vk->brick_table[frame].mapped, table, (size_t)table_count * sizeof (*table));
 	if (active_count) memcpy (vk->active_bricks[frame].mapped, active, (size_t)active_count * sizeof (*active));
 	if (clear_count) memcpy (vk->clears[frame], clears, (size_t)clear_count * sizeof (*clears));

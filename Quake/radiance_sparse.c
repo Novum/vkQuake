@@ -382,6 +382,12 @@ bool RC_SparseLevelWork (const rc_sparse_t *s, uint32_t level, uint32_t *active_
 	return true;
 }
 
+uint32_t RC_SparseLevelRecords (const rc_sparse_t *s, uint32_t level)
+{
+	if (!s || level >= RC_CASCADE_COUNT) return 0;
+	return (uint32_t)((uint64_t)s->levels[level].capacity * s->levels[level].records_per_brick);
+}
+
 bool RC_SparseSchedulerNext (rc_scheduler_t *scheduler, const rc_sparse_t *s, uint32_t budget,
 	uint32_t *level_out, uint32_t *first_out, uint32_t *count_out)
 {

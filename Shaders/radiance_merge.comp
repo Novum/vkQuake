@@ -22,6 +22,14 @@ void main ()
 		rcMergedValid[outputIndex] = 0u;
 		return;
 	}
+	/* What the probe's work traced besides its directions (RC_ReachSlot)
+	 * goes with its first direction. */
+	uint nearSlot = RC_ReachSlot (nearLevel, outputIndex - (nearDirection.y * nearLevel.meta.y + nearDirection.x));
+	if (nearSlot != RC_ABSENT && nearDirection == uvec2 (0u))
+	{
+		rcMerged[nearSlot] = rcRaw[nearSlot];
+		rcMerged[nearSlot + 1u] = rcRaw[nearSlot + 1u];
+	}
 	vec4 nearValue = rcRaw[outputIndex];
 	float nearDistance = rcRawDistance[outputIndex];
 	if (rcWork.level + 1u >= RC_LEVELS || nearValue.a <= 0.0)
@@ -37,8 +45,13 @@ void main ()
 	ivec3 lower = ivec3 (floor (coordinate));
 	vec3 fraction = fract (coordinate);
 	vec4 farValue = vec4 (0.0);
-	float weightSum = 0.0;
+	float weightSum = 0.0, seenSum = 0.0;
 	float farDistance = RC_NO_HIT;
+	/* Only coarser probes this one can see, and none inside a wall or out in
+	 * the void, give it what lies beyond its own interval. A coarser probe's
+	 * interval starts far from it, so one behind a wall would otherwise bring
+	 * the light of the room it looks into to a room it cannot see. */
+	uint seen = nearSlot != RC_ABSENT ? uint (clamp (rcRaw[nearSlot + 1u].w, 0.0, 255.0)) : 255u;
 	for (uint corner = 0u; corner < 8u; ++corner)
 	{
 		uvec3 delta = uvec3 (corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
@@ -46,6 +59,11 @@ void main ()
 		vec3 factor = mix (vec3 (1.0) - fraction, fraction, vec3 (delta));
 		float spatialWeight = factor.x * factor.y * factor.z;
 		if (spatialWeight <= 0.0) continue;
+		bool visible = (seen & (1u << corner)) != 0u;
+		uint farBase = RC_RecordIndex (farLevel, uvec3 (integerCell), uvec2 (0u));
+		uint farSlot = farBase == RC_ABSENT ? RC_ABSENT : RC_ReachSlot (farLevel, farBase);
+		if (visible && farSlot != RC_ABSENT && farBase < rcMergedValid.length () && rcMergedValid[farBase] != 0u &&
+			rcMerged[farSlot + 1u].z > 0.5) visible = false;
 		/* The far interval's hit distance is measured from its own probe,
 		 * not this near probe. The triangle inequality gives a conservative
 		 * lower bound in the near probe's coordinate frame. */
@@ -57,14 +75,19 @@ void main ()
 			if (farIndex == RC_ABSENT || farIndex >= rcMergedValid.length () || farIndex >= rcMerged.length () ||
 				farIndex >= rcMergedDistance.length () || rcMergedValid[farIndex] == 0u) continue;
 			float weight = spatialWeight * 0.25;
+			weightSum += weight;
+			/* A coarser direction blocked before its interval starts
+			 * (RC_INTERVAL_BLOCKED) says nothing of what lies beyond here. */
+			if (!visible || rcMerged[farIndex].a < 0.0) continue;
 			farValue += rcMerged[farIndex] * weight;
 			farDistance = min (farDistance, max (0.0, rcMergedDistance[farIndex] - probeOffset));
-			weightSum += weight;
+			seenSum += weight;
 		}
 	}
 	if (weightSum >= 0.9999)
 	{
-		farValue /= weightSum;
+		/* None seen: nothing is known to lie beyond, and it adds no light. */
+		farValue = seenSum > 0.0 ? farValue / seenSum : vec4 (0.0);
 		rcMerged[outputIndex] = RC_Compose (nearValue, farValue);
 		/* This near interval was traced clear through interval.y. A
 		 * neighboring far probe's conservative distance may shrink below
