@@ -1,9 +1,10 @@
 /* The map of the level: while the scores key (Tab) or +automap is held, the
  * level is drawn in 3D over a black screen, seen from above and behind the
- * player and turning with them. Everything higher than a little above their
- * head is cut away, so the floor they are on shows with its walls standing
- * round it, and the floors below it show further off and darker; a level
- * built over another does not hide it. Floors are a dark violet, solid walls
+ * player, turning with them and tilting as they look up and down.
+ * Everything higher than a little above their head is cut away, so the floor
+ * they are on shows with its walls standing round it, and the floors below
+ * it show further off and darker; a level built over another does not hide
+ * it. Floors are a dark violet, solid walls
  * red, ledges, lintels, doors and lifts yellow, stairs a run of red lines,
  * and the player a green square with a mark the way they face.
  *
@@ -18,9 +19,12 @@
 static cvar_t scr_automap = {"scr_automap", "1", CVAR_ARCHIVE};
 /* How much of the level the screen shows, in world units from top to bottom. */
 static cvar_t scr_automap_range = {"scr_automap_range", "1536", CVAR_ARCHIVE};
-/* How far above the horizon the level is seen from, in degrees: 90 is
- * straight down. */
+/* How far above the horizon the level is seen from, in degrees, while the
+ * player looks level: 90 is straight down. */
 static cvar_t scr_automap_pitch = {"scr_automap_pitch", "50", CVAR_ARCHIVE};
+/* 1 tilts the map as the player looks up and down: looking down turns it
+ * towards straight down, looking up towards the level seen from the side. */
+static cvar_t scr_automap_look = {"scr_automap_look", "1", CVAR_ARCHIVE};
 /* 1 turns the map with the player, so that what is ahead of them is up the
  * screen; 0 keeps north up. */
 static cvar_t scr_automap_rotate = {"scr_automap_rotate", "1", CVAR_ARCHIVE};
@@ -366,7 +370,9 @@ void CL_Automap_Draw (cb_context_t *cbx)
 	VectorCopy (player ? player->origin : r_refdef.vieworg, origin);
 	const float yaw = DEG2RAD (cl.viewangles[YAW]);
 	const float view_yaw = scr_automap_rotate.value ? yaw : DEG2RAD (90.0f);
-	const float pitch = DEG2RAD (CLAMP (10.0f, scr_automap_pitch.value, 90.0f));
+	/* Quake's pitch is positive looking down. */
+	const float look = scr_automap_look.value ? cl.viewangles[PITCH] : 0.0f;
+	const float pitch = DEG2RAD (CLAMP (5.0f, scr_automap_pitch.value + look, 90.0f));
 	const vec3_t forward = {cosf (view_yaw), sinf (view_yaw), 0};
 
 	view_t view;
@@ -405,6 +411,7 @@ void CL_Automap_Init (void)
 	Cvar_RegisterVariable (&scr_automap);
 	Cvar_RegisterVariable (&scr_automap_range);
 	Cvar_RegisterVariable (&scr_automap_pitch);
+	Cvar_RegisterVariable (&scr_automap_look);
 	Cvar_RegisterVariable (&scr_automap_rotate);
 	Cvar_RegisterVariable (&scr_automap_cut);
 	Cvar_RegisterVariable (&scr_automap_depth);
