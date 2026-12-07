@@ -362,6 +362,32 @@ static void test_materialx (void)
 	EditorMaterials_Free (&library);
 }
 
+static void test_nodraw (void)
+{
+	editor_materials_t library = {0};
+	assert (EditorMaterials_AddTools (&library) && library.count == 1);
+	const editor_material_t *material = EditorMaterials_Find (&library, EDITOR_MATERIAL_NODRAW);
+	assert (material && (material->sources & EDITOR_MATERIAL_TOOL) && !(material->sources & EDITOR_MATERIAL_IMAGE));
+	assert (EditorMaterials_IsNodraw ("nodraw") && !EditorMaterials_IsNodraw ("nodraw2") && !EditorMaterials_IsNodraw ("walls/nodraw") &&
+		!EditorMaterials_IsNodraw (NULL));
+	/* The compiler deletes the faces of this name. */
+	assert (!strcmp (EDITOR_MATERIAL_NODRAW_COMPILED, "skip"));
+	/* A picture file of the same name joins it, and gives its look. */
+	assert (EditorMaterials_AddImage (&library, "textures/nodraw.png") && library.count == 1);
+	material = EditorMaterials_Find (&library, EDITOR_MATERIAL_NODRAW);
+	assert ((material->sources & EDITOR_MATERIAL_TOOL) && (material->sources & EDITOR_MATERIAL_IMAGE));
+	int width = 0, height = 0;
+	uint8_t *picture = EditorMaterials_NodrawPicture (&width, &height);
+	assert (picture && width == 64 && height == 64);
+	/* Opaque diagonal stripes 16 texels wide, which meet across the repeat:
+	 * a step right from the last column lands on the stripe of the first. */
+	for (int i = 0; i < width * height; ++i) assert (picture[i * 4 + 3] == 255);
+	assert (picture[0] == 230 && picture[16 * 4] == 40 && picture[(63 * 64 + 63) * 4] == 40);
+	for (int y = 0; y < 64; ++y) assert ((picture[(y * 64 + 63) * 4] == 230) == (((63 + y) / 16) % 2 == 0) && (((64 + y) / 16) % 2) == ((y / 16) % 2));
+	free (picture);
+	EditorMaterials_Free (&library);
+}
+
 static void test_bsp (void)
 {
 	static unsigned char bsp[8192];
@@ -709,6 +735,7 @@ int main (void)
 	test_wad_image ();
 	test_names ();
 	test_images ();
+	test_nodraw ();
 	test_materialx ();
 	test_wads ();
 	test_bsp ();

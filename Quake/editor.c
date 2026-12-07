@@ -1674,7 +1674,8 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 			const editor_sector_face_t *face = &staged->sectors[s].faces[f];
 			const double emission = EditorSector_FaceEmission (face);
 			const size_t material = Editor_MaterialIndex (staged, face->material);
-			if (emission == 1 || material == count) continue;
+			/* A nodraw face is not drawn, so it has no light to give. */
+			if (emission == 1 || material == count || EditorMaterials_IsNodraw (face->material)) continue;
 			if (Editor_FindVariant (variants, nvariants, material, (float)emission) == nvariants)
 				variants[nvariants++] = (editor_lit_variant_t){material, (float)emission};
 		}
@@ -1712,6 +1713,12 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 		names[count + k] = variant_names[k];
 	}
 	if (!QTN_Assign (names, total, entries)) { q_strlcpy (error, "Could not name the map's materials for the compiler", error_size); goto done; }
+	/* nodraw reaches the compiler as skip, whose faces it deletes while the
+	 * brush still blocks and seals. A material named skip already is one;
+	 * nodraw then shares its name. */
+	for (size_t i = 0; i < count; ++i)
+		if (EditorMaterials_IsNodraw (entries[i].full_name))
+			q_strlcpy (entries[i].short_name, EDITOR_MATERIAL_NODRAW_COMPILED, sizeof (entries[i].short_name));
 	for (size_t k = 0; k < nvariants; ++k)
 	{
 		q_strlcpy (entries[count + k].full_name, staged->materials[variants[k].material], sizeof (entries[count + k].full_name));
@@ -1737,6 +1744,14 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 	{
 		const editor_material_t *material = EditorMaterials_Find (library, entries[i].full_name);
 		if (!material) continue;
+		/* nodraw's picture is the WAD's skip, unless a material of that name gives it. */
+		if (EditorMaterials_IsNodraw (entries[i].full_name))
+		{
+			qboolean taken = false;
+			for (size_t j = 0; j < total && !taken; ++j)
+				taken = j != i && !strcmp (entries[j].short_name, EDITOR_MATERIAL_NODRAW_COMPILED);
+			if (taken) continue;
+		}
 		/* A lit face's copy is always written: its name is in no WAD. */
 		const qboolean variant = i >= count;
 		if (!variant && !(material->sources & EDITOR_MATERIAL_IMAGE) && (material->sources & EDITOR_MATERIAL_WAD))

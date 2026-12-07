@@ -22,7 +22,8 @@ typedef enum
 	EDITOR_MATERIAL_WAD = 2,   /* a texture inside a WAD file */
 	EDITOR_MATERIAL_BSP = 4,   /* a texture embedded in a BSP map */
 	EDITOR_MATERIAL_MTLX = 8,  /* a MaterialX file or USD layer, drawn by its base-colour image */
-	EDITOR_MATERIAL_CUTOUT = 16 /* its material file has an opacity image: the game cuts holes where that is dark */
+	EDITOR_MATERIAL_CUTOUT = 16, /* its material file has an opacity image: the game cuts holes where that is dark */
+	EDITOR_MATERIAL_TOOL = 32    /* one of the editor's own, such as nodraw, which needs no file */
 } editor_material_source_t;
 
 typedef struct
@@ -79,6 +80,18 @@ size_t EditorMaterials_AddWad (editor_materials_t *library, const char *wad_name
  * names, or NULL or empty for none; with one the material is a cutout
  * (EDITOR_MATERIAL_CUTOUT). The file offered last describes the material. */
 bool EditorMaterials_AddMtlx (editor_materials_t *library, const char *path, const char *image, const char *opacity);
+/* The editor's own materials, which need no file. nodraw is for faces that
+ * are never seen: they are not drawn or lit and take no texture, but the
+ * volume they bound still blocks movement and seals the map. The compiler
+ * knows it as "skip", whose faces it deletes. A picture file of the same
+ * name gives nodraw its look in the editor; it is still not drawn. */
+#define EDITOR_MATERIAL_NODRAW "nodraw"
+#define EDITOR_MATERIAL_NODRAW_COMPILED "skip"
+bool EditorMaterials_AddTools (editor_materials_t *library);
+bool EditorMaterials_IsNodraw (const char *name);
+/* nodraw's own picture, as the editor shows it: yellow and black stripes,
+ * RGBA, freed with free (). NULL when memory ran out. */
+uint8_t *EditorMaterials_NodrawPicture (int *width, int *height);
 /* The material name a material file stands for, lower case and without
  * "textures/" or its extension. False for a path that is not one. */
 bool EditorMaterials_NameFromMtlx (const char *path, char name[EDITOR_MATERIAL_NAME_MAX]);

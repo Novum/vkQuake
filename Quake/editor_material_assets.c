@@ -209,6 +209,8 @@ void EditorMaterialAssets_Rescan (void)
 #ifndef USE_SDL3
 	SDL_free (base);
 #endif
+	/* After the files, so that a picture file of the same name gives its look. */
+	EditorMaterials_AddTools (&assets.library);
 	EditorMaterials_Sort (&assets.library);
 	const size_t count = assets.library.count ? assets.library.count : 1;
 	assets.textures = calloc (count, sizeof (*assets.textures));
@@ -236,6 +238,8 @@ void EditorMaterialAssets_Palette (uint8_t palette[768])
 }
 uint8_t *EditorMaterialAssets_Picture (const editor_material_t *material, int *width, int *height)
 {
+	if ((material->sources & EDITOR_MATERIAL_TOOL) && !(material->sources & EDITOR_MATERIAL_IMAGE) && EditorMaterials_IsNodraw (material->name))
+		return EditorMaterials_NodrawPicture (width, height);
 	if (material->sources & EDITOR_MATERIAL_IMAGE)
 	{
 		/* The image loader takes the name without its extension. */

@@ -104,6 +104,32 @@ bool EditorMaterials_AddImage (editor_materials_t *library, const char *path)
 	return true;
 }
 
+bool EditorMaterials_AddTools (editor_materials_t *library)
+{
+	editor_material_t *material = library ? entry (library, EDITOR_MATERIAL_NODRAW) : NULL;
+	if (!material) return false;
+	material->sources |= EDITOR_MATERIAL_TOOL;
+	return true;
+}
+bool EditorMaterials_IsNodraw (const char *name) { return name && !strcmp (name, EDITOR_MATERIAL_NODRAW); }
+uint8_t *EditorMaterials_NodrawPicture (int *width, int *height)
+{
+	enum { SIZE = 64, STRIPE = 16 };
+	uint8_t *picture = malloc (SIZE * SIZE * 4);
+	if (!picture) return NULL;
+	for (int y = 0; y < SIZE; ++y)
+		for (int x = 0; x < SIZE; ++x)
+		{
+			/* Diagonal stripes that meet across the repeat: 64 is a whole
+			 * number of stripe pairs. */
+			const bool yellow = ((x + y) / STRIPE) % 2 == 0;
+			uint8_t *p = &picture[(y * SIZE + x) * 4];
+			p[0] = yellow ? 230 : 40; p[1] = yellow ? 190 : 36; p[2] = yellow ? 30 : 30; p[3] = 255;
+		}
+	*width = *height = SIZE;
+	return picture;
+}
+
 void EditorMaterials_GameName (const editor_material_t *material, char name[EDITOR_MATERIAL_NAME_MAX])
 {
 	if (material->full[0]) { memcpy (name, material->full, strlen (material->full) + 1); return; }
