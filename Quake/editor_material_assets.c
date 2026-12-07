@@ -29,7 +29,30 @@ static struct
 	size_t			   bsp_length[4];
 	char			   bsp_path[4][EDITOR_MATERIAL_PATH_MAX];
 	int				   bsp_next;
+	/* While scanning: the pictures material files use, to be left out of the list. */
+	char			 **parts;
+	size_t			   num_parts, parts_capacity;
 } assets;
+
+static void EditorMaterialAssets_AddPart (const char *path)
+{
+	if (!path || !*path) return;
+	if (assets.num_parts == assets.parts_capacity)
+	{
+		const size_t capacity = assets.parts_capacity ? assets.parts_capacity * 2 : 64;
+		char	   **grown = realloc (assets.parts, capacity * sizeof (*grown));
+		if (!grown) return;
+		assets.parts = grown; assets.parts_capacity = capacity;
+	}
+	char *copy = strdup (path);
+	if (copy) assets.parts[assets.num_parts++] = copy;
+}
+static void EditorMaterialAssets_FreeParts (void)
+{
+	for (size_t i = 0; i < assets.num_parts; ++i) free (assets.parts[i]);
+	free (assets.parts);
+	assets.parts = NULL; assets.num_parts = assets.parts_capacity = 0;
+}
 
 static void EditorMaterialAssets_ReleaseBspCache (void)
 {
@@ -67,6 +90,8 @@ static void EditorMaterialAssets_AddMtlx (const char *path, const char *data, si
 		MaterialX_Parse (data, length, path, &params, &maps, NULL, NULL);
 	if (!read || !maps.base_color[0]) return;
 	EditorMaterials_AddMtlx (&assets.library, path, maps.base_color, maps.opacity);
+	const char *const parts[] = {maps.base_color, maps.normal, maps.roughness, maps.metalness, maps.occlusion, maps.emission, maps.opacity, maps.displacement};
+	for (size_t i = 0; i < sizeof (parts) / sizeof (parts[0]); ++i) EditorMaterialAssets_AddPart (parts[i]);
 }
 static void EditorMaterialAssets_ScanFolder (const char *root, const char *folder, int depth)
 {
@@ -212,6 +237,8 @@ void EditorMaterialAssets_Rescan (void)
 #endif
 	/* After the files, so that a picture file of the same name gives its look. */
 	EditorMaterials_AddTools (&assets.library);
+	EditorMaterials_HideParts (&assets.library, (const char *const *)assets.parts, assets.num_parts);
+	EditorMaterialAssets_FreeParts ();
 	EditorMaterials_Sort (&assets.library);
 	const size_t count = assets.library.count ? assets.library.count : 1;
 	assets.textures = calloc (count, sizeof (*assets.textures));

@@ -388,6 +388,54 @@ static void test_nodraw (void)
 	EditorMaterials_Free (&library);
 }
 
+static void test_parts (void)
+{
+	editor_materials_t library = {0};
+	size_t found[8];
+	assert (EditorMaterials_AddImage (&library, "textures/Fence008A_4K_Color.jpg") && EditorMaterials_AddImage (&library, "textures/fence008a_4k_opacity.PNG"));
+	assert (EditorMaterials_AddImage (&library, "textures/Fence008A_4K_Roughness.jpg") && EditorMaterials_AddImage (&library, "textures/fence_old.png"));
+	assert (EditorMaterials_AddImage (&library, "textures/tiles.png"));
+	assert (EditorMaterials_AddMtlx (&library, "textures/Fence008A_4K-JPG.usdc", "textures/Fence008A_4K_Color", "textures/Fence008A_4K_Opacity"));
+	/* The tiles picture is also in a WAD: a material of its own whatever uses it. */
+	static unsigned char wad[4096];
+	const wad_entry_t tiles[] = {{"tiles", 'D', 16, 16}};
+	assert (EditorMaterials_AddWad (&library, "w.wad", wad, make_wad (wad, tiles, 1)) == 1);
+	assert (library.count == 6 && EditorMaterials_Listed (&library) == 6);
+	/* Paths with or without an extension, in any case; empty and missing ones are passed over. */
+	const char *const parts[] = {"textures/Fence008A_4K_Color", "TEXTURES/FENCE008A_4K_OPACITY", "", NULL, "textures/Fence008A_4K_Roughness.png",
+		"textures/Fence008A_4K-JPG", "textures/tiles", "textures/fence"};
+	assert (EditorMaterials_HideParts (&library, parts, 8) == 3);
+	assert (EditorMaterials_Listed (&library) == 3);
+	assert (EditorMaterials_Filter (&library, "fence", found, 8) == 2);
+	assert (!strcmp (library.items[found[0]].name, "fence008a_4k-jpg") || !strcmp (library.items[found[1]].name, "fence008a_4k-jpg"));
+	assert (EditorMaterials_Filter (&library, "", found, 8) == 3);
+	/* Still found by name, so faces that already use one keep their picture. */
+	const editor_material_t *color = EditorMaterials_Find (&library, "fence008a_4k_color");
+	assert (color && (color->sources & EDITOR_MATERIAL_PART) && (color->sources & EDITOR_MATERIAL_IMAGE));
+	assert (!(EditorMaterials_Find (&library, "fence008a_4k-jpg")->sources & EDITOR_MATERIAL_PART));
+	assert (!(EditorMaterials_Find (&library, "tiles")->sources & EDITOR_MATERIAL_PART));
+	assert (EditorMaterials_HideParts (NULL, parts, 8) == 0 && EditorMaterials_HideParts (&library, NULL, 0) == 0 && EditorMaterials_Listed (NULL) == 0);
+	EditorMaterials_Free (&library);
+
+	/* The rest of a set goes too, though the file does not name it; another
+	 * picture, or one in another folder, stays. */
+	const char *const files[] = {"textures/asphalt_02_diff_2k.jpg", "textures/asphalt_02_ao_2k.png", "textures/Asphalt_02_ARM_2k.png",
+		"textures/asphalt_02_nor_dx_2k.png", "textures/asphalt_02_cracked_2k.png", "textures/asphalt_02_2k.png", "textures/asphalt_02_ao_4k.png",
+		"textures/roads/asphalt_02_ao_2k.png", "textures/Fence008A_4K_NormalDX.jpg", "textures/fence008a_4k_basecolor.jpg",
+		"textures/Fence008A_4K_Base_Color.jpg", "textures/Fence008A_4K_Base.jpg", "textures/ao.png"};
+	for (size_t i = 0; i < sizeof (files) / sizeof (files[0]); ++i) assert (EditorMaterials_AddImage (&library, files[i]));
+	const char *const asphalt[] = {"textures/asphalt_02_diff_2k.jpg", "textures/asphalt_02_rough_2k.exr", "textures/Fence008A_4K_Color", "textures/ao"};
+	assert (EditorMaterials_HideParts (&library, asphalt, 4) == 8);
+	const char *const kept[] = {"asphalt_02_cracked_2k", "asphalt_02_2k", "asphalt_02_ao_4k", "roads/asphalt_02_ao_2k", "fence008a_4k_base"};
+	for (size_t i = 0; i < sizeof (kept) / sizeof (kept[0]); ++i)
+	{
+		const editor_material_t *material = EditorMaterials_Find (&library, kept[i]);
+		assert (material && !(material->sources & EDITOR_MATERIAL_PART));
+	}
+	assert (EditorMaterials_Listed (&library) == 5);
+	EditorMaterials_Free (&library);
+}
+
 static void test_bsp (void)
 {
 	static unsigned char bsp[8192];
@@ -737,6 +785,7 @@ int main (void)
 	test_images ();
 	test_nodraw ();
 	test_materialx ();
+	test_parts ();
 	test_wads ();
 	test_bsp ();
 	test_order_and_search ();

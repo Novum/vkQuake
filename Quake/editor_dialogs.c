@@ -400,7 +400,7 @@ static void MaterialsDescribe (void)
 	char text[EDITOR_MATERIAL_NAME_MAX + EDITOR_MATERIAL_PATH_MAX + 64];
 	if (!library || !library->count) q_strlcpy (text, "No materials found. Put images in the game's textures folder, or WAD files beside its maps.", sizeof (text));
 	else if (index < 0)
-		q_snprintf (text, sizeof (text), "%u of %u materials", (unsigned)dialogs.material_shown_count, (unsigned)library->count);
+		q_snprintf (text, sizeof (text), "%u of %u materials", (unsigned)dialogs.material_shown_count, (unsigned)EditorMaterials_Listed (library));
 	else
 	{
 		const editor_material_t *material = &library->items[index];

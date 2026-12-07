@@ -23,7 +23,8 @@ typedef enum
 	EDITOR_MATERIAL_BSP = 4,   /* a texture embedded in a BSP map */
 	EDITOR_MATERIAL_MTLX = 8,  /* a MaterialX file or USD layer, drawn by its base-colour image */
 	EDITOR_MATERIAL_CUTOUT = 16, /* its material file has an opacity image: the game cuts holes where that is dark */
-	EDITOR_MATERIAL_TOOL = 32    /* one of the editor's own, such as nodraw, which needs no file */
+	EDITOR_MATERIAL_TOOL = 32,   /* one of the editor's own, such as nodraw, which needs no file */
+	EDITOR_MATERIAL_PART = 64    /* a picture a material file uses, such as its colour or normal map: not listed */
 } editor_material_source_t;
 
 typedef struct
@@ -135,9 +136,23 @@ bool EditorMaterials_IsLiquid (const char *name);
 void EditorMaterials_Sort (editor_materials_t *library);
 const editor_material_t *EditorMaterials_Find (const editor_materials_t *library, const char *name);
 
+/* Pictures a material file uses (its colour, normal, roughness and other
+ * maps) are part of that material, not materials of their own. An entry that
+ * is only an image file, whose file is one of paths (each with or without
+ * its extension; case does not matter), is marked EDITOR_MATERIAL_PART and
+ * left out of the list. So is another map of the same set that the file does
+ * not use: in the same folder, named the same once words that say which map
+ * a picture is (AO, ARM, Normal_DX, Diff...) are left out, so Rock_AO_2k goes
+ * with Rock_Diff_2k but Rock_Mossy stays. A part is still found by name, so
+ * faces that already use it keep it. Returns how many were marked. */
+size_t EditorMaterials_HideParts (editor_materials_t *library, const char *const *paths, size_t count);
+/* How many materials the list shows: all but the parts of material files. */
+size_t EditorMaterials_Listed (const editor_materials_t *library);
+
 /* The materials whose names contain every word of the query, in list order;
- * an empty query matches all. Case does not matter. Returns how many match,
- * writing at most capacity indices. */
+ * an empty query matches all. Case does not matter. Parts of a material file
+ * (EDITOR_MATERIAL_PART) are never listed. Returns how many match, writing at
+ * most capacity indices. */
 size_t EditorMaterials_Filter (const editor_materials_t *library, const char *query, size_t *indices, size_t capacity);
 
 /* Pictures for the browser. Both return memory from malloc for the caller

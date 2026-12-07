@@ -2534,6 +2534,8 @@ static qboolean Editor_MaterialExportWad (void *ctx, const char *path, int index
 		const size_t at = all ? n : (size_t)index;
 		const editor_material_t *material = &library->items[at];
 		char name[16];
+		/* All means all the list shows: not the pictures inside material files. */
+		if (all && (material->sources & EDITOR_MATERIAL_PART)) continue;
 		if (!(material->sources & EDITOR_MATERIAL_IMAGE) || !Editor_MaterialWadName (material->name, name)) { ++skipped; continue; }
 		bool duplicate = false;
 		for (size_t i = 0; i < used && !duplicate; ++i) duplicate = !q_strcasecmp (textures[i].name, name);
@@ -2593,7 +2595,7 @@ static void Editor_Materials_f (void)
 		Con_Printf ("  %s  (%s%s)\n", material->name, material->sources & EDITOR_MATERIAL_IMAGE ? material->image : material->wad,
 			material->sources == (EDITOR_MATERIAL_IMAGE | EDITOR_MATERIAL_WAD) ? ", and a WAD" : "");
 	}
-	Con_Printf ("%u of %u materials; current: %s\n", (unsigned)count, (unsigned)library->count, editor_texture.string);
+	Con_Printf ("%u of %u materials; current: %s\n", (unsigned)count, (unsigned)EditorMaterials_Listed (library), editor_texture.string);
 	free (found);
 }
 /* Open a menu by title, e.g. from a key binding; no argument closes it. */

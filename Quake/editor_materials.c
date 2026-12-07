@@ -681,12 +681,113 @@ const editor_material_t *EditorMaterials_Find (const editor_materials_t *library
 	return library && name ? find (library, name) : NULL;
 }
 
+/* The length of a path without its extension, if the last part has one. */
+static size_t path_stem (const char *path)
+{
+	const char *dot = strrchr (path, '.'), *slash = strrchr (path, '/');
+	return dot && (!slash || dot > slash) ? (size_t)(dot - path) : strlen (path);
+}
+static bool word_is (const char *word, size_t length, const char *const *list, size_t count)
+{
+	for (size_t i = 0; i < count; ++i)
+	{
+		size_t k = 0;
+		while (k < length && list[i][k] && tolower ((unsigned char)word[k]) == list[i][k]) ++k;
+		if (k == length && !list[i][k]) return true;
+	}
+	return false;
+}
+/* A picture's set: its folder and the words of its name that do not say
+ * which map it is, so "Rock_Normal_2k" and "Rock_AO_2k" are both "rock_2k"
+ * and "Rock_Mossy" is a picture of its own. named_map tells whether a word
+ * was left out. False when nothing is left or the name is too long. */
+static bool picture_set (const char *path, char key[EDITOR_MATERIAL_PATH_MAX], bool *named_map)
+{
+	static const char *const maps[] = {"color", "colour", "col", "albedo", "basecolor", "diffuse", "diff", "normal", "normaldx", "normalgl",
+		"nor", "nrm", "rough", "roughness", "metallic", "metalness", "ao", "ambientocclusion", "occlusion", "arm", "orm", "rma", "mra", "disp",
+		"displacement", "height", "bump", "opacity", "alpha", "mask", "emission", "emissive", "specular", "spec", "gloss", "glossiness",
+		"transmission", "subsurface", "sss"};
+	static const char *const normals[] = {"nor", "normal", "nrm"}, *const conventions[] = {"gl", "dx"}, *const colors[] = {"color", "colour"};
+	enum { MAX_WORDS = 32 };
+	const char *slash = strrchr (path, '/');
+	const size_t stem = path_stem (path), folder = slash ? (size_t)(slash - path) + 1 : 0;
+	const char *words[MAX_WORDS]; size_t lengths[MAX_WORDS], num_words = 0;
+	for (size_t i = folder; i < stem;)
+	{
+		while (i < stem && strchr ("_- .", path[i])) ++i;
+		const size_t start = i;
+		while (i < stem && !strchr ("_- .", path[i])) ++i;
+		if (i == start) continue;
+		if (num_words == MAX_WORDS) return false;
+		words[num_words] = path + start; lengths[num_words++] = i - start;
+	}
+	size_t at = 0;
+	*named_map = false;
+	if (folder >= EDITOR_MATERIAL_PATH_MAX) return false;
+	for (; at < folder; ++at) key[at] = (char)tolower ((unsigned char)path[at]);
+	bool kept = false;
+	for (size_t w = 0; w < num_words; ++w)
+	{
+		const bool map = word_is (words[w], lengths[w], maps, sizeof (maps) / sizeof (maps[0])) ||
+			/* "Nor_GL", "Normal_DX" and "Base_Color" are one word each. */
+			(w > 0 && word_is (words[w], lengths[w], conventions, 2) && word_is (words[w - 1], lengths[w - 1], normals, 3)) ||
+			(w + 1 < num_words && word_is (words[w], lengths[w], (const char *const[]){"base"}, 1) && word_is (words[w + 1], lengths[w + 1], colors, 2));
+		if (map) { *named_map = true; continue; }
+		if (at + lengths[w] + 1 >= EDITOR_MATERIAL_PATH_MAX) return false;
+		if (kept) key[at++] = '_';
+		for (size_t k = 0; k < lengths[w]; ++k) key[at++] = (char)tolower ((unsigned char)words[w][k]);
+		kept = true;
+	}
+	key[at] = 0;
+	return kept;
+}
+size_t EditorMaterials_HideParts (editor_materials_t *library, const char *const *paths, size_t count)
+{
+	if (!library || (count && !paths)) return 0;
+	char (*sets)[EDITOR_MATERIAL_PATH_MAX] = count ? malloc (count * sizeof (*sets)) : NULL;
+	size_t num_sets = 0;
+	bool named_map;
+	for (size_t p = 0; sets && p < count; ++p)
+		if (paths[p] && picture_set (paths[p], sets[num_sets], &named_map)) ++num_sets;
+	size_t hidden = 0;
+	for (size_t i = 0; i < library->count; ++i)
+	{
+		editor_material_t *material = &library->items[i];
+		if (material->sources != EDITOR_MATERIAL_IMAGE) continue;
+		bool part = false;
+		const size_t stem = path_stem (material->image);
+		for (size_t p = 0; p < count && !part; ++p)
+		{
+			if (!paths[p] || path_stem (paths[p]) != stem) continue;
+			size_t k = 0;
+			while (k < stem && tolower ((unsigned char)paths[p][k]) == tolower ((unsigned char)material->image[k])) ++k;
+			part = k == stem;
+		}
+		/* A map of the same set that the file does not use, such as the
+		 * DirectX normal map beside the OpenGL one, or an AO picture. */
+		char set[EDITOR_MATERIAL_PATH_MAX];
+		if (!part && num_sets && picture_set (material->image, set, &named_map) && named_map)
+			for (size_t s = 0; s < num_sets && !part; ++s) part = !strcmp (set, sets[s]);
+		if (!part) continue;
+		material->sources |= EDITOR_MATERIAL_PART;
+		++hidden;
+	}
+	free (sets);
+	return hidden;
+}
+size_t EditorMaterials_Listed (const editor_materials_t *library)
+{
+	size_t listed = 0;
+	for (size_t i = 0; library && i < library->count; ++i) listed += !(library->items[i].sources & EDITOR_MATERIAL_PART);
+	return listed;
+}
 size_t EditorMaterials_Filter (const editor_materials_t *library, const char *query, size_t *indices, size_t capacity)
 {
 	if (!library) return 0;
 	size_t matched = 0;
 	for (size_t i = 0; i < library->count; ++i)
 	{
+		if (library->items[i].sources & EDITOR_MATERIAL_PART) continue;
 		bool every = true;
 		for (const char *word = query ? query : ""; *word && every;)
 		{
