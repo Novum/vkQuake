@@ -274,10 +274,13 @@ lights, and indirect irradiance from the probes. Neither keeps directions, so:
   ceiling panel that meets a wall at its edge that point lies on the wall's
   own plane: the sign of the test was rounding, and through those two gains
   the wall showed speckle. Such a wall now shows the panel's highlight
-  everywhere. Its diffuse light still comes from the closest point, so the
-  panel gives the wall almost none, and the highlight takes its visibility
-  from the other lights: just under the ceiling, where farther panels are
-  hidden, it is dimmed in soft patches.
+  everywhere. Its diffuse light is taken over the whole rectangle too, as the
+  receivers take it (see `RC_EmissiveCosine` in radiance-status), and comes
+  from where the rectangle is on average, so a normal map and the height
+  shadow see the panel where it is. While the closest point gave such a wall
+  almost none of the panel's light, the highlight took its visibility from
+  the other lights alone, and just under the ceiling, where farther panels
+  are hidden, it was dimmed in soft patches.
 - Probe bounce light still treats every hit surface as diffuse with its
   texture colour (less what a transmissive material lets through).
 

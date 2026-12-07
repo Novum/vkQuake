@@ -154,6 +154,18 @@ bounces bounded, independently of the receiver gain.
 Emissive-source attenuation falls linearly to zero at the source radius, with
 distance measured from the closest point on the emitting rectangle. This is
 separate from map point-light attenuation and dynamic-light falloff.
+The cosine an emitter's light arrives with is taken over its whole rectangle
+(`RC_EmissiveCosine`): by Lambert's formula, how much of the rectangle the
+surface's normal takes in, cut off at the surface's horizon, over how much a
+surface turned to the closest point would. That is one wherever a surface
+faces the closest point, as the cosine to that point was, so a floor under a
+panel is lit as before. A wall that a ceiling panel meets at its edge has that
+point in its own plane; it used to get none of the panel's light and now gets
+about what a floor at the same distance would. A floor beside a panel gets a
+little less than before: 400 units to the side of a 224-unit panel 272 units
+up, 0.57 of full where the closest point gave 0.66. An emitter less than 1/16
+of its distance across keeps the cosine to its closest point, the two blended
+up to 1/8, and an emitter out of reach is not measured at all.
 Each emitting surface's rectangle is the smallest that holds it, turned to lie
 along one of its own edges. It used to be turned to the first edge of the
 surface's first triangle, which can be a diagonal of the face; a rectangle so

@@ -1,0 +1,124 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+/* RC_EmissiveCosine, RC_EmitterSideLit and RC_EmitterInFront from the shared
+ * light math, against Lambert's formula over the rectangle. The reference
+ * values were computed apart from this shader, and agree with a sampled
+ * integral of the cosine over the rectangle to 0.002. */
+layout(local_size_x=1) in;
+layout(std430,set=0,binding=0) buffer Results { uint result[16]; };
+#define RC_LIGHT_QUERY_FREE_TEST 1
+#include "radiance_light_query_free.glsl"
+
+/* A 224-unit square ceiling panel 256 up, shining down. */
+RCLight Panel (float halfSide)
+{
+	return RCLight (vec4 (0, 0, 256, 512), vec4 (1, 1, 1, 1), vec4 (0, 0, -1, halfSide), uvec4 (RC_LIGHT_EMISSIVE, 0u, 32u, 0u),
+		vec4 (1, 0, 0, halfSide));
+}
+
+float CosineAt (RCLight light, vec3 p, vec3 n, out vec3 direction, out float point)
+{
+	vec3 delta = RC_ClosestEmissionPoint (light, p) - p;
+	float distance = length (delta);
+	point = max (dot (n, delta / distance), 0.0);
+	return RC_EmissiveCosine (light, p, n, delta / distance, distance, direction);
+}
+
+bool Near (float a, float b, float tolerance) { return abs (a - b) <= tolerance; }
+
+void main ()
+{
+	RCLight panel = Panel (112.0);
+	vec3 direction; float point, c;
+	/* Facing the closest point is one, as the cosine to it was: under the
+	 * panel and off to its side alike. */
+	c = CosineAt (panel, vec3 (0, 0, 0), vec3 (0, 0, 1), direction, point);
+	result[0] = uint (Near (c, 1.0, 1e-5) && Near (point, 1.0, 1e-6));
+	vec3 side = vec3 (-400, 0, 0), toClosest = normalize (RC_ClosestEmissionPoint (panel, side) - side);
+	c = CosineAt (panel, side, toClosest, direction, point);
+	result[1] = uint (Near (c, 1.0, 1e-4));
+	/* A wall the panel meets at its edge: its closest point is on the wall's
+	 * plane, a cosine of nothing, while the panel is in front of it. */
+	c = CosineAt (panel, vec3 (-112, 0, 255), vec3 (1, 0, 0), direction, point);
+	result[2] = uint (c > 0.98 && point < 1e-3 && dot (direction, vec3 (1, 0, 0)) > 0.3 && direction.z > 0.3);
+	c = CosineAt (panel, vec3 (-112, 0, 192), vec3 (1, 0, 0), direction, point);
+	result[3] = uint (Near (c, 0.6924, 0.01));
+	c = CosineAt (panel, vec3 (-112, 0, 56), vec3 (1, 0, 0), direction, point);
+	result[4] = uint (Near (c, 0.4232, 0.01));
+	/* A floor beside the panel gets a little less than its closest point gave. */
+	c = CosineAt (panel, vec3 (-400, 0, 0), vec3 (0, 0, 1), direction, point);
+	result[5] = uint (Near (c, 0.5715, 0.01) && Near (point, 0.6644, 0.01));
+	c = CosineAt (panel, vec3 (50, -60, 200), normalize (vec3 (1, 1, 0.5)), direction, point);
+	result[6] = uint (Near (c, 0.4767, 0.01));
+	/* Part of the panel below the surface's horizon is cut off. */
+	c = CosineAt (panel, vec3 (0, 0, 200), normalize (vec3 (1, 0, -0.2)), direction, point);
+	result[7] = uint (Near (c, 0.2064, 0.01) && point == 0.0);
+	/* Small for its distance: the cosine to the closest point, and its direction. */
+	RCLight small = Panel (8.0);
+	vec3 farPoint = vec3 (600, 0, -600), farNormal = normalize (vec3 (0.2, 0, 1));
+	vec3 farClosest = normalize (RC_ClosestEmissionPoint (small, farPoint) - farPoint);
+	c = CosineAt (small, farPoint, farNormal, direction, point);
+	result[8] = uint (c == point && point > 0.0 && all (lessThan (abs (direction - farClosest), vec3 (1e-6))));
+	/* Turning the normal through the horizon changes it smoothly. */
+	bool continuous = true;
+	float previous = -1.0;
+	for (int i = 0; i <= 180; ++i)
+	{
+		float angle = -1.6 + 3.2 * float (i) / 180.0;
+		c = CosineAt (panel, vec3 (-112, 0, 200), vec3 (cos (angle), 0, sin (angle)), direction, point);
+		continuous = continuous && !isnan (c) && c >= 0.0 && c <= 1.0 && (previous < 0.0 || abs (c - previous) < 0.03);
+		previous = c;
+	}
+	result[9] = uint (continuous);
+	/* The rectangle's winding and which side is its width change nothing. */
+	float reference = CosineAt (panel, vec3 (-112, 0, 192), vec3 (1, 0, 0), direction, point);
+	RCLight turned = panel; turned.area_axis.xyz = vec3 (-1, 0, 0);
+	float flipped = CosineAt (turned, vec3 (-112, 0, 192), vec3 (1, 0, 0), direction, point);
+	turned.area_axis.xyz = vec3 (0, 1, 0);
+	float swapped = CosineAt (turned, vec3 (-112, 0, 192), vec3 (1, 0, 0), direction, point);
+	result[10] = uint (Near (flipped, reference, 1e-4) && Near (swapped, reference, 1e-4));
+	/* Moving away through 1/16 to 1/8 of the distance across, where the two
+	 * cosines are blended, leaves no step. */
+	bool steady = true;
+	previous = -1.0;
+	for (int i = 0; i <= 150; ++i)
+	{
+		float below = 900.0 + 18.0 * float (i);
+		c = CosineAt (panel, vec3 (-112, 0, 256.0 - below), vec3 (1, 0, 0), direction, point);
+		steady = steady && !isnan (c) && (previous < 0.0 || abs (c - previous) < 0.01);
+		previous = c;
+	}
+	result[11] = uint (steady && previous == 0.0);
+	/* Only clearly in front of a one-sided emitter takes its light; a point
+	 * in its plane measures only rounding. One without a side has none. */
+	RCLight wallPanel = RCLight (vec4 (-112, 0, 128, 512), vec4 (1), vec4 (1, 0, 0, 64), uvec4 (RC_LIGHT_EMISSIVE, 0u, 32u, 0u), vec4 (0, 1, 0, 64));
+	bool sides = !RC_EmitterSideLit (wallPanel, vec3 (-112.0 + 0.1, 0, 0)) && RC_EmitterSideLit (wallPanel, vec3 (-112.0 + 0.2, 0, 0)) &&
+		!RC_EmitterSideLit (wallPanel, vec3 (-112, 300, 128)) && !RC_EmitterSideLit (wallPanel, vec3 (-200, 0, 0));
+	wallPanel.metadata.z = 0u;
+	result[12] = uint (sides && RC_EmitterSideLit (wallPanel, vec3 (-200, 0, 0)));
+	/* Some of the emitter in front of the surface: not the closest point. */
+	wallPanel.metadata.z = 32u;
+	result[13] = uint (RC_EmitterInFront (panel, vec3 (-112, 0, 255), vec3 (1, 0, 0)) &&
+		!RC_EmitterInFront (wallPanel, vec3 (-112, 300, 128), vec3 (1, 0, 0)) &&
+		!RC_EmitterInFront (panel, vec3 (0, 0, 300), vec3 (0, 0, 1)));
+	/* Nothing out of range of a value, wherever and however a surface is. */
+	bool bounded = true;
+	for (int i = 0; i < 64; ++i)
+	{
+		vec3 p = vec3 (float (i % 4) * 90.0 - 150.0, float ((i / 4) % 4) * 90.0 - 150.0, float (i / 16) * 70.0 - 20.0);
+		vec3 n = normalize (vec3 (sin (float (i) * 1.7), cos (float (i) * 2.3), sin (float (i) * 0.9 + 0.4)));
+		if (!RC_EmitterInFront (panel, p, n) || !RC_EmitterSideLit (panel, p)) continue;
+		c = CosineAt (panel, p, n, direction, point);
+		bounded = bounded && !isnan (c) && c >= 0.0 && c <= 1.0 && !any (isnan (direction)) && abs (length (direction) - 1.0) < 1e-3;
+	}
+	result[14] = uint (bounded);
+	/* A wall under a panel is lit more than the cosine to its closest point
+	 * said, never less, all the way down. */
+	bool brighter = true;
+	for (int i = 0; i < 16; ++i)
+	{
+		c = CosineAt (panel, vec3 (-112, 0, 250.0 - float (i) * 30.0), vec3 (1, 0, 0), direction, point);
+		brighter = brighter && c >= point && c > 0.1;
+	}
+	result[15] = uint (brighter);
+}

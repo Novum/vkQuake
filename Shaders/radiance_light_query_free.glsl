@@ -69,6 +69,97 @@ bool RC_EmitterInFront (RCLight light, vec3 position, vec3 normal)
 	return reach > RC_EMITTER_PLANE_BIAS;
 }
 
+/* Lambert's term for one edge of a polygon seen from a point: the angle the
+ * edge spans times the unit normal of the plane through the edge and the
+ * point. a and b: unit directions to its ends. */
+vec3 RC_EdgeIrradiance (vec3 a, vec3 b)
+{
+	float cosine = clamp (dot (a, b), -1.0, 1.0);
+	/* The angle over its sine, which cross (a, b) has as its length. (1 - c)
+	 * is exact near one, so the two stay in step for a short edge. */
+	float sineSquared = (1.0 - cosine) * (1.0 + cosine);
+	return cross (a, b) * (acos (cosine) * inversesqrt (max (sineSquared, 1e-12)));
+}
+
+/* Corner i of an emitter's rectangle, i from 0 to 3 around it, from the
+ * rectangle's centre and its two half sides, all relative to the surface. */
+vec3 RC_RectangleCorner (vec3 centre, vec3 u, vec3 v, int i)
+{
+	return centre + (i == 0 || i == 3 ? -u : u) + (i < 2 ? -v : v);
+}
+
+/* The cosine an emitter's light reaches a surface with. The cosine to its
+ * closest point gave a wall a ceiling panel meets at its edge no light at
+ * all, as that point is on the wall's own plane, though the rest of the panel
+ * is plainly in front of it. Instead: by Lambert's formula, how much of the
+ * rectangle the surface's normal takes in, cut off at its horizon, over how
+ * much a surface turned to the closest point would. That is one wherever the
+ * surface faces the closest point, as the old cosine was, so the light's
+ * strength and falloff mean what they did. For an emitter small for its
+ * distance the two agree, and the cosine to the closest point is used there.
+ * toClosest, closestDistance: the unit direction and the distance to the
+ * closest point. direction: where the light the surface takes in comes from
+ * on average, for a lobe or a tilted normal. The edges are walked in loops,
+ * not written out: this is inlined into every light loop. */
+float RC_EmissiveCosine (RCLight light, vec3 position, vec3 normal, vec3 toClosest, float closestDistance, out vec3 direction)
+{
+	direction = toClosest;
+	float pointCosine = max (dot (normal, toClosest), 0.0);
+	vec3 axis, tangent, bitangent;
+	if (!RC_EmissiveBasis (light, axis, tangent, bitangent)) return pointCosine;
+	/* From 1/16 to 1/8 of the distance across the two are blended. */
+	float halfDiagonal = length (vec2 (light.area_axis.w, light.direction_cone.w));
+	float near = smoothstep (0.0625, 0.125, halfDiagonal / max (closestDistance, 1e-5));
+	if (near <= 0.0) return pointCosine;
+	vec3 centre = light.position_radius.xyz - position;
+	vec3 u = tangent * light.area_axis.w, v = bitangent * light.direction_cone.w;
+	/* The whole rectangle, and whether any of it is below the horizon. */
+	vec3 whole = vec3 (0.0), unit = normalize (RC_RectangleCorner (centre, u, v, 0));
+	bool clipped = false;
+	for (int i = 0; i < 4; ++i)
+	{
+		vec3 next = RC_RectangleCorner (centre, u, v, (i + 1) & 3);
+		clipped = clipped || dot (normal, next) < 0.0;
+		vec3 nextUnit = normalize (next);
+		whole += RC_EdgeIrradiance (unit, nextUnit);
+		unit = nextUnit;
+	}
+	/* All of the rectangle is in front of a surface turned to the closest
+	 * point, so this needs no horizon. Its sign is the winding's. */
+	float facing = dot (toClosest, whole);
+	if (abs (facing) < 1e-12) return pointCosine;
+	vec3 seen = whole;
+	if (clipped)
+	{
+		/* The part above the horizon: each corner above it, and where an
+		 * edge crosses it, in order around the rectangle. */
+		seen = vec3 (0.0);
+		vec3 first = vec3 (0.0), last = vec3 (0.0);
+		bool started = false;
+		vec3 corner = RC_RectangleCorner (centre, u, v, 0);
+		float height = dot (normal, corner);
+		for (int i = 0; i < 4; ++i)
+		{
+			vec3 next = RC_RectangleCorner (centre, u, v, (i + 1) & 3);
+			float nextHeight = dot (normal, next);
+			for (int k = 0; k < 2; ++k)
+			{
+				bool keep = k == 0 ? height >= 0.0 : (height >= 0.0) != (nextHeight >= 0.0);
+				if (!keep) continue;
+				vec3 point = normalize (k == 0 ? corner : mix (corner, next, height / (height - nextHeight)));
+				if (started) seen += RC_EdgeIrradiance (last, point); else { first = point; started = true; }
+				last = point;
+			}
+			corner = next; height = nextHeight;
+		}
+		if (started) seen += RC_EdgeIrradiance (last, first);
+	}
+	float areaCosine = clamp (dot (normal, seen) / facing, 0.0, 1.0);
+	vec3 toward = seen * sign (facing);
+	if (dot (toward, toward) > 1e-24) direction = normalize (mix (toClosest, normalize (toward), near));
+	return mix (pointCosine, areaCosine, near);
+}
+
 /* How far a shadow ray from `position` toward a point of an emitter goes.
  * The emitter is a rectangle through the middle of what glows; for a bulb or
  * a tube that is inside it, and a ray to the rectangle would be stopped by

@@ -1401,6 +1401,13 @@ receiver_shadows_spv = custom_target('receiver_shadows_spv',
     build_by_default : true)
 test('Radiance receiver contact-hardening shadows GPU', receiver_reconstruct_equivalence_test,
     args : [receiver_shadows_spv, '--gated'], timeout : 240)
+emissive_cosine_spv = custom_target('emissive_cosine_spv',
+    input : 'tests/radiance_emissive_cosine_test.comp', output : 'emissive_cosine.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/radiance_light_query_free.glsl'),
+    build_by_default : true)
+test('Radiance emissive cosine GPU', receiver_reconstruct_equivalence_test,
+    args : [emissive_cosine_spv, '--gated'], timeout : 240)
 receiver_all_light_filter_spv = custom_target('receiver_all_light_filter_spv',
     input : 'tests/radiance_receiver_all_light_filter_test.comp', output : 'receiver_all_light_filter.spv',
     command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],

@@ -43,7 +43,9 @@ vec3 RC_EvaluateUnshadowedLight (RCLight light, vec3 position, vec3 normal,
 		/* Scale the compiler-only grazing tolerance by source distance so this
 		 * early rejection agrees with the normalized cosine test below. */
 		float facing = dot (normal, delta);
-		if (!compilerLight && facing <= 0.0) return vec3 (0.0);
+		/* An emitter counts when some of it is in front (RC_EmitterInFront). */
+		if (light.metadata.x == RC_LIGHT_EMISSIVE ? !RC_EmitterInFront (light, position, normal) :
+			(!compilerLight && facing <= 0.0)) return vec3 (0.0);
 		distance = length (delta);
 		if (distance < 1e-5 || (compilerLight && facing < -RC_COMPILER_GRAZING_COSINE * distance)) return vec3 (0.0);
 		direction = delta / distance;
@@ -67,6 +69,13 @@ vec3 RC_EvaluateUnshadowedLight (RCLight light, vec3 position, vec3 normal,
 		}
 	}
 	float rawCosine = dot (normal, direction);
+	if (light.metadata.x == RC_LIGHT_EMISSIVE && attenuation > 0.0)
+	{
+		/* Over the emitter's whole rectangle, not its closest point. Not for
+		 * a light out of reach: it is dropped below. */
+		vec3 seenFrom;
+		rawCosine = RC_EmissiveCosine (light, position, normal, direction, distance, seenFrom);
+	}
 	if (rawCosine < (compilerLight ? -RC_COMPILER_GRAZING_COSINE : 0.0) ||
 		(rawCosine == 0.0 && !compilerLight) || attenuation <= 0.0) return vec3 (0.0);
 	float cosine = max (rawCosine, 0.0);

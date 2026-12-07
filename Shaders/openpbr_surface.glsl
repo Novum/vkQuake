@@ -188,7 +188,7 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 	if (gain <= 0.0 || light.color_intensity.w == 0.0 ||
 		(light.color_intensity.w < 0.0 && (light.metadata.z & 17u) != 1u) ||
 		max (max (color.r, color.g), color.b) <= 0.0 || RC_IsLocalMinLight (light)) return false;
-	float attenuation = 1.0;
+	float attenuation = 1.0, emissiveCosine = 0.0;
 	if (light.metadata.x == RC_LIGHT_DIRECTIONAL)
 	{
 		L = -light.direction_cone.xyz;
@@ -208,6 +208,15 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 		if (distance < 1e-5 || (compilerLight && facing < -RC_COMPILER_GRAZING_COSINE * distance)) return false;
 		L = delta / distance; specularL = L; specularDistance = distance;
 		attenuation = RC_LightFalloff (light, distance);
+		/* An emitter's cosine is over its whole rectangle, and its diffuse
+		 * light comes from where that rectangle is on average. Not for a
+		 * light out of reach: it is dropped below. */
+		if (emissive && attenuation > 0.0)
+		{
+			vec3 seenFrom;
+			emissiveCosine = RC_EmissiveCosine (light, position, normal, L, distance, seenFrom);
+			L = seenFrom;
+		}
 		if (light.metadata.x == RC_LIGHT_SPOT)
 		{
 			float cone = dot (-L, light.direction_cone.xyz);
@@ -237,11 +246,9 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 			if (len > 1e-5) { specularL = toPoint / len; specularDistance = len; }
 		}
 	}
-	float rawCosine = dot (normal, L);
-	/* An emitter in front keeps its highlight where its closest point
-	 * gives no diffuse light: the sign of that cosine is rounding there. */
-	if ((!emissive && (rawCosine < (compilerLight ? -RC_COMPILER_GRAZING_COSINE : 0.0) ||
-		(rawCosine == 0.0 && !compilerLight))) || attenuation <= 0.0) return false;
+	float rawCosine = emissive ? emissiveCosine : dot (normal, L);
+	if (rawCosine < (compilerLight ? -RC_COMPILER_GRAZING_COSINE : 0.0) ||
+		(rawCosine == 0.0 && !compilerLight) || attenuation <= 0.0) return false;
 	cosine = max (rawCosine, 0.0);
 	if (compilerLight) cosine = mix (1.0, cosine, clamp (light.area_axis.x, 0.0, 1.0));
 	radiance = color * (light.color_intensity.w * attenuation * gain);
