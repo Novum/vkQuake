@@ -840,6 +840,71 @@ static void test_alignment(void)
     m.sectors[0].faces[floor].alignment.rotation=0;assert(EditorSector_Validate(&m,error,sizeof(error)));
     EditorSector_Free(&m);
 }
+/* A face may give a multiple of its material's light. It belongs to the
+ * face as the alignment does, and a document without any says nothing of it. */
+static void test_emission(void)
+{
+    char error[256]={0},*text=NULL,*again=NULL;size_t length=0,again_length=0;editor_sector_map_t m={0},copy={0};
+    const double lo[]={0,0,0},hi[]={128,128,128};
+    assert(EditorSector_Init(&m));expect_box(&m,lo,hi);
+    const size_t ceiling=face_on(&m,0,2,128),east=face_on(&m,0,0,128),floor=face_on(&m,0,2,0);
+    for(size_t f=0;f<m.sectors[0].num_faces;++f)assert(EditorSector_FaceEmission(&m.sectors[0].faces[f])==1);
+    assert(EditorSector_Serialize(&m,&text,&length)&&!strstr(text,"FACE_EMISSION"));free(text);text=NULL;
+    /* Alone it does not make a face an aligned one, nor does it move the picture. */
+    const editor_sector_alignment_t bright={{0,0},{1,1},0,4},laid={{8,-16},{2,0.5},30,0.5};
+    editor_sector_alignment_t got;
+    assert(EditorSector_SetFaceAlignment(&m,0,ceiling,&bright,error,sizeof(error))&&EditorSector_FaceEmission(&m.sectors[0].faces[ceiling])==4);
+    assert(!EditorSector_FaceAlignment(&m.sectors[0].faces[ceiling],&got)&&got.emission==4&&got.scale[0]==1&&got.shift[0]==0);
+    assert(EditorSector_SetFaceAlignment(&m,0,east,&laid,error,sizeof(error))&&EditorSector_FaceEmission(&m.sectors[0].faces[east])==0.5);
+    assert(same_alignment(&m.sectors[0].faces[east],8,-16,2,0.5,30));
+    /* Read without one, it is 1. */
+    assert(EditorSector_FaceAlignment(&m.sectors[0].faces[floor],&got)==false&&got.emission==1);
+    /* What cannot be used changes nothing, and says why. */
+    const double wrong[]={EDITOR_SECTOR_EMISSION_MIN/2,EDITOR_SECTOR_EMISSION_MAX*2,-1,NAN,INFINITY};
+    for(size_t i=0;i<sizeof(wrong)/sizeof(wrong[0]);++i){editor_sector_alignment_t bad=bright;bad.emission=wrong[i];error[0]=0;
+        assert(!EditorSector_SetFaceAlignment(&m,0,ceiling,&bad,error,sizeof(error))&&strstr(error,"Emission")&&EditorSector_FaceEmission(&m.sectors[0].faces[ceiling])==4);}
+    const editor_sector_alignment_t edges[]={{{0,0},{1,1},0,EDITOR_SECTOR_EMISSION_MIN},{{0,0},{1,1},0,EDITOR_SECTOR_EMISSION_MAX}};
+    for(size_t i=0;i<2;++i)assert(EditorSector_SetFaceAlignment(&m,0,floor,&edges[i],error,sizeof(error))&&EditorSector_FaceEmission(&m.sectors[0].faces[floor])==edges[i].emission);
+    const editor_sector_alignment_t none={{0,0},{1,1},0,1};
+    assert(EditorSector_SetFaceAlignment(&m,0,floor,&none,error,sizeof(error))&&EditorSector_FaceEmission(&m.sectors[0].faces[floor])==1);
+    assert(EditorSector_Validate(&m,error,sizeof(error)));
+
+    /* The document lists the faces that give another multiple, after the alignment, and reads back the same. */
+    char line[96];
+    assert(EditorSector_Serialize(&m,&text,&length)&&strstr(text,"FACE_EMISSION 2\n")&&strstr(text,"FACE_ALIGNMENT 1\n"));
+    snprintf(line,sizeof(line),"\n0 %zu 4\n",ceiling);assert(strstr(text,line));
+    snprintf(line,sizeof(line),"\n0 %zu 0.5\n",east);assert(strstr(text,line));
+    assert(strstr(text,"FACE_EMISSION")>strstr(text,"FACE_ALIGNMENT")&&strstr(text,"FACE_EMISSION")<strstr(text,"ENTITIES"));
+    assert(EditorSector_Parse(&copy,text,length,error,sizeof(error)));
+    assert(EditorSector_FaceEmission(&copy.sectors[0].faces[ceiling])==4&&EditorSector_FaceEmission(&copy.sectors[0].faces[east])==0.5&&EditorSector_FaceEmission(&copy.sectors[0].faces[floor])==1);
+    assert(same_alignment(&copy.sectors[0].faces[east],8,-16,2,0.5,30)&&same_alignment(&copy.sectors[0].faces[ceiling],0,0,1,1,0));
+    assert(EditorSector_Serialize(&copy,&again,&again_length)&&again_length==length&&!memcmp(text,again,length));free(again);again=NULL;
+    EditorSector_Free(&copy);
+    /* A list that is not what it says is refused. */
+    char changed[96];snprintf(line,sizeof(line),"0 %zu 4\n",ceiling);
+    snprintf(changed,sizeof(changed),"0 %zu 8\n",ceiling);assert(parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 1\n",ceiling);assert(!parses_with(text,line,changed));     /* says nothing */
+    snprintf(changed,sizeof(changed),"0 %zu 0\n",ceiling);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 512\n",ceiling);assert(!parses_with(text,line,changed));   /* out of range */
+    snprintf(changed,sizeof(changed),"0 %zu -4\n",ceiling);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu nan\n",ceiling);assert(!parses_with(text,line,changed));
+    snprintf(changed,sizeof(changed),"0 %zu 2\n",east);assert(!parses_with(text,line,changed));        /* the same face twice */
+    snprintf(changed,sizeof(changed),"0 6 4\n");assert(!parses_with(text,line,changed));               /* no such face */
+    snprintf(changed,sizeof(changed),"0 %zu\n",ceiling);assert(!parses_with(text,line,changed));        /* a value short */
+    assert(!parses_with(text,"FACE_EMISSION 2\n","FACE_EMISSION 3\n")&&!parses_with(text,"FACE_EMISSION 2\n","FACE_EMISSION 1\n"));
+    free(text);text=NULL;
+
+    /* Copies and pieces keep it, as they keep the alignment. */
+    assert(EditorSector_Clone(&copy,&m)&&EditorSector_FaceEmission(&copy.sectors[0].faces[ceiling])==4);EditorSector_Free(&copy);
+    const double cut_a[]={64,0,128},cut_b[]={64,128,128};const size_t before=m.sectors[0].num_faces;
+    assert(EditorSector_CutFace(&m,0,ceiling,cut_a,cut_b,error,sizeof(error))&&m.sectors[0].num_faces==before+1);
+    assert(EditorSector_FaceEmission(&m.sectors[0].faces[ceiling])==4&&EditorSector_FaceEmission(&m.sectors[0].faces[before])==4);
+    /* A document with a bad one in it is not valid. */
+    m.sectors[0].faces[floor].alignment.emission=1e9;assert(!EditorSector_Validate(&m,error,sizeof(error))&&strstr(error,"alignment"));
+    m.sectors[0].faces[floor].alignment.emission=-2;assert(!EditorSector_Validate(&m,error,sizeof(error)));
+    m.sectors[0].faces[floor].alignment.emission=0;assert(EditorSector_Validate(&m,error,sizeof(error)));
+    EditorSector_Free(&m);
+}
 /* A liquid fills the whole solid, so a world sector would leak; a prop is a
  * closed solid and can be one. */
 static void test_liquid_material(void)
@@ -890,6 +955,7 @@ static void test_move_edge(void)
 int main(int argc,char **argv)
 {
     test_alignment();
+    test_emission();
     test_no_shell_extrusion();
     test_material_names();
     test_liquid_material();

@@ -33,6 +33,10 @@ typedef struct openpbr_material_s
 	qboolean		 enabled;
 	uint32_t		 transmission; /* OpenPBR_TransmissionWord, zero unless enabled */
 	qboolean		 shadowless;   /* casts_shadow is off, false unless enabled */
+	/* A material of its own file: base 0. A multiple of another's light, for the faces a map gives one: that
+	 * material, whose file and maps it shares, and the multiple of its emission_luminance (OpenPBR_Derive). */
+	int				 base;
+	float			 emission_scale;
 } openpbr_material_t;
 
 static openpbr_material_t materials[OPENPBR_MAX_MATERIALS];
@@ -223,10 +227,36 @@ static void OpenPBR_UpdateDefault (void)
 	OpenPBR_WriteRecord (0);
 }
 
+/* A multiple of a material's light is that material with its emission_luminance multiplied, and its maps.
+ * It is written anew whenever the material is. Caller holds the mutex. */
+static void OpenPBR_Derive (int index)
+{
+	openpbr_material_t		  *m = &materials[index];
+	const openpbr_material_t *b = &materials[m->base];
+	m->params = b->params;
+	m->params.emission_luminance *= m->emission_scale;
+	m->normal_map = b->normal_map;
+	m->orm_map = b->orm_map;
+	m->enabled = b->enabled;
+	OpenPBR_WriteRecord (index);
+	OpenPBR_WriteSet (index);
+}
+static void OpenPBR_DeriveFrom (int base)
+{
+	if (base <= 0) return;
+	for (int i = 1; i < num_materials; ++i)
+		if (materials[i].base == base) OpenPBR_Derive (i);
+}
+
 /* Reads materials[index].path. False leaves the record untouched. */
 static qboolean OpenPBR_LoadFile (int index)
 {
 	openpbr_material_t *m = &materials[index];
+	if (m->base)
+	{
+		OpenPBR_Derive (index);
+		return true;
+	}
 	char				file[2 * OPENPBR_PATH_LENGTH + 16];
 	q_snprintf (file, sizeof (file), "%s.openpbr", m->path);
 	char *text = (char *)COM_LoadFile (file, NULL);
@@ -257,6 +287,7 @@ static qboolean OpenPBR_LoadFile (int index)
 		OpenPBR_LoadPackedMaps (index, m->params.orm_map, NULL, NULL, m->params.height_map);
 	OpenPBR_WriteRecord (index);
 	OpenPBR_WriteSet (index);
+	OpenPBR_DeriveFrom (index);
 	return true;
 }
 
@@ -347,6 +378,35 @@ VkDescriptorSet OpenPBR_TextureSet (const gltexture_t *texture)
 	const unsigned index = texture ? texture->openpbr : 0;
 	/* A slot is published only after its set is written. */
 	return materials[index < (unsigned)num_materials ? index : 0].set;
+}
+
+VkDescriptorSet OpenPBR_TextureSetScaled (const gltexture_t *texture, float scale)
+{
+	const unsigned base = texture ? texture->openpbr : 0;
+	if (!base || base >= (unsigned)num_materials || scale == 1.0f || !(scale > 0) || !isfinite (scale) || !openpbr_textures_ready)
+		return OpenPBR_TextureSet (texture);
+	SDL_LockMutex (openpbr_mutex);
+	int found = 0;
+	for (int i = 1; i < num_materials && !found; ++i)
+		if (materials[i].base == (int)base && materials[i].emission_scale == scale) found = i;
+	/* The first draw of such a face makes its material, as a texture's own is made where the texture is. */
+	if (!found && !materials[base].base && num_materials < OPENPBR_MAX_MATERIALS)
+	{
+		const int			index = num_materials;
+		openpbr_material_t *m = &materials[index];
+		memset (m, 0, sizeof (*m));
+		q_snprintf (m->path, sizeof (m->path), "%s@%g", materials[base].path, scale);
+		m->base = (int)base;
+		m->emission_scale = scale;
+		if (OpenPBR_AllocateSet (index))
+		{
+			OpenPBR_Derive (index);
+			++num_materials;
+			found = index;
+		}
+	}
+	SDL_UnlockMutex (openpbr_mutex);
+	return found ? materials[found].set : OpenPBR_TextureSet (texture);
 }
 
 uint32_t OpenPBR_TextureTransmission (const gltexture_t *texture)
@@ -651,6 +711,7 @@ static void OpenPBR_Set_f (void)
 	{
 		materials[index].enabled = true;
 		OpenPBR_WriteRecord (index);
+		OpenPBR_DeriveFrom (index);
 	}
 	SDL_UnlockMutex (openpbr_mutex);
 }

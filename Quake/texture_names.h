@@ -51,4 +51,32 @@ bool QTN_Lookup (const void *lump, size_t length, const char *short_name, char *
  * and is not to be trusted with a path that leaves the game's folders. */
 bool QTN_SafePath (const char *full_name);
 
+/* How much of its material's own light a compiled texture gives, for the
+ * faces a map gives a multiple of it: the Q_TEXTURE_EMISSION BSPX lump. Such
+ * faces are compiled under a stand-in of their own, so that the compiler
+ * keeps them apart from the material's other faces; Q_TEXTURE_NAMES gives
+ * the stand-in's full name as usual, and this lump its multiplier. A texture
+ * the lump does not name gives its material's light as it is. */
+#define QTE_LUMP_NAME "Q_TEXTURE_EMISSION"
+#define QTE_VERSION	  1
+#define QTE_SCALE_MAX 65536.0f
+
+typedef struct
+{
+	char  short_name[QTN_SHORT_MAX];
+	float scale; /* finite, more than zero and at most QTE_SCALE_MAX */
+} qte_entry_t;
+
+/* The lump for the entries; with none, zero bytes and a NULL pointer, which
+ * is not an error. The bytes are from malloc. Layout, little endian:
+ * version, count, then for each entry the length of the short name (one
+ * byte), the short name and the multiplier as a 32-bit float. False for an
+ * empty or over-long name or a multiplier out of range. */
+bool QTE_Encode (const qte_entry_t *entries, size_t count, uint8_t **bytes, size_t *length);
+/* Whether a lump's contents are well formed, and how many entries it has. */
+bool QTE_Validate (const void *lump, size_t length, size_t *count);
+/* The multiplier for a compiled name. False if the lump has no entry for it
+ * or is malformed. */
+bool QTE_Lookup (const void *lump, size_t length, const char *short_name, float *scale);
+
 #endif

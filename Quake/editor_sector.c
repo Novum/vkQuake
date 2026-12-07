@@ -110,20 +110,29 @@ bool EditorSector_SetFaceMaterial(editor_sector_map_t *map, size_t sector, size_
     if (!name) return fail(error, error_size, "Out of memory setting material");
     map->sectors[sector].faces[face].material = name; return true;
 }
+static bool valid_emission(double emission)
+{
+    return emission == 0 || (isfinite(emission) && emission >= EDITOR_SECTOR_EMISSION_MIN && emission <= EDITOR_SECTOR_EMISSION_MAX);
+}
 static bool valid_alignment(const editor_sector_alignment_t *a)
 {
     for (int i=0; i<2; ++i) {
         if (!isfinite(a->shift[i]) || fabs(a->shift[i]) > EDITOR_SECTOR_SHIFT_LIMIT || !isfinite(a->scale[i])) return false;
         if (a->scale[i] != 0 && (fabs(a->scale[i]) < EDITOR_SECTOR_SCALE_MIN || fabs(a->scale[i]) > EDITOR_SECTOR_SCALE_MAX)) return false;
     }
-    return isfinite(a->rotation) && fabs(a->rotation) < 360;
+    return isfinite(a->rotation) && fabs(a->rotation) < 360 && valid_emission(a->emission);
 }
 bool EditorSector_FaceAlignment(const editor_sector_face_t *face, editor_sector_alignment_t *out)
 {
     editor_sector_alignment_t a = face->alignment;
     for (int i=0; i<2; ++i) if (a.scale[i] == 0) a.scale[i] = 1;
+    if (a.emission == 0) a.emission = 1;
     if (out) *out = a;
     return a.shift[0] != 0 || a.shift[1] != 0 || a.scale[0] != 1 || a.scale[1] != 1 || a.rotation != 0;
+}
+double EditorSector_FaceEmission(const editor_sector_face_t *face)
+{
+    return face->alignment.emission == 0 ? 1 : face->alignment.emission;
 }
 bool EditorSector_SetFaceAlignment(editor_sector_map_t *map, size_t sector, size_t face, const editor_sector_alignment_t *alignment, char *error, size_t error_size)
 {
@@ -131,6 +140,8 @@ bool EditorSector_SetFaceAlignment(editor_sector_map_t *map, size_t sector, size
     if (!alignment) return fail(error, error_size, "Invalid material alignment");
     editor_sector_alignment_t next = *alignment;
     next.rotation = fmod(next.rotation, 360.0);
+    if (!valid_emission(next.emission))
+        return fail(error, error_size, "Emission must be a multiplier from %g to %g", EDITOR_SECTOR_EMISSION_MIN, EDITOR_SECTOR_EMISSION_MAX);
     if (!valid_alignment(&next)) return fail(error, error_size, "Material alignment is out of range");
     map->sectors[sector].faces[face].alignment = next; return true;
 }
@@ -1422,6 +1433,12 @@ bool EditorSector_Serialize(const editor_sector_map_t *map,char **out,size_t *le
         for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f){editor_sector_alignment_t a;
             if(!EditorSector_FaceAlignment(&map->sectors[s].faces[f],&a))continue;
             if(!appendf(&b,"%zu %zu %.17g %.17g %.17g %.17g %.17g\n",s,f,a.shift[0],a.shift[1],a.scale[0],a.scale[1],a.rotation))goto bad;}}
+    /* Only the faces that give another multiple of their material's light. */
+    size_t emitting=0;
+    for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f)if(EditorSector_FaceEmission(&map->sectors[s].faces[f])!=1)++emitting;
+    if(emitting){if(!appendf(&b,"FACE_EMISSION %zu\n",emitting))goto bad;
+        for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f){const double emission=EditorSector_FaceEmission(&map->sectors[s].faces[f]);
+            if(emission!=1&&!appendf(&b,"%zu %zu %.17g\n",s,f,emission))goto bad;}}
     if(!appendf(&b,"ENTITIES %zu\n",entity_len)||!append_bytes(&b,entities,entity_len))goto bad;
     free(entities);*out=b.data;*length=b.length;return true;
 bad:free(entities);free(b.data);return false;
@@ -1535,13 +1552,23 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
     }
     if(!strcmp(section,"FACE_ALIGNMENT")){size_t aligned;
         if(!tok_size(&r,&aligned,false))goto malformed;
-        for(size_t i=0;i<aligned;++i){size_t s,f;editor_sector_alignment_t a;
+        for(size_t i=0;i<aligned;++i){size_t s,f;editor_sector_alignment_t a={{0,0},{0,0},0,0};
             if(!tok_size(&r,&s,false)||!tok_size(&r,&f,false)||s>=next.num_sectors||f>=next.sectors[s].num_faces)goto malformed;
             if(!tok_double(&r,&a.shift[0])||!tok_double(&r,&a.shift[1])||!tok_double(&r,&a.scale[0])||!tok_double(&r,&a.scale[1])||!tok_double(&r,&a.rotation))goto malformed;
             /* Each face once, and none that says nothing; the values are checked with the rest of the document. */
             if(EditorSector_FaceAlignment(&next.sectors[s].faces[f],NULL))goto malformed;
             next.sectors[s].faces[f].alignment=a;
             if(!EditorSector_FaceAlignment(&next.sectors[s].faces[f],NULL))goto malformed;
+        }
+        if(!token(&r,section,sizeof(section)))goto malformed;
+    }
+    if(!strcmp(section,"FACE_EMISSION")){size_t emitting;
+        if(!tok_size(&r,&emitting,false))goto malformed;
+        for(size_t i=0;i<emitting;++i){size_t s,f;double emission;
+            if(!tok_size(&r,&s,false)||!tok_size(&r,&f,false)||s>=next.num_sectors||f>=next.sectors[s].num_faces||!tok_double(&r,&emission))goto malformed;
+            /* Each face once, and none that says nothing; the value is checked with the rest of the document. */
+            if(next.sectors[s].faces[f].alignment.emission!=0||emission==0||emission==1)goto malformed;
+            next.sectors[s].faces[f].alignment.emission=emission;
         }
         if(!token(&r,section,sizeof(section)))goto malformed;
     }

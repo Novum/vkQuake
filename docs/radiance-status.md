@@ -146,6 +146,10 @@ along one of its own edges. It used to be turned to the first edge of the
 surface's first triangle, which can be a diagonal of the face; a rectangle so
 turned reached past the face, and a ceiling panel against a wall then lit the
 room on the wall's other side as if it hung there.
+An emitter's strength is its brightness times its area over 256, at most 4;
+a face the map gives a multiple of its material's light (`emission[3]` of its
+material record, the `Q_TEXTURE_EMISSION` lump) has that multiple applied
+after the bound.
 The emissive gain applies both to direct-light proxies and to emissive surfaces
 that are omitted from the proxy budget and reached by probe rays. Zero disables
 both contributions for newly evaluated lighting; previously traced indirect

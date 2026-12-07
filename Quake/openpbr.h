@@ -39,6 +39,9 @@ void OpenPBR_MapsChanged (void);
 
 /* Never VK_NULL_HANDLE once OpenPBR_InitTextures has run. Thread safe. */
 VkDescriptorSet OpenPBR_TextureSet (const struct gltexture_s *texture);
+/* The same for a face that gives `scale` times its material's light (texture_t emission_scale): its material
+ * with the emission_luminance multiplied, made by the first draw that asks for it. Thread safe. */
+VkDescriptorSet OpenPBR_TextureSetScaled (const struct gltexture_s *texture, float scale);
 
 /* For the ray-traced scene: OpenPBR_TransmissionWord of the texture's
  * material, zero while materials are not in use. */

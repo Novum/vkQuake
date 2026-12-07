@@ -278,7 +278,11 @@ static bool RCEmit_BuildWithColors(rc_scene_t *s, const radiance_material_atlas_
 			light->direction_cone[c]=(float)g->normal[c]; light->area_axis[c]=(float)g->tangent[c];
 		}
 		light->position_radius[3]=(float)fmin(512.0,fmax(96.0,sqrt(g->area)*16.0));
-		light->color_intensity[3]=(float)fmin(4.0,peak*g->area/256.0);
+		/* How much a surface gives is bounded; a multiple of its material's light (emission[3], for the faces
+		 * a map gives one) applies after the bound, so that it tells however large the surface is. */
+		double strength=a->materials[g->material].emission[3];
+		if(!(strength>0) || !isfinite(strength)) strength=1;
+		light->color_intensity[3]=(float)(fmin(4.0,peak/strength*g->area/256.0)*strength);
 		light->area_axis[3]=(float)(.5*(g->extents[1]-g->extents[0]));
 		light->direction_cone[3]=(float)(.5*(g->extents[3]-g->extents[2]));
 		light->metadata[0]=RADIANCE_LIGHT_EMISSIVE; light->metadata[2]=RADIANCE_LIGHT_SOURCE_TEXTURE |

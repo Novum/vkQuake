@@ -151,3 +151,68 @@ bool QTN_SafePath (const char *name)
 		part = end + 1;
 	}
 }
+
+static bool qte_scale_valid (float scale) { return scale > 0 && scale <= QTE_SCALE_MAX; /* false for a NaN too */ }
+static uint32_t qte_float_bits (float value) { uint32_t bits; memcpy (&bits, &value, sizeof (bits)); return bits; }
+static float qte_bits_float (uint32_t bits) { float value; memcpy (&value, &bits, sizeof (value)); return value; }
+
+bool QTE_Encode (const qte_entry_t *entries, size_t count, uint8_t **bytes, size_t *length)
+{
+	if (!bytes || !length || (count && !entries)) return false;
+	size_t total = 8;
+	for (size_t i = 0; i < count; ++i)
+	{
+		const size_t short_length = strnlen (entries[i].short_name, QTN_SHORT_MAX);
+		if (!short_length || short_length >= QTN_SHORT_MAX || !qte_scale_valid (entries[i].scale)) return false;
+		total += 1 + short_length + 4;
+	}
+	*bytes = NULL; *length = 0;
+	if (!count) return true;
+	uint8_t *out = malloc (total), *p;
+	if (!out) return false;
+	qtn_write32 (out, QTE_VERSION); qtn_write32 (out + 4, (uint32_t)count);
+	p = out + 8;
+	for (size_t i = 0; i < count; ++i)
+	{
+		const size_t short_length = strlen (entries[i].short_name);
+		*p++ = (uint8_t)short_length; memcpy (p, entries[i].short_name, short_length); p += short_length;
+		qtn_write32 (p, qte_float_bits (entries[i].scale)); p += 4;
+	}
+	*bytes = out; *length = total;
+	return true;
+}
+
+/* Walk the entries until one is the wanted name, if one is wanted. False for
+ * a malformed lump; *count is the number of entries passed. */
+static bool qte_walk (const void *lump, size_t length, size_t *count, const char *wanted, float *scale)
+{
+	const uint8_t *bytes = lump;
+	if (count) *count = 0;
+	if (!bytes || length < 8 || qtn_read32 (bytes) != QTE_VERSION) return false;
+	const uint32_t entries = qtn_read32 (bytes + 4);
+	size_t at = 8;
+	for (uint32_t i = 0; i < entries; ++i)
+	{
+		if (length - at < 1) return false;
+		const size_t short_length = bytes[at]; ++at;
+		if (!short_length || short_length >= QTN_SHORT_MAX || length - at < short_length + 4) return false;
+		const uint8_t *short_name = bytes + at; at += short_length;
+		const float value = qte_bits_float (qtn_read32 (bytes + at)); at += 4;
+		if (memchr (short_name, 0, short_length) || !qte_scale_valid (value)) return false;
+		if (count) ++*count;
+		if (wanted && strlen (wanted) == short_length && !memcmp (wanted, short_name, short_length))
+		{
+			*scale = value;
+			return true;
+		}
+	}
+	return at == length; /* a whole lump has nothing after its last entry */
+}
+bool QTE_Validate (const void *lump, size_t length, size_t *count) { return qte_walk (lump, length, count, NULL, NULL); }
+bool QTE_Lookup (const void *lump, size_t length, const char *short_name, float *scale)
+{
+	float found = 0;
+	if (!short_name || !scale || !QTE_Validate (lump, length, NULL) || !qte_walk (lump, length, NULL, short_name, &found) || !(found > 0)) return false;
+	*scale = found;
+	return true;
+}

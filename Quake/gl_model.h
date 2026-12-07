@@ -125,7 +125,14 @@ typedef struct texture_s
 	struct texture_s   *alternate_anims;		  // bmodels in frmae 1 use these
 	unsigned			offsets[MIPLEVELS];		  // four mip maps stored
 	qboolean			palette;
+	float				emission_scale; // how much of its material's light it gives, from the map's Q_TEXTURE_EMISSION lump; 0 or 1 for all of it
 } texture_t;
+
+/* The multiple of its material's light a texture gives: 1 for one the map gives none, or that was never loaded from a map. */
+static inline float Mod_TextureEmissionScale (const texture_t *texture)
+{
+	return texture && texture->emission_scale > 0 && texture->emission_scale <= 65536.0f ? texture->emission_scale : 1.0f;
+}
 
 #define SURF_PLANEBACK		2
 #define SURF_DRAWSKY		4

@@ -101,7 +101,8 @@ static void R_Flare_FindFaces (void)
 			face->normal[k] = (surface->flags & SURF_PLANEBACK) ? -surface->plane->normal[k] : surface->plane->normal[k];
 			face->color[k] = emission[k] / most;
 		}
-		face->gives = q_min (most * (float)area / 256.0f, 16.0f);
+		/* A face the map gives a multiple of its material's light flares that much more, past the bound too. */
+		face->gives = q_min (most * (float)area / 256.0f, 16.0f) * Mod_TextureEmissionScale (surface->texinfo->texture);
 	}
 }
 

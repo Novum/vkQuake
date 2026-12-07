@@ -1740,7 +1740,8 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 			if (radiance)
 				pipeline = RCGraphics_WorldPipeline (radiance, cbx->subpass_type, cbx->pipeline_variant, pipeline_index);
 			R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-			const VkDescriptorSet openpbr_set = OpenPBR_TextureSet ((draw_water || r_lightmap_cheatsafe) ? NULL : gl_texture);
+			const VkDescriptorSet openpbr_set =
+				OpenPBR_TextureSetScaled ((draw_water || r_lightmap_cheatsafe) ? NULL : gl_texture, Mod_TextureEmissionScale (texture));
 			if (radiance)
 			{
 				RCGraphics_BindFrame (cbx);

@@ -226,6 +226,15 @@ fullbright picture. How strongly an area light lights goes by its brightness
 times its size, so a small face needs a higher luminance than a large one
 for the same light.
 
+That strength is bounded: past about 1024 square units at luminance 1 a
+larger face lights no more strongly. A face the map gives a multiple of its material's light
+(the map editor's **Emission**, [texture-names.md](texture-names.md)) gives
+that many times its light past the bound too, so a multiple tells on a face
+of any size. The face is drawn with a copy of its material whose
+`emission_luminance` is multiplied, and its lens flare takes the multiple. A
+face lit by a fullbright picture lights the room that many times more, but
+the picture itself is drawn as it is.
+
 Blended surfaces (water, glass, alpha entities under OIT) keep the legacy
 shading, as do liquids.
 

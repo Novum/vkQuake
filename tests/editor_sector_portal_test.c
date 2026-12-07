@@ -485,7 +485,8 @@ static void alignment_case(void)
 {
     editor_sector_map_t map={0};char error[512]={0};
     const double a[3]={-128,-128,0},b[3]={0,128,128},c[3]={0,-32,0},d[3]={128,32,96};
-    const editor_sector_alignment_t wall={{8,-16},{2,0.5},30},door={{4,0},{1,1},0};
+    /* A face's alignment reads its emission as 1 when it was given none. */
+    const editor_sector_alignment_t wall={{8,-16},{2,0.5},30,1},door={{4,0},{1,1},0,1};
     setup(&map,a,b,c,d);
     assert(EditorSector_SetFaceAlignment(&map,0,1,&wall,error,sizeof error)&&EditorSector_SetFaceAlignment(&map,1,0,&door,error,sizeof error));
     assert(EditorSector_LinkPartialPortal(&map,0,1,1,0,error,sizeof error)&&EditorSector_Validate(&map,error,sizeof error));

@@ -50,21 +50,35 @@ static bool RadianceQuakeMaterials_Emission (const gltexture_t *texture, float e
 	return emission[0] > 0 || emission[1] > 0 || emission[2] > 0;
 }
 
+/* The multiple of its material's light an entry gives: 1 where the map gives none. */
+static float RadianceQuakeMaterials_Scale (const radiance_quake_material_t *entry)
+{
+	return entry->emission_scale > 0 && isfinite (entry->emission_scale) ? entry->emission_scale : 1.0f;
+}
+
 /* A material with no emission picture still gives light when its material
  * says it does: the record carries that light as a constant, which the
  * shaders (RC_MaterialEmission) and the emissive lights read where there is
  * no picture. `color`, when given, receives the same light for the emissive
- * lights. A picture keeps its record as it was. */
-static void RadianceQuakeMaterials_ApplyEmission (radiance_material_t *record, const gltexture_t *albedo, bool sky, double color[3])
+ * lights. A picture keeps its colour. Either way the light is `scale` times
+ * the material's, for the faces a map gives a multiple of it. */
+static void RadianceQuakeMaterials_ApplyEmission (radiance_material_t *record, const gltexture_t *albedo, bool sky, float scale, double color[3])
 {
+	if (sky) return;
 	float emission[3];
-	if (sky || (record->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE) || !RadianceQuakeMaterials_Emission (albedo, emission)) return;
-	for (int c = 0; c < 3; ++c)
+	if (!(record->layers_flags[2] & RADIANCE_MATERIAL_EMISSION_TEXTURE) && RadianceQuakeMaterials_Emission (albedo, emission))
 	{
-		record->emission[c] = emission[c];
-		if (color) color[c] = emission[c];
+		for (int c = 0; c < 3; ++c)
+		{
+			record->emission[c] = emission[c];
+			if (color) color[c] = emission[c];
+		}
+		record->emission[3] = 1;
 	}
-	record->emission[3] = 1;
+	if (scale == 1.0f) return;
+	record->emission[3] *= scale;
+	if (color)
+		for (int c = 0; c < 3; ++c) color[c] *= scale;
 }
 
 static void RadianceQuakeMaterials_ClearAtlasCache (struct radiance_quake_atlas_cache_s *cache)
@@ -102,7 +116,8 @@ static uint32_t RadianceQuakeMaterials_Add (radiance_quake_materials_t *material
 		 * reference different texture_t wrappers around the same gltexture;
 		 * they should share one atlas slot. */
 		if (old->albedo == value.albedo && old->emission == value.emission &&
-			old->brush_frame == value.brush_frame && old->sky == value.sky)
+			old->brush_frame == value.brush_frame && old->sky == value.sky &&
+			RadianceQuakeMaterials_Scale (old) == RadianceQuakeMaterials_Scale (&value))
 			return (uint32_t)i;
 	}
 	if (materials->count >= UINT32_MAX) return UINT32_MAX;
@@ -147,7 +162,7 @@ uint32_t RadianceQuakeMaterials_Brush (const texture_t *texture, void *user)
 	 * brushes sharing the same image dedup to one material entry. */
 	radiance_quake_material_t value = {.brush = texture, .albedo = texture->gltexture,
 		.emission = texture->fullbright, .brush_frame = materials->brush_frame,
-		.sky = texture->type == TEXTYPE_SKY};
+		.sky = texture->type == TEXTYPE_SKY, .emission_scale = Mod_TextureEmissionScale (texture)};
 	return RadianceQuakeMaterials_Add (materials, value);
 }
 
@@ -231,6 +246,8 @@ uint64_t RadianceQuakeMaterials_Revision (const radiance_quake_materials_t *mate
 		float light[3];
 		RadianceQuakeMaterials_Emission (entry->sky ? NULL : base, light);
 		hash = RadianceQuakeMaterials_Hash (hash, light, sizeof (light));
+		const float scale = RadianceQuakeMaterials_Scale (entry);
+		hash = RadianceQuakeMaterials_Hash (hash, &scale, sizeof (scale));
 		if (fullbright_enabled && !emission && animated && TEXTYPE_ISLIQUID (animated->type) &&
 			base && base->source_format != SRC_INDEXED && !animated->palette)
 		{
@@ -700,7 +717,7 @@ bool RadianceQuakeMaterials_BuildAtlas (const radiance_quake_materials_t *materi
 		{
 			const radiance_quake_material_t *entry = &materials->entries[i];
 			const gltexture_t *base = inputs[i].animated && !entry->sky ? inputs[i].animated->gltexture : entry->albedo;
-			RadianceQuakeMaterials_ApplyEmission (&atlas->materials[i], base, entry->sky, NULL);
+			RadianceQuakeMaterials_ApplyEmission (&atlas->materials[i], base, entry->sky, RadianceQuakeMaterials_Scale (entry), NULL);
 		}
 	}
 	free (sources); free (inputs);
@@ -805,7 +822,8 @@ static radiance_material_t *RadianceQuakeMaterials_SelectRecords (const radiance
 		selected[i] = records[at].packed;
 		/* A material's parameters are no part of its pixels: read them anew. */
 		selected[i].layers_flags[3] = RadianceQuakeMaterials_Transmission (wanted.source.albedo);
-		RadianceQuakeMaterials_ApplyEmission (&selected[i], wanted.source.albedo, wanted.source.sky, NULL);
+		RadianceQuakeMaterials_ApplyEmission (&selected[i], wanted.source.albedo, wanted.source.sky,
+			RadianceQuakeMaterials_Scale (&wanted.source), NULL);
 	}
 	return selected;
 }
@@ -1052,7 +1070,7 @@ bool RadianceQuakeMaterials_PrepareBindless (const radiance_quake_materials_t *m
 			RadianceQuakeMaterials_ForgetDecodes (&decodes);
 		}
 		record->layers_flags[3] = RadianceQuakeMaterials_Transmission (albedo);
-		RadianceQuakeMaterials_ApplyEmission (record, albedo, sky, colors[i]);
+		RadianceQuakeMaterials_ApplyEmission (record, albedo, sky, RadianceQuakeMaterials_Scale (entry), colors[i]);
 	}
 	*count_out = count;
 	return true;

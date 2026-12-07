@@ -31,11 +31,15 @@ typedef enum
  * moves it by that many texels across and down; scale makes each texel that
  * many units long, and a negative one mirrors it; rotation turns it by that
  * many degrees about the axis. A scale of zero means 1, so that a zeroed
- * face is one that has not been aligned. */
-typedef struct { double shift[2], scale[2], rotation; } editor_sector_alignment_t;
+ * face is one that has not been aligned. emission multiplies the light the
+ * face's material gives of itself (its emission_luminance) on this face, and
+ * likewise zero means 1. */
+typedef struct { double shift[2], scale[2], rotation, emission; } editor_sector_alignment_t;
 #define EDITOR_SECTOR_SHIFT_LIMIT 65536.0
 #define EDITOR_SECTOR_SCALE_MIN	  (1.0 / 256.0)
 #define EDITOR_SECTOR_SCALE_MAX	  256.0
+#define EDITOR_SECTOR_EMISSION_MIN (1.0 / 256.0)
+#define EDITOR_SECTOR_EMISSION_MAX 256.0
 typedef struct
 {
 	size_t *vertices;
@@ -86,14 +90,18 @@ bool EditorSector_Init (editor_sector_map_t *map);
  * parentheses) or when memory runs out. */
 const char *EditorSector_Material (editor_sector_map_t *map, const char *name);
 /* Give one face a material. The document is unchanged on failure. */
-/* A face's alignment with its zero scales read as 1, and whether that is
- * anything other than none at all. */
+/* A face's alignment with its zero scales and emission read as 1, and
+ * whether the picture is laid other than as it is with none at all (the
+ * emission is not part of that). */
 bool EditorSector_FaceAlignment (const editor_sector_face_t *face, editor_sector_alignment_t *out);
+/* The multiple of its material's light a face gives: 1 unless it was given another. */
+double EditorSector_FaceEmission (const editor_sector_face_t *face);
 /* Align one face. The values must be finite, a shift within
- * EDITOR_SECTOR_SHIFT_LIMIT either way and a scale between
- * EDITOR_SECTOR_SCALE_MIN and EDITOR_SECTOR_SCALE_MAX in size (or zero, for
- * 1); the rotation is kept as the same turn within a whole one. The document
- * is unchanged on failure. */
+ * EDITOR_SECTOR_SHIFT_LIMIT either way, a scale between
+ * EDITOR_SECTOR_SCALE_MIN and EDITOR_SECTOR_SCALE_MAX in size and an
+ * emission between EDITOR_SECTOR_EMISSION_MIN and EDITOR_SECTOR_EMISSION_MAX
+ * (either, or zero, for 1); the rotation is kept as the same turn within a
+ * whole one. The document is unchanged on failure. */
 bool EditorSector_SetFaceAlignment (editor_sector_map_t *map, size_t sector, size_t face, const editor_sector_alignment_t *alignment,
 	char *error, size_t error_size);
 /* Whether a material may go on this sector. A liquid's name (its last path

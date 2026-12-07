@@ -1052,15 +1052,20 @@ Mod_SetTextureMaterial
 A texture's files are looked for under its own name, unless the map's
 Q_TEXTURE_NAMES lump (texture_names.h) says the name is a stand-in for a
 longer one. The lump came with the map, so a name in it that could lead out
-of the game's folders is refused.
+of the game's folders is refused. Its Q_TEXTURE_EMISSION lump says how much of
+its material's light the texture gives, for the faces the map gives a multiple.
 =================
 */
-static void Mod_SetTextureMaterial (qmodel_t *mod, texture_t *tx, const void *names, size_t names_bytes)
+static void Mod_SetTextureMaterial (qmodel_t *mod, texture_t *tx, const void *names, size_t names_bytes, const void *emission, size_t emission_bytes)
 {
-	char compiled[sizeof (tx->name) + 1], full[sizeof (tx->material)];
+	char  compiled[sizeof (tx->name) + 1], full[sizeof (tx->material)];
+	float scale;
 
 	q_snprintf (compiled, sizeof (compiled), "%.*s", (int)sizeof (tx->name), tx->name);
 	q_strlcpy (tx->material, compiled, sizeof (tx->material));
+	tx->emission_scale = 1.0f;
+	if (emission && QTE_Lookup (emission, emission_bytes, compiled, &scale) && scale > 0.0f && scale <= QTE_SCALE_MAX)
+		tx->emission_scale = scale;
 	if (!names || !QTN_Lookup (names, names_bytes, compiled, full, sizeof (full)))
 		return;
 	if (!QTN_SafePath (full))
@@ -1258,7 +1263,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 Mod_LoadTextures
 =================
 */
-static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l, const void *names, size_t names_bytes)
+static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l, const void *names, size_t names_bytes, const void *emission, size_t emission_bytes)
 {
 	int		   i, j, pixels, num, maxanim, altmax;
 	miptex_t   mt;
@@ -1402,7 +1407,7 @@ static void Mod_LoadTextures (qmodel_t *mod, byte *mod_base, lump_t *l, const vo
 
 	for (i = 0; i < nummiptex; i++)
 		if (mod->textures[i])
-			Mod_SetTextureMaterial (mod, mod->textures[i], names, names_bytes);
+			Mod_SetTextureMaterial (mod, mod->textures[i], names, names_bytes, emission, emission_bytes);
 
 	if (!isDedicated)
 	{
@@ -3378,6 +3383,16 @@ static void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 		Con_Warning ("%s: damaged %s lump, using short texture names\n", mod->name, QTN_LUMP_NAME);
 		texture_names = NULL;
 	}
+	/* How much of their materials' light the faces a map gives a multiple
+	 * give. A map with a damaged list still loads, giving the light as it is. */
+	const void *texture_emission = NULL;
+	size_t		texture_emission_bytes = 0;
+	if (QSM_FindNamedBSPXLump (buffer, (size_t)com_filesize, QTE_LUMP_NAME, &texture_emission, &texture_emission_bytes, static_error, sizeof (static_error)) &&
+		texture_emission && !QTE_Validate (texture_emission, texture_emission_bytes, NULL))
+	{
+		Con_Warning ("%s: damaged %s lump, giving materials' light as it is\n", mod->name, QTE_LUMP_NAME);
+		texture_emission = NULL;
+	}
 
 	mod->type = mod_brush;
 	mod->is_worldmodel = (sv.modelname[0] && !q_strcasecmp (loadname, sv.name));
@@ -3422,7 +3437,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 	Mod_LoadEdges (mod, mod_base, &header->lumps[LUMP_EDGES], bsp2);
 	Mod_LoadSurfedges (mod, mod_base, &header->lumps[LUMP_SURFEDGES]);
 	Mod_LoadEntities (mod, mod_base, &header->lumps[LUMP_ENTITIES]);
-	Mod_LoadTextures (mod, mod_base, &header->lumps[LUMP_TEXTURES], texture_names, texture_names_bytes);
+	Mod_LoadTextures (mod, mod_base, &header->lumps[LUMP_TEXTURES], texture_names, texture_names_bytes, texture_emission, texture_emission_bytes);
 	Mod_LoadLighting (mod, mod_base, &header->lumps[LUMP_LIGHTING]);
 	Mod_LoadPlanes (mod, mod_base, &header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (mod, mod_base, &header->lumps[LUMP_TEXINFO]);

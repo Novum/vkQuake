@@ -1,6 +1,9 @@
 /* Interactive perspective and orthographic editor views. Include after quakedef.h. */
 #ifndef QUAKE_EDITOR_UI_H
 #define QUAKE_EDITOR_UI_H
+
+/* The numbers of a face's alignment: shift X and Y, scale X and Y, rotation, emission. */
+#define EDITOR_UI_ALIGNMENT_VALUES 6
 #include <stdint.h>
 #include "editor_map.h"
 #include "editor_actions.h"
@@ -144,18 +147,20 @@ typedef struct
 	void *(*material_picture) (void *context, const char *name, int *tile_width, int *tile_height);
 	/* How a face's material is laid on it: a shift across and down in
 	 * texels, the length of a texel across and down in units, and a turn in
-	 * degrees, as EditorMaterials_WorldUV takes them. Reading one says
-	 * whether the face has such a thing at all; setting one and fitting the
-	 * picture to the face are each one undoable step. All optional. */
-	qboolean (*sector_face_alignment) (void *context, int sector, int face, double alignment[5]);
-	qboolean (*sector_set_face_alignment) (void *context, int sector, int face, const double alignment[5]);
+	 * degrees, as EditorMaterials_WorldUV takes them; then the multiple of
+	 * its material's light the face gives (EDITOR_UI_ALIGNMENT_VALUES in
+	 * all). Reading one says whether the face has numbers other than the
+	 * defaults, its light included; setting one and fitting the picture to the face are each one
+	 * undoable step, and fitting keeps the face's light. All optional. */
+	qboolean (*sector_face_alignment) (void *context, int sector, int face, double alignment[EDITOR_UI_ALIGNMENT_VALUES]);
+	qboolean (*sector_set_face_alignment) (void *context, int sector, int face, const double alignment[EDITOR_UI_ALIGNMENT_VALUES]);
 	qboolean (*sector_fit_face) (void *context, int sector, int face);
 	/* A sector edge between two vertices: whether it is kept hard when world
 	 * normals are smoothed, and marking chosen edges. */
 	qboolean (*sector_edge_sharp) (void *context, int sector, int face, int edge);
 	qboolean (*sector_set_edges_sharp) (void *context, const int *sectors, const int *faces, const int *edges, int count, qboolean sharp);
 	/* The same for every chosen face, as one undo step. */
-	qboolean (*sector_set_faces_alignment) (void *context, const int *sectors, const int *faces, int count, const double alignment[5]);
+	qboolean (*sector_set_faces_alignment) (void *context, const int *sectors, const int *faces, int count, const double alignment[EDITOR_UI_ALIGNMENT_VALUES]);
 	qboolean (*sector_fit_faces) (void *context, const int *sectors, const int *faces, int count);
 	/* Documents, for the File commands. A map name is letters, digits, '_'
 	 * and '-'. All optional; a command that needs a missing one does nothing. */
@@ -228,13 +233,14 @@ qboolean EditorUI_RunActionAt (const editor_action_t *action, int x, int y);
 qboolean EditorUI_CanApplyMaterial (void);
 qboolean EditorUI_ApplyMaterial (void);
 /* How the material is laid on the face chosen with the face tool: a shift
- * across and down, a scale across and down, and a turn in degrees. Reading
- * gives no shift, a scale of one and no turn for a face that has none, and
- * is false with no face chosen. Setting and fitting are false, with the
+ * across and down, a scale across and down, a turn in degrees, and the
+ * multiple of its material's light the face gives. Reading gives no shift,
+ * a scale of one, no turn and a multiple of one for a face that has none,
+ * and is false with no face chosen. Setting and fitting are false, with the
  * reason in the status line, when the document refuses. */
 qboolean EditorUI_CanAlignFace (void);
-qboolean EditorUI_FaceAlignment (double alignment[5]);
-qboolean EditorUI_SetFaceAlignment (const double alignment[5]);
+qboolean EditorUI_FaceAlignment (double alignment[EDITOR_UI_ALIGNMENT_VALUES]);
+qboolean EditorUI_SetFaceAlignment (const double alignment[EDITOR_UI_ALIGNMENT_VALUES]);
 qboolean EditorUI_CanFitFace (void);
 qboolean EditorUI_FitFace (void);
 /* The scene viewport in window pixels, {x, y, width, height}, clamped to the

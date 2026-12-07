@@ -180,9 +180,47 @@ static void diagonal_first_edge(void)
 	}
 }
 
+/* A face a map gives a multiple of its material's light carries it in its
+ * record's emission[3]. How much a surface gives is bounded, and a large
+ * panel is at the bound already; the multiple applies after it, so that it
+ * tells there too. A small face below the bound gives the multiple too. */
+static void emission_multiple(void)
+{
+	rc_scene_triangle_t triangles[8]; memset(triangles,0,sizeof(triangles));
+	/* Two panels 160 by 96, then two faces 16 by 16; the second of each pair gives four times the light. */
+	const float size[2][2]={{160,96},{16,16}};
+	for(int f=0;f<4;++f) {
+		const float x=(float)f*200, w=size[f/2][0], h=size[f/2][1];
+		const float corner[4][3]={{x,0,0},{x+w,0,0},{x+w,h,0},{x,h,0}};
+		const int index[2][3]={{0,1,2},{0,2,3}};
+		for(int t=0;t<2;++t) {
+			rc_scene_triangle_t *tri=&triangles[f*2+t];
+			tri->metadata[0]=(uint32_t)(f&1); tri->metadata[2]=(uint32_t)f;
+			for(int p=0;p<3;++p) for(int c=0;c<3;++c) tri->position[p][c]=corner[index[t][p]][c];
+		}
+	}
+	rc_scene_t scene={.triangles=triangles,.triangle_count=8};
+	radiance_material_t materials[2]={0};
+	for(int m=0;m<2;++m) {for(int c=0;c<3;++c) materials[m].emission[c]=1; materials[m].emission[3]=m?4.0f:1.0f;}
+	uint8_t pixel[4]={0};
+	radiance_material_atlas_t atlas={.materials=materials,.material_count=2,.rgba=pixel,.bytes=4,.width=1,.height=1,.layers=1};
+	radiance_light_t lights[4]; radiance_emissive_stats_t stats; bool changed; float camera[3]={0};
+	assert(Radiance_BuildEmissiveLights(&scene,&atlas,camera,lights,4,&stats,&changed));
+	assert(stats.emitted_lights==4);
+	float given[4]={0};
+	for(int i=0;i<4;++i) {
+		const int f=(int)(lights[i].position_radius[0]/200.0f);
+		assert(f>=0 && f<4 && fabsf(lights[i].color_intensity[0]-1)<1e-6f);
+		given[f]=lights[i].color_intensity[3];
+	}
+	assert(fabsf(given[0]-4)<1e-4f && fabsf(given[1]-16)<1e-4f);
+	assert(fabsf(given[2]-1)<1e-4f && fabsf(given[3]-4)<1e-4f);
+}
+
 int main(void)
 {
 	diagonal_first_edge();
+	emission_multiple();
 	constant_emission();
 	persistent_material_dependencies();
 	dynamic_line_emitters();

@@ -3,6 +3,7 @@
 #include "texture_names.h"
 #include "static_models.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,11 +170,53 @@ static void test_safe_path (void)
 	control[6] = 32; assert (QTN_SafePath (control));
 }
 
+/* The multipliers of the textures that give a multiple of their material's light. */
+static void test_emission (void)
+{
+	const qte_entry_t entries[] = {{"light~1a2b", 2.0f}, {"*lava1~0042", 0.5f}, {"stone1", 1.0f / 256}};
+	uint8_t *lump = NULL;
+	size_t	 bytes = 0, count = 0;
+	float	 scale = 0;
+	assert (QTE_Encode (entries, 3, &lump, &bytes) && lump && bytes == 8 + 3 * 5 + 10 + 11 + 6);
+	assert (QTE_Validate (lump, bytes, &count) && count == 3);
+	assert (QTE_Lookup (lump, bytes, "light~1a2b", &scale) && scale == 2.0f);
+	assert (QTE_Lookup (lump, bytes, "*lava1~0042", &scale) && scale == 0.5f);
+	assert (QTE_Lookup (lump, bytes, "stone1", &scale) && scale == 1.0f / 256);
+	scale = 7;
+	assert (!QTE_Lookup (lump, bytes, "light", &scale) && !QTE_Lookup (lump, bytes, "light~1a2b0", &scale) && scale == 7);
+	/* A damaged lump is refused whole: cut short, with bytes after its last entry, or with a version it does not know. */
+	assert (!QTE_Validate (lump, bytes - 1, NULL) && !QTE_Lookup (lump, bytes - 1, "light~1a2b", &scale));
+	uint8_t *longer = malloc (bytes + 1);
+	assert (longer);
+	memcpy (longer, lump, bytes); longer[bytes] = 0;
+	assert (!QTE_Validate (longer, bytes + 1, NULL));
+	memcpy (longer, lump, bytes); longer[0] = 2;
+	assert (!QTE_Validate (longer, bytes, NULL));
+	/* A multiplier that is not a number, none, less than none or too large is refused, written or read. */
+	const float wrong[] = {0, -1, QTE_SCALE_MAX * 2, NAN, INFINITY};
+	for (size_t i = 0; i < sizeof (wrong) / sizeof (wrong[0]); ++i)
+	{
+		const qte_entry_t bad = {"light", wrong[i]};
+		uint8_t *none = NULL;
+		size_t	 none_bytes = 0;
+		assert (!QTE_Encode (&bad, 1, &none, &none_bytes) && !none);
+		memcpy (longer, lump, bytes);
+		memcpy (longer + 8 + 1 + 10, &wrong[i], 4); /* the first entry's multiplier, little endian on this machine */
+		assert (!QTE_Validate (longer, bytes, NULL));
+	}
+	const qte_entry_t unnamed = {"", 1}, overlong = {"abcdefghijklmnop", 1};
+	assert (!QTE_Encode (&unnamed, 1, &lump, &bytes) && !QTE_Encode (&overlong, 1, &lump, &bytes));
+	free (longer); free (lump);
+	/* None is nothing to write. */
+	assert (QTE_Encode (NULL, 0, &lump, &bytes) && !lump && !bytes);
+}
+
 int main (void)
 {
 	test_assign ();
 	test_lump ();
 	test_safe_path ();
+	test_emission ();
 	puts ("texture name tests passed");
 	return 0;
 }

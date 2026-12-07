@@ -1464,7 +1464,7 @@ void R_DrawTextureChains_Multitexture (cb_context_t *cbx, qmodel_t *model, entit
 
 		texture_t	*texture = R_TextureAnimation (t, ent_frame);
 		gltexture_t *gl_texture = texture->gltexture;
-		cbx->openpbr_set = OpenPBR_TextureSet (r_lightmap_cheatsafe ? NULL : gl_texture);
+		cbx->openpbr_set = OpenPBR_TextureSetScaled (r_lightmap_cheatsafe ? NULL : gl_texture, Mod_TextureEmissionScale (texture));
 		if (cbx->receiver_world_capture)
 		{
 			cbx->receiver_diffuse = r_lightmap_cheatsafe ? greytexture->descriptor_set : gl_texture->descriptor_set;

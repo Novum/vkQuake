@@ -68,6 +68,32 @@ All integers are little endian. Names are not terminated.
 `Quake/texture_names.c` reads and writes the lump and has no engine
 dependencies; `tests/texture_names_test.c` covers it.
 
+## Faces that give a multiple of their light
+
+A face can give a multiple of its material's own light (its
+`emission_luminance`). The compiler keeps faces apart only by their texture,
+so such a face is compiled under a stand-in of its own, chosen for the
+material's name with `@` and the multiple after it: a lamp panel at four
+times its light gets the stand-in for `lamp_panel@4`, as any long name does,
+beside the plain `lamp_panel`. `Q_TEXTURE_NAMES` gives that stand-in the material's own full
+name, so the same image and material files are found for it, and a second
+lump, `Q_TEXTURE_EMISSION`, gives its multiple. A texture that lump does not
+name gives its material's light as it is.
+
+| Bytes | Field |
+| --- | --- |
+| 4 | version, 1 |
+| 4 | number of entries |
+| | then, for each entry: |
+| 1 | length of the short name, 1 to 15 |
+| *n* | the short name, as in the BSP's texture lump |
+| 4 | the multiple, a 32-bit float, more than 0 and at most 65536 |
+
+The engine draws such a face with a copy of its material whose
+`emission_luminance` is multiplied, and Radiance and the lens flares take the
+multiple too. A map whose lump is damaged still loads, with every face giving
+its material's light as it is.
+
 ## From the editor
 
 A playtest from the [map editor](map-editor.md) writes the lump itself. The

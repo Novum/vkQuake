@@ -1730,15 +1730,15 @@ qboolean EditorUI_CanAlignFace (void)
 	if (!EditorUI_FaceSelected (NULL) || !ui.api.sector_face_alignment) return false;
 	return ui.api.sector_set_faces_alignment != NULL || (ui.selected_face_count == 1 && ui.api.sector_set_face_alignment != NULL);
 }
-qboolean EditorUI_FaceAlignment (double alignment[5])
+qboolean EditorUI_FaceAlignment (double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
-	alignment[0] = alignment[1] = alignment[4] = 0; alignment[2] = alignment[3] = 1;
+	alignment[0] = alignment[1] = alignment[4] = 0; alignment[2] = alignment[3] = alignment[5] = 1;
 	if (!EditorUI_CanAlignFace ()) return false;
-	double laid[5];
+	double laid[EDITOR_UI_ALIGNMENT_VALUES];
 	if (ui.api.sector_face_alignment (ui.api.context, EditorUI_Selected (), ui.sector_face, laid)) memcpy (alignment, laid, sizeof (laid));
 	return true;
 }
-qboolean EditorUI_SetFaceAlignment (const double alignment[5])
+qboolean EditorUI_SetFaceAlignment (const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	if (!EditorUI_CanAlignFace () || EditorUI_DragInProgress ()) return false;
 	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
@@ -3793,7 +3793,7 @@ static void Editor3D_Texture (editor3d_polygon_t *poly, int sector, int source, 
 		for (int axis = 0; axis < 3; ++axis) origin[axis] = (mins[axis] + maxs[axis]) * 0.5f;
 		if (EditorUI_MovesWithDrag (EDITOR_ITEM_VOLUME, sector) && EditorUI_MoveDelta (moved)) VectorAdd (origin, moved, origin);
 	}
-	double alignment[5];
+	double alignment[EDITOR_UI_ALIGNMENT_VALUES];
 	const qboolean aligned = ui.api.sector_face_alignment && ui.api.sector_face_alignment (ui.api.context, sector, source, alignment);
 	vec3_t e1, e2, normal;
 	VectorSubtract (verts[1], verts[0], e1); VectorSubtract (verts[2], verts[0], e2); CrossProduct (e1, e2, normal);

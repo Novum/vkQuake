@@ -72,6 +72,9 @@ static struct
 	 * attach to the compiled map once the compiler has finished. */
 	uint8_t *texture_name_lump;
 	size_t texture_name_lump_bytes;
+	/* How much of its material's light each stand-in of a lit face gives. */
+	uint8_t *texture_emission_lump;
+	size_t texture_emission_lump_bytes;
 	/* World-space edge pairs kept hard for smooth world normals. */
 	uint8_t *sharp_edge_lump;
 	size_t sharp_edge_lump_bytes;
@@ -1608,6 +1611,7 @@ static void Editor_DropBuildExtras (void)
 {
 	free (editor.static_model_lump); editor.static_model_lump = NULL; editor.static_model_lump_bytes = 0;
 	free (editor.texture_name_lump); editor.texture_name_lump = NULL; editor.texture_name_lump_bytes = 0;
+	free (editor.texture_emission_lump); editor.texture_emission_lump = NULL; editor.texture_emission_lump_bytes = 0;
 	free (editor.sharp_edge_lump); editor.sharp_edge_lump = NULL; editor.sharp_edge_lump_bytes = 0;
 	if (*editor.texture_wad_path) { Sys_remove (editor.texture_wad_path); editor.texture_wad_path[0] = 0; }
 }
@@ -1631,25 +1635,61 @@ static qboolean Editor_AbsolutePath (const char *path, char *out, size_t out_siz
 	for (char *p = out; *p; ++p) if (*p == '\\') *p = '/';
 	return true;
 }
+/* A material and a multiple of its light that faces of the map give. */
+typedef struct
+{
+	size_t material; /* index in the document's materials */
+	float  scale;
+} editor_lit_variant_t;
+static size_t Editor_MaterialIndex (const editor_sector_map_t *map, const char *material)
+{
+	for (size_t i = 0; i < map->num_materials; ++i) if (map->materials[i] == material) return i;
+	return map->num_materials;
+}
+static size_t Editor_FindVariant (const editor_lit_variant_t *variants, size_t count, size_t material, float scale)
+{
+	for (size_t k = 0; k < count; ++k) if (variants[k].material == material && variants[k].scale == scale) return k;
+	return count;
+}
 /* Prepare a copy of the document's materials for the compiler, which knows
  * textures by names of 15 characters and reads them from WAD files: every
  * material gets its compiled name, those that are image files are written
  * to a WAD of the build's own (generated, empty if there are none), and
  * wads lists the WAD files the others are in. The compiler prefers the
- * last file in its list that has a texture. */
+ * last file in its list that has a texture. A face that gives a multiple of
+ * its material's light is compiled under a texture of its own, a copy of
+ * the material's picture, so that the compiler keeps it apart; the
+ * Q_TEXTURE_EMISSION lump says how much light each such texture gives. */
 static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, size_t wads_size, char *generated, size_t generated_size,
 	char *error, size_t error_size)
 {
 	const editor_materials_t *library = EditorMaterialAssets_Library ();
 	const size_t count = staged->num_materials;
-	qtn_entry_t *entries = count ? calloc (count, sizeof (*entries)) : NULL;
-	const char **stand_ins = count ? calloc (count, sizeof (*stand_ins)) : NULL;
-	editor_wad_texture_t *textures = count ? calloc (count, sizeof (*textures)) : NULL;
-	uint8_t **pictures = count ? calloc (count, sizeof (*pictures)) : NULL, *wad = NULL, palette[768];
+	size_t nfaces = 0, nvariants = 0;
+	for (size_t s = 0; s < staged->num_sectors; ++s) nfaces += staged->sectors[s].num_faces;
+	editor_lit_variant_t *variants = nfaces ? calloc (nfaces, sizeof (*variants)) : NULL;
+	for (size_t s = 0; variants && s < staged->num_sectors; ++s)
+		for (size_t f = 0; f < staged->sectors[s].num_faces; ++f)
+		{
+			const editor_sector_face_t *face = &staged->sectors[s].faces[f];
+			const double emission = EditorSector_FaceEmission (face);
+			const size_t material = Editor_MaterialIndex (staged, face->material);
+			if (emission == 1 || material == count) continue;
+			if (Editor_FindVariant (variants, nvariants, material, (float)emission) == nvariants)
+				variants[nvariants++] = (editor_lit_variant_t){material, (float)emission};
+		}
+	const size_t total = count + nvariants;
+	qtn_entry_t *entries = total ? calloc (total, sizeof (*entries)) : NULL;
+	const char **stand_ins = total ? calloc (total, sizeof (*stand_ins)) : NULL, **names = total ? calloc (total, sizeof (*names)) : NULL;
+	char (*variant_names)[QTN_FULL_MAX] = nvariants ? calloc (nvariants, sizeof (*variant_names)) : NULL;
+	qte_entry_t *lit = nvariants ? calloc (nvariants, sizeof (*lit)) : NULL;
+	editor_wad_texture_t *textures = total ? calloc (total, sizeof (*textures)) : NULL;
+	uint8_t **pictures = total ? calloc (total, sizeof (*pictures)) : NULL, *wad = NULL, palette[768];
 	size_t ntextures = 0, wad_bytes = 0;
 	qboolean ok = false;
 	*wads = *generated = 0;
-	if (count && (!entries || !stand_ins || !textures || !pictures)) { q_strlcpy (error, "Out of memory preparing materials", error_size); goto done; }
+	if ((nfaces && !variants) || (total && (!entries || !stand_ins || !names || !textures || !pictures)) || (nvariants && (!variant_names || !lit)))
+	{ q_strlcpy (error, "Out of memory preparing materials", error_size); goto done; }
 	/* A document written by hand may have what the editor refuses to apply.
 	 * A liquid on a prop is valid; only a world sector would leak. */
 	for (size_t s = 0; s < staged->num_sectors; ++s)
@@ -1660,21 +1700,46 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 					staged->sectors[s].faces[f].material);
 				goto done;
 			}
-	if (!QTN_Assign ((const char *const *)staged->materials, count, entries)) { q_strlcpy (error, "Could not name the map's materials for the compiler", error_size); goto done; }
+	/* A lit face's texture is named for the stand-in choice as the material
+	 * and its multiple, so that it is unlike every other; its full name is
+	 * then the material's own, which is what the game looks for. */
+	for (size_t i = 0; i < count; ++i) names[i] = staged->materials[i];
+	for (size_t k = 0; k < nvariants; ++k)
+	{
+		const char *material = staged->materials[variants[k].material];
+		if (q_snprintf (variant_names[k], sizeof (variant_names[k]), "%s@%.9g", material, variants[k].scale) >= (int)sizeof (variant_names[k]))
+		{ q_snprintf (error, error_size, "%s has too long a name for a face to give a multiple of its light", material); goto done; }
+		names[count + k] = variant_names[k];
+	}
+	if (!QTN_Assign (names, total, entries)) { q_strlcpy (error, "Could not name the map's materials for the compiler", error_size); goto done; }
+	for (size_t k = 0; k < nvariants; ++k)
+	{
+		q_strlcpy (entries[count + k].full_name, staged->materials[variants[k].material], sizeof (entries[count + k].full_name));
+		q_strlcpy (lit[k].short_name, entries[count + k].short_name, sizeof (lit[k].short_name));
+		lit[k].scale = variants[k].scale;
+	}
 	/* Every stand-in becomes one of the copy's names before any face is
 	 * repointed: adding a name never moves the others. */
-	for (size_t i = 0; i < count; ++i)
+	for (size_t i = 0; i < total; ++i)
 		if (!(stand_ins[i] = EditorSector_Material (staged, entries[i].short_name))) { q_strlcpy (error, "Out of memory preparing materials", error_size); goto done; }
 	for (size_t s = 0; s < staged->num_sectors; ++s)
 		for (size_t f = 0; f < staged->sectors[s].num_faces; ++f)
-			for (size_t i = 0; i < count; ++i)
-				if (staged->sectors[s].faces[f].material == staged->materials[i]) { staged->sectors[s].faces[f].material = stand_ins[i]; break; }
+		{
+			editor_sector_face_t *face = &staged->sectors[s].faces[f];
+			const size_t i = Editor_MaterialIndex (staged, face->material);
+			if (i >= count) continue;
+			const double emission = EditorSector_FaceEmission (face);
+			const size_t k = emission == 1 ? nvariants : Editor_FindVariant (variants, nvariants, i, (float)emission);
+			face->material = k < nvariants ? stand_ins[count + k] : stand_ins[i];
+		}
 	EditorMaterialAssets_Palette (palette);
-	for (size_t i = 0; i < count; ++i)
+	for (size_t i = 0; i < total; ++i)
 	{
 		const editor_material_t *material = EditorMaterials_Find (library, entries[i].full_name);
 		if (!material) continue;
-		if (!(material->sources & EDITOR_MATERIAL_IMAGE) && (material->sources & EDITOR_MATERIAL_WAD))
+		/* A lit face's copy is always written: its name is in no WAD. */
+		const qboolean variant = i >= count;
+		if (!variant && !(material->sources & EDITOR_MATERIAL_IMAGE) && (material->sources & EDITOR_MATERIAL_WAD))
 		{
 			/* Already a WAD texture: the compiler reads that WAD itself. */
 			char where[MAX_OSPATH];
@@ -1689,18 +1754,20 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 		{ Con_Printf ("Editor: could not read %s; the map will have no texture for it\n", material->name); continue; }
 		q_strlcpy (texture->name, entries[i].short_name, sizeof (texture->name));
 		texture->rgba = pictures[ntextures];
-		if ((material->sources & EDITOR_MATERIAL_BSP) && texture->width >= 16 && texture->height >= 16 &&
+		const qboolean own_size = (material->sources & EDITOR_MATERIAL_BSP) ||
+			(variant && !(material->sources & EDITOR_MATERIAL_IMAGE) && (material->sources & EDITOR_MATERIAL_WAD));
+		if (own_size && texture->width >= 16 && texture->height >= 16 &&
 			texture->width <= 4096 && texture->height <= 4096 && !(texture->width % 16) && !(texture->height % 16))
 		{
-			/* A map's texture was compiled at its own size; keep it so that
-			 * the face alignment the editor showed stays true. */
+			/* A map's texture was compiled at its own size, as is a WAD's;
+			 * keep it so that the face alignment the editor showed stays true. */
 			texture->tile_width = texture->width; texture->tile_height = texture->height;
 		}
 		else EditorMaterials_TileSize (texture->width, texture->height, &texture->tile_width, &texture->tile_height);
 		++ntextures;
 	}
 	/* The game is told each material's name as its files are spelled. */
-	for (size_t i = 0; i < count; ++i)
+	for (size_t i = 0; i < total; ++i)
 	{
 		const editor_material_t *material = EditorMaterials_Find (library, entries[i].full_name);
 		if (material) EditorMaterials_GameName (material, entries[i].full_name);
@@ -1722,12 +1789,14 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 		if (!written || !Editor_AbsolutePath (path, generated, generated_size))
 		{ q_strlcpy (error, "Could not write the map's textures for the compiler", error_size); goto done; }
 	}
-	if (!QTN_Encode (entries, count, &editor.texture_name_lump, &editor.texture_name_lump_bytes))
+	if (!QTN_Encode (entries, total, &editor.texture_name_lump, &editor.texture_name_lump_bytes) ||
+		!QTE_Encode (lit, nvariants, &editor.texture_emission_lump, &editor.texture_emission_lump_bytes))
 	{ q_strlcpy (error, "Out of memory preparing materials", error_size); goto done; }
 	ok = true;
 done:
-	for (size_t i = 0; pictures && i < count; ++i) free (pictures[i]);
-	free (pictures); free (textures); free (stand_ins); free (entries); free (wad);
+	for (size_t i = 0; pictures && i < total; ++i) free (pictures[i]);
+	free (pictures); free (textures); free (stand_ins); free (names); free (entries); free (wad);
+	free (variant_names); free (lit); free (variants);
 	return ok;
 }
 /* A sector document as the compiler's brushes, with its materials staged. */
@@ -2164,29 +2233,39 @@ static qboolean Editor_ValidFace (int sector, int face)
 	return editor.sector_mode && sector >= 0 && (size_t)sector < editor.sectors.num_sectors && face >= 0 &&
 		(size_t)face < editor.sectors.sectors[sector].num_faces;
 }
-static qboolean Editor_SectorFaceAlignment (void *ctx, int sector, int face, double alignment[5])
+static qboolean Editor_SectorFaceAlignment (void *ctx, int sector, int face, double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	(void)ctx;
-	editor_sector_alignment_t laid = {{0, 0}, {1, 1}, 0};
-	const qboolean any = Editor_ValidFace (sector, face) && EditorSector_FaceAlignment (&editor.sectors.sectors[sector].faces[face], &laid);
+	editor_sector_alignment_t laid = {{0, 0}, {1, 1}, 0, 1};
+	if (!Editor_ValidFace (sector, face)) return false;
+	/* A face whose picture is laid as by default still has numbers of its
+	 * own when it gives more or less light than its material. */
+	const qboolean any = EditorSector_FaceAlignment (&editor.sectors.sectors[sector].faces[face], &laid) || laid.emission != 1;
 	alignment[0] = laid.shift[0]; alignment[1] = laid.shift[1]; alignment[2] = laid.scale[0]; alignment[3] = laid.scale[1]; alignment[4] = laid.rotation;
+	alignment[5] = laid.emission;
 	return any;
 }
-static qboolean Editor_AlignFace (int sector, int face, const double alignment[5], const char *done)
+/* The dialog's numbers as the document has them. */
+static editor_sector_alignment_t Editor_Laid (const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
+{
+	const editor_sector_alignment_t laid = {{alignment[0], alignment[1]}, {alignment[2], alignment[3]}, alignment[4], alignment[5]};
+	return laid;
+}
+static qboolean Editor_AlignFace (int sector, int face, const double alignment[EDITOR_UI_ALIGNMENT_VALUES], const char *done)
 {
 	if (!Editor_ValidFace (sector, face)) return false;
-	const editor_sector_alignment_t laid = {{alignment[0], alignment[1]}, {alignment[2], alignment[3]}, alignment[4]};
+	const editor_sector_alignment_t laid = Editor_Laid (alignment);
 	editor_sector_map_t next; char error[256] = "";
 	if (!Editor_CloneSector (&next)) return false;
 	if (!EditorSector_SetFaceAlignment (&next, (size_t)sector, (size_t)face, &laid, error, sizeof (error)))
 	{ EditorSector_Free (&next); Editor_Status (*error ? error : "Could not align the material"); return false; }
 	Editor_CommitSector (&next); Editor_Status (done); return true;
 }
-static qboolean Editor_SectorSetFaceAlignment (void *ctx, int sector, int face, const double alignment[5])
+static qboolean Editor_SectorSetFaceAlignment (void *ctx, int sector, int face, const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 { (void)ctx; return Editor_AlignFace (sector, face, alignment, "Material alignment changed"); }
-/* How one whole picture lies over a face. The picture's size has to be
- * known, so it is read now if it has not been. */
-static qboolean Editor_FaceFitAlignment (int sector, int face, double alignment[5])
+/* How one whole picture lies over a face, with the face's light as it is.
+ * The picture's size has to be known, so it is read now if it has not been. */
+static qboolean Editor_FaceFitAlignment (int sector, int face, double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	if (!Editor_ValidFace (sector, face)) return false;
 	const editor_sector_t *owner = &editor.sectors.sectors[sector];
@@ -2224,12 +2303,13 @@ static qboolean Editor_FaceFitAlignment (int sector, int face, double alignment[
 		normal[2] += edges[0][0] * edges[1][1] - edges[0][1] * edges[1][0];
 	}
 	EditorMaterials_FitAlignment (normal, (const float (*)[3])points, source->num_vertices, tile[0], tile[1], alignment);
+	alignment[5] = EditorSector_FaceEmission (source);
 	return true;
 }
 static qboolean Editor_SectorFitFace (void *ctx, int sector, int face)
 {
 	(void)ctx;
-	double alignment[5];
+	double alignment[EDITOR_UI_ALIGNMENT_VALUES];
 	if (!Editor_FaceFitAlignment (sector, face, alignment)) return false;
 	return Editor_AlignFace (sector, face, alignment, "Material fitted to the face");
 }
@@ -2259,13 +2339,13 @@ static qboolean Editor_SectorSetEdgesSharp (void *ctx, const int *sectors, const
 	}
 	Editor_CommitSector (&next); Editor_Status (sharp ? "Edge kept sharp" : "Edge smoothed"); return true;
 }
-static qboolean Editor_SectorSetFacesAlignment (void *ctx, const int *sectors, const int *faces, int count, const double alignment[5])
+static qboolean Editor_SectorSetFacesAlignment (void *ctx, const int *sectors, const int *faces, int count, const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	(void)ctx;
 	if (!sectors || !faces || count < 1) return false;
 	editor_sector_map_t next; char error[256] = "";
 	if (!Editor_CloneSector (&next)) return false;
-	const editor_sector_alignment_t laid = {{alignment[0], alignment[1]}, {alignment[2], alignment[3]}, alignment[4]};
+	const editor_sector_alignment_t laid = Editor_Laid (alignment);
 	for (int i = 0; i < count; ++i)
 		if (!Editor_ValidFace (sectors[i], faces[i]) ||
 			!EditorSector_SetFaceAlignment (&next, (size_t)sectors[i], (size_t)faces[i], &laid, error, sizeof (error)))
@@ -2280,10 +2360,10 @@ static qboolean Editor_SectorFitFaces (void *ctx, const int *sectors, const int 
 	if (!Editor_CloneSector (&next)) return false;
 	for (int i = 0; i < count; ++i)
 	{
-		double alignment[5];
+		double alignment[EDITOR_UI_ALIGNMENT_VALUES];
 		if (!Editor_FaceFitAlignment (sectors[i], faces[i], alignment))
 		{ EditorSector_Free (&next); return false; }
-		const editor_sector_alignment_t laid = {{alignment[0], alignment[1]}, {alignment[2], alignment[3]}, alignment[4]};
+		const editor_sector_alignment_t laid = Editor_Laid (alignment);
 		if (!EditorSector_SetFaceAlignment (&next, (size_t)sectors[i], (size_t)faces[i], &laid, error, sizeof (error)))
 		{ EditorSector_Free (&next); Editor_Status (*error ? error : "Could not fit the material to the face"); return false; }
 	}
@@ -2648,6 +2728,13 @@ void Editor_Frame (void)
 		{
 			Sys_remove (editor.source_path); Sys_remove (editor.bsp_path); Editor_DropBuildExtras ();
 			Editor_Status (*error ? error : "Could not attach texture names"); return;
+		}
+		/* How much light the stand-ins of lit faces give. */
+		if (editor.texture_emission_lump_bytes &&
+			!EditorStaticModels_AttachNamed (editor.bsp_path, QTE_LUMP_NAME, editor.texture_emission_lump, editor.texture_emission_lump_bytes, error, sizeof (error)))
+		{
+			Sys_remove (editor.source_path); Sys_remove (editor.bsp_path); Editor_DropBuildExtras ();
+			Editor_Status (*error ? error : "Could not attach texture light"); return;
 		}
 		if (editor.sharp_edge_lump_bytes &&
 			!EditorStaticModels_AttachNamed (editor.bsp_path, "Q_SHARP_EDGES", editor.sharp_edge_lump, editor.sharp_edge_lump_bytes, error, sizeof (error)))

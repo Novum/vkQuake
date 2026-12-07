@@ -256,25 +256,27 @@ static void *MaterialPicture (void *ctx, const char *name, int *tile_width, int 
 }
 /* How each face's material is laid. The document refuses a scale past its
  * limit, with a reason, and anything at all when told to. */
-static double	face_alignments[MAX_ITEMS][6][5];
+static double	face_alignments[MAX_ITEMS][6][EDITOR_UI_ALIGNMENT_VALUES];
 static int		alignment_sets, fits;
 static qboolean reject_alignment;
 static const char *alignment_refusal = "Material alignment is out of range";
-static qboolean FaceAlignment (void *ctx, int sector, int face, double alignment[5])
+static const char *emission_refusal = "Emission must be a multiplier from 0.00390625 to 256";
+static qboolean FaceAlignment (void *ctx, int sector, int face, double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	(void)ctx;
-	static const double none[5] = {0, 0, 1, 1, 0}, nonsense[5] = {7, 7, 7, 7, 7};
+	static const double none[EDITOR_UI_ALIGNMENT_VALUES] = {0, 0, 1, 1, 0, 1}, nonsense[EDITOR_UI_ALIGNMENT_VALUES] = {7, 7, 7, 7, 7, 7};
 	/* A face that has none answers no, and what it leaves behind means nothing. */
 	memcpy (alignment, nonsense, sizeof (nonsense));
 	if (sector < 0 || sector >= box_count || face < 0 || face >= 6 || !memcmp (face_alignments[sector][face], none, sizeof (none))) return false;
 	memcpy (alignment, face_alignments[sector][face], sizeof (none));
 	return true;
 }
-static qboolean SetFaceAlignment (void *ctx, int sector, int face, const double alignment[5])
+static qboolean SetFaceAlignment (void *ctx, int sector, int face, const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	(void)ctx;
 	if (reject_alignment) return false;
 	if (fabs (alignment[2]) > 256 || fabs (alignment[3]) > 256) { session_status = alignment_refusal; return false; }
+	if (!(alignment[5] >= 1.0 / 256 && alignment[5] <= 256)) { session_status = emission_refusal; return false; }
 	memcpy (face_alignments[sector][face], alignment, sizeof (face_alignments[0][0])); ++alignment_sets; return true;
 }
 static qboolean FitFace (void *ctx, int sector, int face)
@@ -282,6 +284,7 @@ static qboolean FitFace (void *ctx, int sector, int face)
 	(void)ctx;
 	static const double fitted[5] = {16, 0, 2, 0.5, 0};
 	if (reject_alignment) return false;
+	/* Fitting lays the material; the face's light stays as it was. */
 	memcpy (face_alignments[sector][face], fitted, sizeof (fitted)); ++fits; return true;
 }
 static qboolean SectorMode (void *ctx) { (void)ctx; return sector_document; }
@@ -425,7 +428,7 @@ static void Scene (qboolean with_set)
 	memset (prop_types, 0, sizeof (prop_types));
 	api.sector_face_alignment = FaceAlignment; api.sector_set_face_alignment = SetFaceAlignment; api.sector_fit_face = FitFace;
 	for (int sector = 0; sector < MAX_ITEMS; ++sector)
-		for (int face = 0; face < 6; ++face) { static const double none[5] = {0, 0, 1, 1, 0}; memcpy (face_alignments[sector][face], none, sizeof (none)); }
+		for (int face = 0; face < 6; ++face) { static const double none[EDITOR_UI_ALIGNMENT_VALUES] = {0, 0, 1, 1, 0, 1}; memcpy (face_alignments[sector][face], none, sizeof (none)); }
 	alignment_sets = fits = 0; reject_alignment = false;
 	selection_applies = face_applies = face_moves = 0; applied_sector = applied_face = -1; applied_material[0] = 0; reject_apply = false;
 	FillLibrary (false); memset (thumbnail_asks, 0, sizeof (thumbnail_asks)); rescans = 0; snprintf (material_current, sizeof (material_current), "stone1");
@@ -1380,14 +1383,15 @@ static void TestTexturedView (void)
 	sector_document = true;
 }
 
-/* The texts of the alignment dialog's five fields, in order: they are drawn
+/* The texts of the alignment dialog's six fields, in order: they are drawn
  * to the right of their names. */
-static qboolean AlignmentFields (const char *shift_x, const char *shift_y, const char *scale_x, const char *scale_y, const char *rotation)
+static qboolean AlignmentFields (const char *shift_x, const char *shift_y, const char *scale_x, const char *scale_y, const char *rotation,
+	const char *emission)
 {
-	static const char *const names[5] = {"Shift X", "Shift Y", "Scale X", "Scale Y", "Rotation"};
-	const char *want[5] = {shift_x, shift_y, scale_x, scale_y, rotation};
+	static const char *const names[6] = {"Shift X", "Shift Y", "Scale X", "Scale Y", "Rotation", "Emission"};
+	const char *want[6] = {shift_x, shift_y, scale_x, scale_y, rotation, emission};
 	Frame ();
-	for (int f = 0; f < 5; ++f)
+	for (int f = 0; f < 6; ++f)
 	{
 		int x, y; qboolean found = false;
 		if (!TextAt (names[f], &x, &y)) return false;
@@ -1417,7 +1421,7 @@ static void EnterField (const char *name, const char *value)
 static void TestAlignment (void)
 {
 	const editor_action_t *align = EditorActions_Find ("face.align"), *fit = EditorActions_Find ("face.fit");
-	double got[5];
+	double got[EDITOR_UI_ALIGNMENT_VALUES];
 	Scene (true); SetBox (0, 256, -160, 0); SetBox (1, 256, 96, 0); box_count = 2; point_count = 0;
 	const vec3_t origin = {0, 0, 0}; EditorUI_Focus (origin); EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE); Mouse (640, 40);
 	int at[2] = {-1, -1};
@@ -1426,8 +1430,8 @@ static void TestAlignment (void)
 	assert (at[0] >= 0 && align && fit);
 	/* Only for a face chosen with the face tool. */
 	assert (!EditorActions_Enabled (align) && !EditorActions_Enabled (fit) && !EditorUI_CanAlignFace () && !EditorUI_CanFitFace ());
-	assert (!EditorUI_FaceAlignment (got) && got[0] == 0 && got[1] == 0 && got[2] == 1 && got[3] == 1 && got[4] == 0);
-	static const double some[5] = {1, 2, 3, 4, 5};
+	assert (!EditorUI_FaceAlignment (got) && got[0] == 0 && got[1] == 0 && got[2] == 1 && got[3] == 1 && got[4] == 0 && got[5] == 1);
+	static const double some[EDITOR_UI_ALIGNMENT_VALUES] = {1, 2, 3, 4, 5, 6};
 	assert (!EditorUI_SetFaceAlignment (some) && !EditorUI_FitFace () && !alignment_sets && !fits);
 	Click (K_CTRL, true); Key ('t'); Click (K_CTRL, false); assert (!EditorControls_BlocksEditor ());
 	Select (NULL, -1); Key ('f'); assert (!EditorActions_Enabled (align));
@@ -1438,22 +1442,22 @@ static void TestAlignment (void)
 		assert (EditorUI_SetFaceAlignment (some) && alignment_sets == 1);
 		for (int face = 0; face < 6; ++face) if (face_alignments[1][face][4] == 5) { assert (chosen < 0); chosen = face; }
 		assert (chosen >= 0 && EditorUI_FaceAlignment (got) && !memcmp (got, some, sizeof (some)));
-		static const double none[5] = {0, 0, 1, 1, 0};
+		static const double none[EDITOR_UI_ALIGNMENT_VALUES] = {0, 0, 1, 1, 0, 1};
 		assert (EditorUI_SetFaceAlignment (none) && alignment_sets == 2 && EditorUI_FaceAlignment (got) && !memcmp (got, none, sizeof (none)));
 		alignment_sets = 0;
 	}
 	/* Ctrl+T opens the dialog on the face's numbers. */
 	Click (K_CTRL, true); Key ('t'); Click (K_CTRL, false);
-	assert (EditorControls_BlocksEditor () && AlignmentFields ("0", "0", "1", "1", "0"));
+	assert (EditorControls_BlocksEditor () && AlignmentFields ("0", "0", "1", "1", "0", "1"));
 	/* A number and Enter puts it on the face; the dialog stays, showing what the face took. */
 	EnterField ("Shift X", "8"); Key (K_ENTER);
-	assert (alignment_sets == 1 && face_alignments[1][chosen][0] == 8 && EditorControls_BlocksEditor () && AlignmentFields ("8", "0", "1", "1", "0"));
+	assert (alignment_sets == 1 && face_alignments[1][chosen][0] == 8 && EditorControls_BlocksEditor () && AlignmentFields ("8", "0", "1", "1", "0", "1"));
 	EnterField ("Shift Y", "-16"); EnterField ("Scale X", "2"); EnterField ("Scale Y", "0.5"); EnterField ("Rotation", "30");
 	assert (alignment_sets == 1); /* nothing until it is asked for */
 	ClickText ("Apply", 0);
 	{
-		static const double want[5] = {8, -16, 2, 0.5, 30};
-		assert (alignment_sets == 2 && !memcmp (face_alignments[1][chosen], want, sizeof (want)) && AlignmentFields ("8", "-16", "2", "0.5", "30"));
+		static const double want[EDITOR_UI_ALIGNMENT_VALUES] = {8, -16, 2, 0.5, 30, 1};
+		assert (alignment_sets == 2 && !memcmp (face_alignments[1][chosen], want, sizeof (want)) && AlignmentFields ("8", "-16", "2", "0.5", "30", "1"));
 	}
 	/* What is not a number is said, and nothing changes. */
 	int x, y;
@@ -1469,19 +1473,28 @@ static void TestAlignment (void)
 	assert (alignment_sets == 2 && TextCount (alignment_refusal) == 2 && face_alignments[1][chosen][3] == 0.5);
 	session_status = "Ready";
 	EnterField ("Scale Y", "4"); Key (K_ENTER); Frame ();
-	assert (alignment_sets == 3 && face_alignments[1][chosen][3] == 4 && !TextAt (alignment_refusal, &x, &y) && AlignmentFields ("8", "-16", "2", "4", "30"));
+	assert (alignment_sets == 3 && face_alignments[1][chosen][3] == 4 && !TextAt (alignment_refusal, &x, &y) && AlignmentFields ("8", "-16", "2", "4", "30", "1"));
+	/* The face's light: a multiplier of its material's emission, checked like the rest. */
+	EnterField ("Emission", "bright"); Key (K_ENTER); Frame ();
+	assert (alignment_sets == 3 && TextAt ("Emission is not a number", &x, &y));
+	EnterField ("Emission", "0"); Key (K_ENTER); Frame ();
+	assert (alignment_sets == 3 && TextCount (emission_refusal) == 2 && face_alignments[1][chosen][5] == 1);
+	session_status = "Ready";
+	EnterField ("Emission", "4"); Key (K_ENTER); Frame ();
+	assert (alignment_sets == 4 && face_alignments[1][chosen][5] == 4 && face_alignments[1][chosen][3] == 4 &&
+		!TextAt (emission_refusal, &x, &y) && AlignmentFields ("8", "-16", "2", "4", "30", "4"));
 	/* A refusal without a reason gets one. */
 	reject_alignment = true; Key (K_ENTER); Frame ();
-	assert (alignment_sets == 3 && TextCount ("Could not align the material") == 2);
+	assert (alignment_sets == 4 && TextCount ("Could not align the material") == 2);
 	ClickText ("Fit", 0); Frame (); assert (!fits && TextCount ("Could not fit the material to the face") == 2);
 	reject_alignment = false;
 	/* Fit and Reset, each shown at once. */
 	ClickText ("Fit", 0);
-	assert (fits == 1 && EditorControls_BlocksEditor () && AlignmentFields ("16", "0", "2", "0.5", "0") && !TextAt ("Could not fit the material to the face", &x, &y));
+	assert (fits == 1 && EditorControls_BlocksEditor () && AlignmentFields ("16", "0", "2", "0.5", "0", "4") && !TextAt ("Could not fit the material to the face", &x, &y));
 	ClickText ("Reset", 0);
-	assert (alignment_sets == 4 && AlignmentFields ("0", "0", "1", "1", "0") && !EditorUI_FaceAlignment (got) == false);
+	assert (alignment_sets == 5 && AlignmentFields ("0", "0", "1", "1", "0", "1") && !EditorUI_FaceAlignment (got) == false);
 	{
-		static const double none[5] = {0, 0, 1, 1, 0};
+		static const double none[EDITOR_UI_ALIGNMENT_VALUES] = {0, 0, 1, 1, 0, 1};
 		assert (!memcmp (face_alignments[1][chosen], none, sizeof (none)));
 	}
 	/* While it is open no other dialog opens over it. */
@@ -1490,7 +1503,7 @@ static void TestAlignment (void)
 	EnterField ("Rotation", "steep"); Key (K_ENTER); Frame (); assert (TextCount ("Rotation is not a number") == 1);
 	ClickText ("Close", 0); assert (!EditorControls_BlocksEditor ());
 	Click (K_CTRL, true); Key ('t'); Click (K_CTRL, false); Frame ();
-	assert (EditorControls_BlocksEditor () && !TextCount ("Rotation is not a number") && AlignmentFields ("0", "0", "1", "1", "0"));
+	assert (EditorControls_BlocksEditor () && !TextCount ("Rotation is not a number") && AlignmentFields ("0", "0", "1", "1", "0", "1"));
 	ClickText ("Close", 0); assert (!EditorControls_BlocksEditor ());
 	/* Ctrl+Shift+T fits without the dialog. */
 	Click (K_CTRL, true); Click (K_SHIFT, true); Key ('t'); Click (K_SHIFT, false); Click (K_CTRL, false);

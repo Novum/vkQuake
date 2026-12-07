@@ -40,9 +40,9 @@ static struct
 	size_t		 *material_shown, material_shown_count, material_total;
 	void		**material_textures;
 	qboolean	 *material_wanted;
-	/* How the chosen face's material is laid: the five numbers of a map face. */
+	/* How the chosen face's material is laid: the five numbers of a map face, and the multiple of its material's light it gives. */
 	ui_dialog_t	  alignment;
-	ui_control_t *alignment_fields[5], *alignment_message, *alignment_fit;
+	ui_control_t *alignment_fields[EDITOR_UI_ALIGNMENT_VALUES], *alignment_message, *alignment_fit;
 } dialogs;
 /* Labels of the recent-map actions; the action registry keeps the pointers. */
 static char recent_labels[EDITOR_RECENT_SLOTS][EDITOR_NAME_MAX];
@@ -63,7 +63,7 @@ static qboolean ValidName (const char *name)
 }
 static qboolean IsOpen (const ui_dialog_t *dialog) { return dialog->popup && UI_IsVisible (dialog->popup); }
 /* One dialog at a time: a command that arrives while one is up is ignored. */
-static const char *const alignment_names[5] = {"Shift X", "Shift Y", "Scale X", "Scale Y", "Rotation"};
+static const char *const alignment_names[EDITOR_UI_ALIGNMENT_VALUES] = {"Shift X", "Shift Y", "Scale X", "Scale Y", "Rotation", "Emission"};
 static qboolean AnyOpen (void)
 {
 	return IsOpen (&dialogs.file) || IsOpen (&dialogs.confirm) || IsOpen (&dialogs.shortcuts) || IsOpen (&dialogs.materials) ||
@@ -537,9 +537,9 @@ void EditorDialogs_Materials (void)
  * became: a turn within one whole turn, a scale of nothing as one. */
 static void AlignmentShow (void)
 {
-	double alignment[5];
+	double alignment[EDITOR_UI_ALIGNMENT_VALUES];
 	EditorUI_FaceAlignment (alignment);
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < EDITOR_UI_ALIGNMENT_VALUES; ++i)
 	{
 		char text[32]; q_snprintf (text, sizeof (text), "%.9g", alignment[i]);
 		UI_SetText (dialogs.alignment_fields[i], text);
@@ -554,8 +554,8 @@ static void AlignmentDone (qboolean changed)
 static void AlignmentApply (ui_control_t *control, void *user)
 {
 	(void)control; (void)user;
-	double alignment[5];
-	for (int i = 0; i < 5; ++i)
+	double alignment[EDITOR_UI_ALIGNMENT_VALUES];
+	for (int i = 0; i < EDITOR_UI_ALIGNMENT_VALUES; ++i)
 	{
 		const char *text = UI_GetText (dialogs.alignment_fields[i]);
 		char	   *end;
@@ -574,7 +574,7 @@ static void AlignmentFit (ui_control_t *control, void *user) { (void)control; (v
 static void AlignmentReset (ui_control_t *control, void *user)
 {
 	(void)control; (void)user;
-	static const double none[5] = {0, 0, 1, 1, 0};
+	static const double none[EDITOR_UI_ALIGNMENT_VALUES] = {0, 0, 1, 1, 0, 1};
 	AlignmentDone (EditorUI_SetFaceAlignment (none));
 }
 static void AlignmentClose (ui_control_t *control, void *user) { (void)control; (void)user; UI_ClosePopup (dialogs.alignment.popup); }
@@ -673,9 +673,9 @@ qboolean EditorDialogs_Create (ui_context_t *context)
 	UI_SetPadding (wad_row, 0); UI_SetSpacing (wad_row, 6); UI_SetSpacing (dialogs.material_wad.body, 6);
 	UI_SetExpand (dialogs.material_wad_path, true, false);
 	UI_SetAction (dialogs.material_wad_path, MaterialsWadExport, NULL);
-	/* Face alignment: five numbers, each on a row of its own. */
-	if (!UI_AddDialog (UI_Root (context), "Face alignment", 340, 236, &dialogs.alignment)) return false;
-	for (int i = 0; i < 5; ++i)
+	/* Face alignment: six numbers, each on a row of its own. */
+	if (!UI_AddDialog (UI_Root (context), "Face alignment", 340, 268, &dialogs.alignment)) return false;
+	for (int i = 0; i < EDITOR_UI_ALIGNMENT_VALUES; ++i)
 	{
 		ui_control_t *row = UI_Add (dialogs.alignment.body, UI_HBOX, "");
 		ui_control_t *name = row ? UI_Add (row, UI_LABEL, alignment_names[i]) : NULL;

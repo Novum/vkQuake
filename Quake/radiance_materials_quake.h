@@ -10,6 +10,9 @@ typedef struct
 	const gltexture_t *albedo, *emission;
 	int brush_frame;
 	bool sky;
+	/* How much of its material's light it gives (texture_t emission_scale): 0 or 1 for all of it. Faces a map
+	 * gives another multiple of the same picture's light are another material. */
+	float emission_scale;
 	/* Survives compaction, so a skin keeps its atlas rectangle and ID when no
 	 * entity uses it. Excluded from material identity. */
 	bool pinned;

@@ -472,16 +472,18 @@ static qboolean CoincidentFaceVertex (void *ctx, int sector, int face, int corne
 	 * source vertex differs in double precision. */
 	return sector < 2 && corner == 0;
 }
-static qboolean FaceAlignment (void *ctx, int sector, int face, double alignment[5])
+static qboolean FaceAlignment (void *ctx, int sector, int face, double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
 	(void)ctx; (void)sector; (void)face;
-	for (int i = 0; i < 5; ++i) alignment[i] = i == 2 || i == 3 ? 1 : 0;
+	for (int i = 0; i < EDITOR_UI_ALIGNMENT_VALUES; ++i) alignment[i] = i == 2 || i == 3 || i == 5 ? 1 : 0;
 	return true;
 }
-static qboolean SetFacesAlignment (void *ctx, const int *sectors, const int *faces, int count, const double alignment[5])
+static double aligned_values[EDITOR_UI_ALIGNMENT_VALUES];
+static qboolean SetFacesAlignment (void *ctx, const int *sectors, const int *faces, int count, const double alignment[EDITOR_UI_ALIGNMENT_VALUES])
 {
-	(void)ctx; (void)alignment;
+	(void)ctx;
 	++aligned_faces; aligned_count = count;
+	memcpy (aligned_values, alignment, sizeof (aligned_values));
 	for (int i = 0; i < count && i < 8; ++i) { aligned_sectors[i] = sectors[i]; aligned_faces_ids[i] = faces[i]; }
 	return true;
 }
@@ -649,7 +651,7 @@ static void TestFaceCycling (void)
 }
 static void TestFaceAlignmentMulti (void)
 {
-	const double alignment[5] = {2, -4, 3, 0.5, 30};
+	const double alignment[EDITOR_UI_ALIGNMENT_VALUES] = {2, -4, 3, 0.5, 30, 4};
 	sector_document = true; coincident_faces = false; crossing_faces = false;
 	clipping_face = false; outline_fixture = 2; snap_scene = false; coincident_preview_scene = false; count = 2;
 	EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE);
@@ -659,6 +661,8 @@ static void TestFaceAlignmentMulti (void)
 	assert (EditorUI_CanAlignFace ());
 	aligned_faces = aligned_count = 0;
 	assert (EditorUI_SetFaceAlignment (alignment) && aligned_faces == 1 && aligned_count == 2);
+	/* The emission multiplier goes to every chosen face with the rest. */
+	assert (!memcmp (aligned_values, alignment, sizeof (aligned_values)));
 	assert (aligned_faces_ids[0] >= 0 && aligned_faces_ids[1] >= 0 && aligned_faces_ids[0] != aligned_faces_ids[1]);
 	EditorUI_SetActive (false); EditorUI_SetActive (true);
 	outline_fixture = 0; sector_document = false; selected = -1; aligned_count = 0;
