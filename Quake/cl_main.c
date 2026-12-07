@@ -1662,6 +1662,13 @@ void CL_Viewpos_f (void)
 {
 	if (cls.state != ca_connected)
 		return;
+	/* While a map loads the player's entity may not exist yet: its memory is
+	 * only there once the server names it. */
+	if (!cl.entities || cl.viewentity < 0 || cl.viewentity >= cl.num_entities)
+	{
+		Con_Printf ("viewpos: not in a level yet\n");
+		return;
+	}
 #if 0
 	//camera position
 	Con_Printf ("Viewpos: (%i %i %i) %i %i %i\n",
