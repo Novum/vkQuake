@@ -378,7 +378,7 @@ static void BoxW_Meet (const boxw_sweep_t *s, uint32_t piece)
 {
 	const boxw_t	   *w = s->world;
 	const boxw_plane_t *planes = w->pool + w->first[piece], *met = NULL;
-	float				enter = -1, leave = 1;
+	float				enter = -INFINITY, leave = 1;
 	bool				starts_out = false, ends_out = false;
 	for (uint32_t i = 0; i < w->planes_in[piece]; ++i)
 	{
@@ -393,6 +393,11 @@ static void BoxW_Meet (const boxw_sweep_t *s, uint32_t piece)
 		if (before > 0) starts_out = true;
 		/* Outside this plane all the way and not coming nearer: it is missed. */
 		if (before > 0 && after >= before) return;
+		/* Already within the skin of it and still outside it at the end: the
+		 * box only slides along it, and never reaches the piece behind it. A
+		 * box sliding down a wall a little into the skin was otherwise met by
+		 * the piece below a cut inside the wall, as a floor in the air. */
+		if (before > 0 && before <= BOXW_SKIN && after > 0) return;
 		if (before <= 0 && after <= 0) continue;
 		if (before > after)
 		{
@@ -415,7 +420,13 @@ static void BoxW_Meet (const boxw_sweep_t *s, uint32_t piece)
 		if (!ends_out) s->trace->allsolid = true;
 		return;
 	}
-	if (enter < leave && enter > -1 && enter < s->trace->fraction && met)
+	/* A box that starts within the skin of a plane and goes across it is met
+	 * where it is, however slowly it goes: its way in is from before the move
+	 * began, so `enter` may be far below 0. Holding that to -1 or more let a
+	 * box slide 0.004 off one face of a creased wall through the other, into
+	 * the wall, where the next tick found it stuck and put it back: a player
+	 * hung in the air against the wall. */
+	if (met && enter < leave && enter < s->trace->fraction)
 	{
 		s->trace->fraction = enter < 0 ? 0 : enter;
 		memcpy (s->trace->normal, met->normal, sizeof (s->trace->normal));

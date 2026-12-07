@@ -229,6 +229,67 @@ int main (void)
 		assert (!trace.startsolid && fabsf (trace.fraction * 40 - 14) < 0.05f && trace.normal[0] == -1 && trace.dist == -10);
 		BoxWorld_Free (w);
 	}
+	/* A box closer to a face than the thirty-second it is kept off it, as a
+	 * box stopped off one face of a creased wall is off the other: here
+	 * 0.004 off a face of the user's map's corrugated wall. Going across the
+	 * face, however little, it is met where it is; it was let through into
+	 * the wall, where the next tick found it stuck and put it back, and a
+	 * player hung in the air against the wall. Staying outside the face, it
+	 * slides along it, and nothing is met. */
+	{
+		const boxw_node_t  one[1] = {{0, {-1, -2}}};
+		const boxw_plane_t face[1] = {{{0.99933f, -0.02998f, -0.02082f}, 436.2957f}};
+		boxw_t			  *w = BoxWorld_Build (one, 1, face, 1, 0, solid, 4096);
+		assert (w && BoxWorld_Pieces (w) == 1);
+		const float thin_mins[3] = {-12, -12, -24}, thin_maxs[3] = {12, 12, 44};
+		/* the box's corner nearest the face is at the low x, high y, top */
+		const float corner = -12 * face[0].normal[0] + 12 * face[0].normal[1] + 44 * face[0].normal[2];
+		float		from[3] = {0, 463, 88}, in[3] = {0, 462, 88}, along[3] = {0, 462, 88};
+		from[0] = (face[0].dist + 0.004f - corner - face[0].normal[1] * from[1] - face[0].normal[2] * from[2]) / face[0].normal[0];
+		in[0] = (face[0].dist - 0.005f - corner - face[0].normal[1] * in[1] - face[0].normal[2] * in[2]) / face[0].normal[0];
+		along[0] = (face[0].dist + 0.002f - corner - face[0].normal[1] * along[1] - face[0].normal[2] * along[2]) / face[0].normal[0];
+		BoxWorld_Sweep (w, from, from, thin_mins, thin_maxs, &trace);
+		assert (!trace.startsolid);
+		BoxWorld_Sweep (w, from, in, thin_mins, thin_maxs, &trace);
+		assert (!trace.startsolid && trace.fraction == 0 && trace.normal[0] == face[0].normal[0]);
+		BoxWorld_Sweep (w, from, along, thin_mins, thin_maxs, &trace);
+		assert (!trace.startsolid && trace.fraction == 1);
+		BoxWorld_Sweep (w, along, along, thin_mins, thin_maxs, &trace);
+		assert (!trace.startsolid);
+		BoxWorld_Free (w);
+	}
+	/* A wall that leans back a little, cut through level at 200 inside, as a
+	 * map's tree cuts walls; a box moved down along it within the
+	 * thirty-second it is kept off, drifting a little toward it but never
+	 * into it, past the cut. The piece of wall below the cut was met where
+	 * the box's feet crossed the cut, on the cut's plane: a floor in the
+	 * air, beside the wall. The box only slides. */
+	{
+		const float		   lean = 0.096f, upright = sqrtf (1 - lean * lean);
+		const boxw_node_t  cut[3] = {{0, {1, 2}}, {1, {-1, -2}}, {1, {-1, -2}}};
+		const boxw_plane_t at[2] = {{{0, 0, 1}, 200}, {{0, -upright, lean}, -upright * 480}};
+		boxw_t			  *w = BoxWorld_Build (cut, 3, at, 2, 0, solid, 4096);
+		assert (w && BoxWorld_Pieces (w) == 2);
+		const float thin_mins[3] = {-12, -12, -24}, thin_maxs[3] = {12, 12, 44}, corner = at[1].normal[1] * 12 + at[1].normal[2] * -24;
+		const float down[3] = {0, -lean, -upright}; /* along the face */
+		int			floors = 0, sweeps = 0;
+		for (int g = -6; g <= 6; ++g)
+			for (int d = 1; d <= 6; ++d)
+			{
+				const float gap = 0.03125f + (float)g * 0.000005f, drift = (float)d * 1e-5f;
+				float		from[3] = {0, 0, 230}, to[3];
+				from[1] = (gap + at[1].dist - at[1].normal[2] * from[2] - corner) / at[1].normal[1];
+				for (int k = 0; k < 3; ++k)
+					to[k] = from[k] + down[k] * 60 - at[1].normal[k] * drift;
+				BoxWorld_Sweep (w, from, to, thin_mins, thin_maxs, &trace);
+				++sweeps;
+				if (trace.fraction < 1 && trace.normal[2] > 0.7f) ++floors;
+				assert (!trace.startsolid);
+			}
+		printf ("a box sliding down a leaning wall within a thirty-second of it: %d of %d sweeps met a floor\n", floors, sweeps);
+		assert (floors == 0);
+		BoxWorld_Free (w);
+	}
 	/* Nothing to move through, or nothing to move: nothing is met. */
 	{
 		const float a[3] = {0, 0, 50}, b[3] = {0, 0, -50}, bad[3] = {NAN, 0, 0};

@@ -94,6 +94,15 @@ player's box at its lowest corner, so for a thin player the hull reaches
 further out on the +x and +y sides. A box larger than the hull every way
 is stopped by whichever of the hull and the pieces stops it first.
 
+Against the pieces a box is kept a thirty-second of a unit off what it
+meets, as Quake keeps a box off the hull. A box can still end up closer
+than that to a face: stopped a thirty-second off one face of a creased wall,
+it is less off the other. From there it slides along a face it stays outside
+of, and is stopped where it is by one it goes across, however slowly. (Such
+a box was let into the wall, and the next tick the server found it stuck and
+put it back where it had been, again and again: a player hung in the air
+against the wall while moving into it.)
+
 The pieces are made the first time something crouches in a map, or by a
 brush entity the first time a crouched thing meets it. `developer 1` prints
 how many there are and how long they took.
@@ -168,7 +177,10 @@ what the map has in the way.
   room: crouching and standing, in the air and under a low ceiling, wind,
   leaning against a wall, and where shots come from.
 - `tests/box_world_test.c`: boxes of all sizes against a tree of planes,
-  checked against a plain step-by-step reckoning, corners included.
+  checked against a plain step-by-step reckoning, corners included; a box
+  closer than a thirty-second to a face, going across it and along it; and
+  one sliding down a leaning wall past a cut inside it, which must not be
+  given a floor there.
 - `tests/smoke_exact_box.py`: compiles a small map and flies boxes at a
   lintel on a dedicated server. A box moved as it is goes under and stops
   at the far wall; one moved as the hull has it stops at the lintel; one is
