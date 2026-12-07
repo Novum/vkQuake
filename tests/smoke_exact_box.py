@@ -13,6 +13,13 @@ tall. And five boxes 30 tall with it go under the lintel and are stopped by
 the clip brush, which is in the map's hulls and is not drawn; they set off a
 little apart so that they come to it at different points in a tick's step.
 
+Three boxes are thin and tall, as a player is with sv_player_width 24 and
+sv_player_height 68: the hull the map was cut for is wider than they are and
+reaches 8 further on their +x and +y sides. One flown at the far wall goes up
+to it, not 8 short; one flown at the clip brush is still stopped by it; and
+one dropped beside a low ledge on its +x side falls to the floor rather than
+standing on the ledge's edge in the air, which a player did.
+
 Requires a built engine, quiverscript, fteqcc and the map compiler, the staged
 id1 QuakeC sources and local Quake PAK files.
 """
@@ -51,6 +58,7 @@ def level():
         box((lo[0], hi[1], lo[2]), (hi[0], hi[1] + t, hi[2])),
         box((0, lo[1], 40), (64, hi[1], hi[2])),  # the lintel
         box((200, lo[1], lo[2]), (216, -64, hi[2]), 'clip'),  # what is not drawn, across five lanes
+        box((400, lo[1], lo[2]), (hi[0], -300, 32)),  # a low ledge past the clip brush, its face at x = 400
     ]
     return ('{\n"classname" "worldspawn"\n' + '\n'.join(brushes) + '\n}\n'
             '{\n"classname" "info_player_start"\n"origin" "-200 0 40"\n}\n'
@@ -105,11 +113,12 @@ def main():
         where = {}
         for entity in range(1, 48):
             text = server.command(f'edict {entity}', r'EDICT|FREE|free|Bad edict')
-            for name in ('flyer_exact', 'flyer_plain', 'flyer_tall', 'flyer_clip0', 'flyer_clip1', 'flyer_clip2', 'flyer_clip3', 'flyer_clip4'):
+            for name in ('flyer_exact', 'flyer_plain', 'flyer_tall', 'flyer_clip0', 'flyer_clip1', 'flyer_clip2', 'flyer_clip3', 'flyer_clip4',
+                         'thin_wall', 'thin_clip', 'thin_ledge'):
                 if name in text:
                     where[name] = origin(text)
-        if len(where) != 8:
-            raise RuntimeError(f'expected eight boxes, found {where}:\n' + server.text(mark)[-1500:])
+        if len(where) != 11:
+            raise RuntimeError(f'expected eleven boxes, found {where}:\n' + server.text(mark)[-1500:])
         exact, plain, tall = (where[name] for name in ('flyer_exact', 'flyer_plain', 'flyer_tall'))
         clips = [where[f'flyer_clip{n}'][0] for n in range(5)]
         # A box reaches 16 ahead of its middle. The lintel's near face is at x = 0, the far wall at 512, the clip brush at 200.
@@ -119,14 +128,24 @@ def main():
             raise RuntimeError(f'the box that is moved as it is did not go under the lintel to the far wall: it is at {exact}')
         if not all(183.8 <= x <= 184.1 for x in clips):
             raise RuntimeError(f'the boxes in the lanes with the clip brush are at x = {clips}: each should have gone under the lintel and stopped at the brush')
+        thin_wall, thin_clip, thin_ledge = (where[name] for name in ('thin_wall', 'thin_clip', 'thin_ledge'))
+        # A thin box reaches 12 ahead of its middle: the far wall stops it at 500, and its hull's box would at 492.
+        if not (499.8 <= thin_wall[0] <= 500.1):
+            raise RuntimeError(f'the thin, tall box flown at the far wall is at {thin_wall}: it should be up to the wall at x = 500')
+        # Its hull's box reaches 20 ahead: the clip brush at 200 stops it at 180, short of where the box itself would touch.
+        if not (179.8 <= thin_clip[0] <= 188.1):
+            raise RuntimeError(f'the thin, tall box flown at the clip brush is at {thin_clip}: the clip brush should have stopped it')
+        if abs(thin_ledge[2] - 24) > 0.1 or abs(thin_ledge[0] - 387) > 0.01:
+            raise RuntimeError(f'the thin, tall box dropped beside the ledge is at {thin_ledge}: it should have fallen to the floor, z = 24')
         pieces = re.search(r'exactbox\.bsp: (\d+) pieces of (\d+) planes', server.text(mark))
-        if not pieces or int(pieces.group(1)) < 7:
+        if not pieces or int(pieces.group(1)) < 8:
             raise RuntimeError('the map was not made into pieces:\n' + server.text(mark)[-1500:])
     finally:
         server.close()
     print(f'PASS: a box 30 tall moved as it is went under a lintel 40 up to the far wall, x = {exact[0]:.1f}; the same box moved as the map was cut for, and one 44 tall, '
           f'were stopped at the lintel, x = {plain[0]:.1f} and {tall[0]:.1f}; five were stopped past the lintel by a clip brush, x = {min(clips):.1f} to {max(clips):.1f}; '
-          f'the map is {pieces.group(1)} pieces of {pieces.group(2)} planes')
+          f'a thin, tall box went up to the far wall, x = {thin_wall[0]:.1f}, was stopped by the clip brush, x = {thin_clip[0]:.1f}, and fell past a ledge to the floor, '
+          f'z = {thin_ledge[2]:.1f}; the map is {pieces.group(1)} pieces of {pieces.group(2)} planes')
 
 
 if __name__ == '__main__':

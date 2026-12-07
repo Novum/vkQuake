@@ -1053,23 +1053,30 @@ static struct boxw_s *SV_BoxWorldFor (qmodel_t *model)
 }
 
 /* A box that is not the size the hull was cut for, against a brush model.
- * `trace` is what the hull gave, for the hull's box with its feet where
- * this box's are.
+ * `trace` is what the hull gave, for the hull's box with its lowest corner
+ * where this box's is: its feet where this box's are, and, for a box
+ * narrower than the hull, reaching further on the +x and +y sides only.
  *
- * A box larger than the hull's is moved against the pieces as well, and
- * whichever stops it first does. A box smaller, a player crouched, is
- * another matter: the hull is right wherever it lets the box go, and where
- * it stops the box it may only be the room above the box's head that it
- * wants. That is so if what is drawn there stops a box of the hull's size
- * too, and then the box is moved against the pieces as it is. If nothing
- * drawn stops the hull's box, the hull was stopped by what is not drawn, a
- * clip brush, and is right.
+ * Where the hull's box is inside this one (this box is no smaller any way),
+ * what stops the hull stops the box, so the box is moved against the pieces
+ * as well and whichever stops it first does.
+ *
+ * Otherwise the hull's box is somewhere this box is not: above a crouched
+ * player's head, or beside a thin player on the +x and +y sides. Then the
+ * box is moved against the pieces as it is, unless nothing drawn stops a
+ * box of the hull's size where the hull was stopped: then the hull was
+ * stopped by what is not drawn, a clip brush, and is right, though a box
+ * taller than the hull may still be stopped sooner by the pieces. A box
+ * narrower but taller than the hull is one of these: believing its hull
+ * first left a thin player standing on the edge of a ledge it was beside,
+ * in the air, and stopped 8 units short of +x and +y walls.
  *
  * Where the hull has the box in something from the start, the pieces are
- * asked and the hull is not: the box is under something low, or in a place
- * the map's compiler filled in for the hull because nothing of the hull's
- * size could ever get there. A clip brush cannot be what it is in, since
- * the box was stopped at the clip brush's face. */
+ * asked and the hull is not, unless the hull's box is inside this one: the
+ * box is under something low, or in a place the map's compiler filled in
+ * for the hull because nothing of the hull's size could ever get there. A
+ * clip brush cannot be what it is in, since the box was stopped at the clip
+ * brush's face. */
 static void SV_ClipExactBox (edict_t *ent, qmodel_t *model, const hull_t *hull, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, trace_t *trace)
 {
 	vec3_t	 hull_maxs, from, to;
@@ -1091,18 +1098,21 @@ static void SV_ClipExactBox (edict_t *ent, qmodel_t *model, const hull_t *hull, 
 	VectorSubtract (end, start, way);
 	const float	 length = VectorLength (way);
 	boxw_trace_t as_hull, as_is;
-	if (!larger && !trace->startsolid)
+	/* Whether the hull is right where it stopped the box. */
+	qboolean hull_right = stopped && !smaller;
+	if (stopped && smaller && !trace->startsolid)
 	{
 		BoxWorld_Sweep (pieces, from, to, mins, hull_maxs, &as_hull);
-		/* Something drawn has to stop it, and no further on than the hull did by more than a little. */
-		if (!as_hull.startsolid && !(as_hull.fraction < 1 && as_hull.fraction * length <= trace->fraction * length + 2.0f)) return;
+		/* Unless something drawn stops the hull's box, and no further on than the hull did by more than a little. */
+		hull_right = !as_hull.startsolid && !(as_hull.fraction < 1 && as_hull.fraction * length <= trace->fraction * length + 2.0f);
+		if (hull_right && !larger) return; /* the box is inside the hull's box: the pieces cannot stop it sooner */
 	}
 	BoxWorld_Sweep (pieces, from, to, mins, maxs, &as_is);
-	if (larger && !as_is.startsolid && !(as_is.fraction < trace->fraction)) return;
-	trace->startsolid = as_is.startsolid || (larger && trace->startsolid);
-	trace->allsolid = as_is.allsolid || (larger && trace->allsolid);
+	if (hull_right && !as_is.startsolid && !(as_is.fraction < trace->fraction)) return;
+	trace->startsolid = as_is.startsolid || (hull_right && trace->startsolid);
+	trace->allsolid = as_is.allsolid || (hull_right && trace->allsolid);
 	trace->inopen = true;
-	if (as_is.fraction < trace->fraction || !larger)
+	if (as_is.fraction < trace->fraction || !hull_right)
 	{
 		trace->fraction = as_is.fraction;
 		if (as_is.fraction < 1)

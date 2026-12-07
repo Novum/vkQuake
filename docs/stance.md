@@ -87,6 +87,13 @@ own hull for what the pieces do not have:
   It is under something low, or in a place the map's compiler filled in
   because no standing player could reach it.
 
+The same goes for a box that is thinner than the hull but taller, such as
+`sv_player_width 24` with `sv_player_height 68`; the pieces also stop its
+top where the hull's box is lower. Quake lines the hull's box up with the
+player's box at its lowest corner, so for a thin player the hull reaches
+further out on the +x and +y sides. A box larger than the hull every way
+is stopped by whichever of the hull and the pieces stops it first.
+
 The pieces are made the first time something crouches in a map, or by a
 brush entity the first time a crouched thing meets it. `developer 1` prints
 how many there are and how long they took.
@@ -165,7 +172,10 @@ what the map has in the way.
 - `tests/smoke_exact_box.py`: compiles a small map and flies boxes at a
   lintel on a dedicated server. A box moved as it is goes under and stops
   at the far wall; one moved as the hull has it stops at the lintel; one is
-  stopped past the lintel by a clip brush.
+  stopped past the lintel by a clip brush. Three thin, tall boxes: one goes
+  up to the far wall, one is stopped by the clip brush, and one dropped
+  beside a low ledge falls to the floor instead of standing in the air on
+  the ledge's edge.
 
 ```sh
 python3 tests/smoke_exact_box.py --binary build/vkquake --basedir /path/to/quake \
