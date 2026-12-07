@@ -7,11 +7,8 @@ vec3 RC_EvaluateUnshadowedLight (RCLight light, vec3 position, vec3 normal,
 {
     receiverDirection=vec3(0); receiverDistance=0.0;
     if(RC_IsLocalMinLight(light)) return vec3(0);
-	/* Brush texture emission belongs to the visible side of the BSP face.
-	 * Unoriented model emitters keep their previous two-sided behavior. */
-	if (light.metadata.x == RC_LIGHT_EMISSIVE && (light.metadata.z & 32u) != 0u &&
-		dot (position - light.position_radius.xyz, light.direction_cone.xyz) <= 0.0)
-		return vec3 (0.0);
+	/* Only the side an emitter shines to (RC_EmitterSideLit). */
+	if (!RC_EmitterSideLit (light, position)) return vec3 (0.0);
 	/* area_axis.z marks compiler-style angle and spot parameters. Emissive,
 	 * dynamic, KEX and older synthetic sources retain their existing shading. */
 	bool compilerLight = (light.metadata.z & 17u) == 1u && light.metadata.x != RC_LIGHT_EMISSIVE && light.area_axis.z == 1.0;

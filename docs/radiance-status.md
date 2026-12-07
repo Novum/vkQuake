@@ -110,7 +110,10 @@ current potentially visible set, so they can cast shadows into view; moving
 entities absent from the server's potentially visible set cannot be recovered
 from unavailable client state. Brush emissive surfaces use the BSP face plane
 to emit only from the visible side, including when the emitter budget omits a
-direct-light proxy. Unoriented model emitters remain two-sided. The user can tune `r_radiance_point_gain`,
+direct-light proxy. A point less than 0.125 units in front of that plane gets
+none of its light: which side such a point is on is only rounding, and it
+changed from pixel to pixel on a wall in the emitter's own plane. Unoriented
+model emitters remain two-sided. The user can tune `r_radiance_point_gain`,
 `r_radiance_emissive_gain` and `r_radiance_bounce_gain` independently.
 `r_radiance_world_gain` (default `0.3`) is how bright the map itself is: its
 lights, its lit surfaces and glowing textures, and its sky are multiplied by

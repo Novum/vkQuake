@@ -175,8 +175,8 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 	out vec3 L, out vec3 specularL, out float specularDistance, out vec3 radiance, out float cosine)
 {
 	L = vec3 (0.0); specularL = vec3 (0.0); specularDistance = 1e9; radiance = vec3 (0.0); cosine = 0.0;
-	if (light.metadata.x == RC_LIGHT_EMISSIVE && (light.metadata.z & 32u) != 0u &&
-		dot (position - light.position_radius.xyz, light.direction_cone.xyz) <= 0.0) return false;
+	if (!RC_EmitterSideLit (light, position)) return false;
+	const bool emissive = light.metadata.x == RC_LIGHT_EMISSIVE;
 	bool compilerLight = (light.metadata.z & 17u) == 1u && light.metadata.x != RC_LIGHT_EMISSIVE && light.area_axis.z == 1.0;
 	float gain = 1.0;
 	if ((rcLighting.counts.w & 4u) != 0u)
@@ -198,10 +198,12 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 	}
 	else
 	{
-		vec3 source = light.metadata.x == RC_LIGHT_EMISSIVE ? RC_ClosestEmissionPoint (light, position) : light.position_radius.xyz;
+		vec3 source = emissive ? RC_ClosestEmissionPoint (light, position) : light.position_radius.xyz;
 		vec3 delta = source - position;
 		float facing = dot (normal, delta);
-		if (!compilerLight && facing <= 0.0) return false;
+		/* An emitter is in front when some of it is; its closest point can
+		 * sit on the surface's plane while its highlight plainly shows. */
+		if (emissive ? !RC_EmitterInFront (light, position, normal) : (!compilerLight && facing <= 0.0)) return false;
 		float distance = length (delta);
 		if (distance < 1e-5 || (compilerLight && facing < -RC_COMPILER_GRAZING_COSINE * distance)) return false;
 		L = delta / distance; specularL = L; specularDistance = distance;
@@ -236,8 +238,10 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
 		}
 	}
 	float rawCosine = dot (normal, L);
-	if (rawCosine < (compilerLight ? -RC_COMPILER_GRAZING_COSINE : 0.0) ||
-		(rawCosine == 0.0 && !compilerLight) || attenuation <= 0.0) return false;
+	/* An emitter in front keeps its highlight where its closest point
+	 * gives no diffuse light: the sign of that cosine is rounding there. */
+	if ((!emissive && (rawCosine < (compilerLight ? -RC_COMPILER_GRAZING_COSINE : 0.0) ||
+		(rawCosine == 0.0 && !compilerLight))) || attenuation <= 0.0) return false;
 	cosine = max (rawCosine, 0.0);
 	if (compilerLight) cosine = mix (1.0, cosine, clamp (light.area_axis.x, 0.0, 1.0));
 	radiance = color * (light.color_intensity.w * attenuation * gain);
@@ -543,18 +547,24 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 	/* The shadowed sum covers both sides of a two-sided receiver: each side
 	 * takes the share its unshadowed sum has of the two, which is exact where
 	 * one light dominates, as the sun does on a curtain. */
-	vec3 visibility = vec3 (0.0), response = s.ambient_diffuse, front = direct, back = vec3 (0.0);
+	vec3 response = s.ambient_diffuse, front = direct, back = vec3 (0.0);
 	for (int c = 0; c < 3; ++c)
 	{
 		float both = lambert[c] + behind[c];
 		if (abs (both) > 1e-6)
 		{
-			visibility[c] = clamp (direct[c] / both, 0.0, 1.0);
 			front[c] = direct[c] * (lambert[c] / both);
 			back[c] = direct[c] - front[c];
 		}
 		if (abs (lambert[c]) > 1e-6) response[c] = clamp (diffuse[c] / lambert[c], 0.0, 4.0);
 	}
+	/* The visibility the specular lobes take from the receivers: one value
+	 * for all three channels. Taken per channel, lights of different colours
+	 * gave each channel its own share, and a shaded side turned red or
+	 * yellow under a highlight raised by the emissive reflection gain. */
+	const vec3 visibilityWeights = vec3 (0.2126, 0.7152, 0.0722);
+	const float bothLuminance = dot (lambert + behind, visibilityWeights);
+	const float visibility = bothLuminance > 1e-6 ? clamp (dot (direct, visibilityWeights) / bothLuminance, 0.0, 1.0) : 0.0;
 	/* The direct sum is split by the unshadowed light sums; the material's
 	 * own height then darkens the near side by the share of that light it
 	 * occludes. A scalar keeps one light's shadow from colouring another's

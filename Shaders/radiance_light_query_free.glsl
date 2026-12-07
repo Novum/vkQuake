@@ -37,6 +37,38 @@ vec3 RC_ClosestEmissionPoint (RCLight light, vec3 position)
 	return light.position_radius.xyz + tangent * x + bitangent * y;
 }
 
+/* How far in front of a one-sided emitter's plane a surface must be to take
+ * its light, and how far some of an emitter must be in front of a surface's
+ * plane. Tested against nothing, a wall in an emitter's own plane, or one a
+ * ceiling panel meets at its edge, measured only rounding there: its sign
+ * changed from pixel to pixel, and a highlight raised by the emissive
+ * reflection gain showed as speckle on the wall. */
+const float RC_EMITTER_PLANE_BIAS = 0.125;
+
+/* Whether `position` is on the side an emitter shines to. Brush texture
+ * emission belongs to the visible side of the BSP face; unoriented model
+ * emitters keep their previous two-sided behavior. */
+bool RC_EmitterSideLit (RCLight light, vec3 position)
+{
+	if (light.metadata.x != RC_LIGHT_EMISSIVE || (light.metadata.z & 32u) == 0u) return true;
+	float axisLength = length (light.direction_cone.xyz);
+	return axisLength > 1e-6 &&
+		dot (position - light.position_radius.xyz, light.direction_cone.xyz) > RC_EMITTER_PLANE_BIAS * axisLength;
+}
+
+/* Whether some of an emitter's rectangle is in front of the plane through
+ * `position` with `normal`. Its closest point is not enough: under a panel
+ * that meets the wall at an edge, that point is on the wall's own plane while
+ * the rest of the panel is plainly in front of it. */
+bool RC_EmitterInFront (RCLight light, vec3 position, vec3 normal)
+{
+	vec3 axis, tangent, bitangent;
+	float reach = dot (normal, light.position_radius.xyz - position);
+	if (RC_EmissiveBasis (light, axis, tangent, bitangent))
+		reach += abs (dot (normal, tangent)) * light.area_axis.w + abs (dot (normal, bitangent)) * light.direction_cone.w;
+	return reach > RC_EMITTER_PLANE_BIAS;
+}
+
 /* How far a shadow ray from `position` toward a point of an emitter goes.
  * The emitter is a rectangle through the middle of what glows; for a bulb or
  * a tube that is inside it, and a ray to the rectangle would be stopped by

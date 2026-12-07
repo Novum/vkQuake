@@ -257,7 +257,10 @@ lights, and indirect irradiance from the probes. Neither keeps directions, so:
   without shadow rays. The ratio of the shadowed sum to its own unshadowed
   Lambert sum is used as the visibility of every highlight. With one dominant
   light this is exact; a light that is hidden while others are visible still
-  contributes a dimmed highlight.
+  contributes a dimmed highlight. The ratio is one number for all three
+  colours: taken per colour, lights of different colours gave each colour
+  its own share, and a shaded side turned red or yellow under a highlight
+  raised by `r_openpbr_emissive_reflection` and `r_openpbr_specular_gain`.
 - The diffuse lobe rescales the shadowed sum, so soft shadows, reduced
   resolution and the receiver filter apply to it as before.
 - Indirect light has no reflection data. The specular lobes respond to it as
@@ -265,7 +268,16 @@ lights, and indirect irradiance from the probes. Neither keeps directions, so:
   (default 1) scales that response. A mirror therefore shows a flat tint, not
   the room.
 - Emissive rectangles cast their highlight from the point where the mirror
-  direction meets them.
+  direction meets them. Whether an emitter reaches a surface at all is
+  decided by its whole rectangle: some of it must be more than 0.125 units in
+  front of the surface's plane. Its closest point used to decide, and under a
+  ceiling panel that meets a wall at its edge that point lies on the wall's
+  own plane: the sign of the test was rounding, and through those two gains
+  the wall showed speckle. Such a wall now shows the panel's highlight
+  everywhere. Its diffuse light still comes from the closest point, so the
+  panel gives the wall almost none, and the highlight takes its visibility
+  from the other lights: just under the ceiling, where farther panels are
+  hidden, it is dimmed in soft patches.
 - Probe bounce light still treats every hit surface as diffuse with its
   texture colour (less what a transmissive material lets through).
 
