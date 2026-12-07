@@ -3119,7 +3119,8 @@ static const menukeybind_t default_keybinds[] = {
 	{"quit", "Quit"},
 	{"help", "Help"},
 	{"screenshot", "Screenshot"},
-	{"+showscores", "Show score"},
+	{"+showscores", "Map and score"},
+	{"+automap", "Map"},
 	{"messagemode", "Text chat"},
 	{"toggleconsole", "Toggle console"},
 };

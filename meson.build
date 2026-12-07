@@ -607,6 +607,8 @@ srcs = [
     'Quake/model_editor.c',
     'Quake/mesh_edit.c',
     'Quake/cl_dialogue.c',
+    'Quake/automap.c',
+    'Quake/cl_automap.c',
     'Quake/box_world.c',
     'Quake/cl_blood.c',
     'Quake/r_volume.c',
@@ -1151,6 +1153,9 @@ test('A sky of clouds', volume_clouds_test, timeout : 120)
 flare_layout_test = executable('flare_layout_test', ['tests/flare_layout_test.c', 'Quake/flare_layout.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('A lens flare laid out', flare_layout_test)
+automap_test = executable('automap_test', ['tests/automap_test.c', 'Quake/automap.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Automap floors, walls, ledges and stairs', automap_test)
 hdr_output_test = executable('hdr_output_test', ['tests/hdr_output_test.c', 'Quake/hdr_output.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('What an HDR10 screen is sent', hdr_output_test)

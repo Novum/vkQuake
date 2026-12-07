@@ -515,6 +515,8 @@ OBJS := strlcat.o \
 	character.o \
 	character_tint.o \
 	cl_dialogue.o \
+	automap.o \
+	cl_automap.o \
 	dialogue.o \
 	box_world.o \
 	cl_blood.o \

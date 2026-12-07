@@ -18,7 +18,7 @@ volume, sensitivity and view size).
 | `B` | Flashlight on and off |
 | `1` to `8`, mouse wheel | Weapons |
 | `Y` | Chat |
-| `Tab` | Scores |
+| `Tab` | The [map](automap.md) and the scores; the scores alone in deathmatch |
 
 Walking, running, crouching and leaning are in [stance](stance.md).
 

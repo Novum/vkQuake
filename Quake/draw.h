@@ -62,6 +62,24 @@ void	Draw_EditorPolygonColor (cb_context_t *cbx, const float (*xyz)[3], int coun
 void	Draw_EditorWorldBegin (cb_context_t *cbx, const float projection[16], const int rect[4]);
 void	Draw_EditorWorldPolygon (cb_context_t *cbx, struct gltexture_s *texture, const float (*xyz)[3], const float (*st)[2], int count, const float rgb[3]);
 void	Draw_EditorWorldEnd (cb_context_t *cbx);
+/* Triangles in CANVAS_DEFAULT's pixels, three corners each, every corner
+ * with a colour of its own: as the automap is drawn. A corner's depth is
+ * normalized reverse depth (near = 1): DRAW_DEPTH_TEST tests it against the
+ * UI depth buffer (cleared by Draw_EditorClearDepth), DRAW_DEPTH_WRITE also
+ * writes it, and DRAW_DEPTH_NONE ignores it. Either side of a triangle may
+ * face the screen. */
+typedef struct
+{
+	float x, y, depth;
+	byte  rgba[4];
+} draw_corner_t;
+enum
+{
+	DRAW_DEPTH_NONE,
+	DRAW_DEPTH_TEST,
+	DRAW_DEPTH_WRITE
+};
+void Draw_Triangles2D (cb_context_t *cbx, const draw_corner_t *corners, int count, int depth);
 /* Proportional distance-field text for tool interfaces. size is the em height
  * in pixels, (x, y) the top-left of a line box Draw_UILineHeight tall, and clip
  * {x, y, width, height} or NULL. Falls back to conchars without a font.

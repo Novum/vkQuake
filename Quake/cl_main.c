@@ -316,6 +316,7 @@ void CL_ClearState (void)
 
 	// wipe the entire cl structure
 	CL_FreeState ();
+	CL_Automap_Clear ();
 	V_ResetMotion ();
 
 	SZ_Clear (&cls.message);

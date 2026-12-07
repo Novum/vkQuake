@@ -389,6 +389,12 @@ float CL_Volume_Noise (void);
 void R_Flare_Init (void);
 void R_Flare_Gather (void); /* between frames: which surfaces give light */
 void R_Flare_Draw (struct cb_context_s *cbx);
+/* The map of the level, in 3D, while the scores key or +automap is held:
+ * cl_automap.c. */
+void	 CL_Automap_Init (void);
+void	 CL_Automap_Clear (void); /* a new level: what the map was made of goes */
+qboolean CL_Automap_Showing (void);
+void	 CL_Automap_Draw (struct cb_context_s *cbx);
 /* Blood as drops: cl_blood.c. */
 #define CL_BLOOD_MOST 2048
 void	  CL_Blood_Init (void);

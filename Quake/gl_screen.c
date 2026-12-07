@@ -696,6 +696,7 @@ void SCR_Init (void)
 	// johnfitz -- new cvars
 	Cvar_RegisterVariable (&scr_menuscale);
 	CL_Dialogue_Init ();
+	CL_Automap_Init ();
 	Cvar_RegisterVariable (&scr_sbarscale);
 	Cvar_SetCallback (&scr_sbaralpha, SCR_Callback_refdef);
 	Cvar_RegisterVariable (&scr_sbaralpha);
@@ -1677,7 +1678,11 @@ static void SCR_DrawGUI (void *unused)
 	{
 		// While someone is talking to the player, the crosshair, the centre text and the status bar are out of the way.
 		const qboolean talking = CL_Dialogue_Showing ();
-		if (!talking)
+		// The map of the level, while the scores key or +automap is held: over the game and under the status bar.
+		const qboolean automap = CL_Automap_Showing ();
+		if (automap)
+			CL_Automap_Draw (cbx);
+		if (!talking && !automap)
 			SCR_DrawCrosshair (cbx); // johnfitz
 		SCR_DrawNet (cbx);
 		SCR_DrawTurtle (cbx);

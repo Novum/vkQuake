@@ -465,6 +465,12 @@
     <ClCompile Include="..\..\Quake\cl_dialogue.c">
       <Filter>Server</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\automap.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_automap.c">
+      <Filter>Server</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\dialogue.c">
       <Filter>Server</Filter>
     </ClCompile>
@@ -1459,6 +1465,9 @@
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\cl_dialogue.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\automap.h">
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\dialogue.h">

@@ -1357,6 +1357,47 @@ void Draw_EditorPolygonColor (cb_context_t *cbx, const float (*xyz)[3], int coun
 	Draw_EditorPolygonBytes (cbx, xyz, count, rgb, rgba[3], depth_write);
 }
 
+void Draw_Triangles2D (cb_context_t *cbx, const draw_corner_t *corners, int count, int depth)
+{
+	/* In pieces, so that a large map does not ask for one large block. */
+	const int piece = 3 * 4096;
+	const graphics_pipeline_t pipeline =
+		depth == DRAW_DEPTH_WRITE ? PIPELINE_EDITOR_DEPTH : depth == DRAW_DEPTH_TEST ? PIPELINE_EDITOR_DEPTH_READ : PIPELINE_BASIC_NOTEX_BLEND;
+	count -= count % 3;
+	for (int start = 0; start < count; start += piece)
+	{
+		const int	   n = q_min (piece, count - start);
+		VkBuffer	   buffer;
+		VkDeviceSize   offset;
+		basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (n * sizeof (*vertices), &buffer, &offset);
+		for (int i = 0; i < n; i += 3)
+		{
+			const draw_corner_t *c = &corners[start + i];
+			/* Back faces are culled: turn every triangle to face the screen
+			 * (clockwise with y down). */
+			const float area = (c[1].x - c[0].x) * (c[2].y - c[0].y) - (c[2].x - c[0].x) * (c[1].y - c[0].y);
+			const int	order[3] = {0, area >= 0 ? 1 : 2, area >= 0 ? 2 : 1};
+			for (int j = 0; j < 3; ++j)
+			{
+				const draw_corner_t *from = &c[order[j]];
+				basicvertex_t		*v = &vertices[i + j];
+				memset (v, 0, sizeof (*v));
+				v->position[0] = from->x;
+				v->position[1] = from->y;
+				/* CANVAS_DEFAULT maps z to -z/99999, as Draw_EditorPolygonBytes has it. */
+				v->position[2] = depth == DRAW_DEPTH_NONE ? 0.0f : -99999.0f * CLAMP (0.0f, from->depth, 1.0f);
+				v->color[0] = from->rgba[0];
+				v->color[1] = from->rgba[1];
+				v->color[2] = from->rgba[2];
+				v->color[3] = (byte)(from->rgba[3] * CLAMP (0.0f, draw_opacity, 1.0f));
+			}
+		}
+		vkCmdBindVertexBuffers (cbx->cb, 0, 1, &buffer, &offset);
+		R_BindGraphicsPipeline (cbx, pipeline);
+		vkCmdDraw (cbx->cb, n, 1, 0, 0);
+	}
+}
+
 /*
 ================
 Draw_EditorWorldBegin / Draw_EditorWorldPolygon / Draw_EditorWorldEnd

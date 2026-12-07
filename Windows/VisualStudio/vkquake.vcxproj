@@ -379,6 +379,8 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\character.c" />
     <ClCompile Include="..\..\Quake\character_tint.c" />
     <ClCompile Include="..\..\Quake\cl_dialogue.c" />
+    <ClCompile Include="..\..\Quake\automap.c" />
+    <ClCompile Include="..\..\Quake\cl_automap.c" />
     <ClCompile Include="..\..\Quake\dialogue.c" />
     <ClCompile Include="..\..\Quake\cl_blood.c" />
     <ClCompile Include="..\..\Quake\r_volume.c" />
@@ -1591,6 +1593,7 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClInclude Include="..\..\Quake\character.h" />
     <ClInclude Include="..\..\Quake\character_tint.h" />
     <ClInclude Include="..\..\Quake\cl_dialogue.h" />
+    <ClInclude Include="..\..\Quake\automap.h" />
     <ClInclude Include="..\..\Quake\dialogue.h" />
     <ClInclude Include="..\..\Quake\box_world.h" />
     <ClInclude Include="..\..\Quake\stance.h" />
