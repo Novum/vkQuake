@@ -146,7 +146,32 @@ int main (void)
 	assert (Automap_AddFace (&map, sliver, 3, side, 50, Solid, NULL) && map.num_lines == lines);
 
 	Automap_Free (&map);
-	assert (!map.lines && !map.num_lines && !map.areas && !map.points);
+	assert (!map.lines && !map.num_lines && !map.areas && !map.points && !map.spans);
+
+	/* A compiler cuts a tall wall into pieces. The edges where they meet are
+	 * no edges: an outer wall cut in two at 128 units high, its top half cut
+	 * again across, has a bottom and a top and nothing between them. */
+	automap_t pieces;
+	memset (&pieces, 0, sizeof (pieces));
+	Wall (&pieces, 0, 0, 1, 0, 512, 0, 128, 1);
+	Wall (&pieces, 0, 0, 1, 0, 256, 128, 256, 2);
+	Wall (&pieces, 0, 0, 1, 256, 512, 128, 256, 3);
+	/* A wall with a piece over half of it has the rest of its top edge. */
+	Wall (&pieces, 0, 100, 1, 0, 512, 0, 128, 4);
+	Wall (&pieces, 0, 100, 1, 0, 256, 128, 256, 5);
+	/* The back of the outer wall faces the other way: it is a wall of its own. */
+	Wall (&pieces, 0, 0, -1, 0, 512, 128, 256, 6);
+	assert (pieces.lines[0].top_first == -1); /* whole, until the edges are looked for */
+	assert (Automap_FindEdges (&pieces));
+	const automap_line_t *bottom = &pieces.lines[0], *half = &pieces.lines[3];
+	assert (bottom->top_count == 0 && bottom->bottom_count == 1);
+	assert (pieces.spans[bottom->bottom_first][0] == 0 && pieces.spans[bottom->bottom_first][1] == 1);
+	for (int i = 1; i <= 2; ++i)
+		assert (pieces.lines[i].bottom_count == 0 && pieces.lines[i].top_count == 1);
+	assert (half->top_count == 1 && fabsf (pieces.spans[half->top_first][0] - 0.5f) < 1e-4f && pieces.spans[half->top_first][1] == 1);
+	assert (pieces.lines[4].bottom_count == 0 && pieces.lines[4].top_count == 1);
+	assert (pieces.lines[5].bottom_count == 1 && pieces.lines[5].top_count == 1);
+	Automap_Free (&pieces);
 	printf ("automap: ok\n");
 	return 0;
 }

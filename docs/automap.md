@@ -56,6 +56,15 @@ above its top it is a drop, whose top is drawn yellow; with room behind it
 below its bottom only it is a lintel; with neither it is solid. A drop no
 higher than a step with another such step behind it is a stair.
 
+A compiler cuts a tall wall into pieces, often where it passes the height of
+a floor elsewhere in the level; the edges where two pieces of one wall meet
+are not drawn, so a wall reads as one sheet. Nor is the top of a wall where
+it meets a ceiling: a sector map's floor can be as thin as nothing, and the
+rooms under it would draw their walls' tops on it. A wall's top is drawn
+where the view cuts it, at a drop, and on stairs and moving brushes; where
+the view cuts a wall that faces away from it, whose face is not drawn, only
+its foot is.
+
 Because it is the compiled level, a wall between two rooms is two lines,
 one on each side, as thick as the wall; and the sector editor's own splits
 of a room, where nothing is built, do not show.

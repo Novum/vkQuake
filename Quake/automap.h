@@ -30,6 +30,12 @@ typedef struct
 	float		   zmin, zmax;
 	automap_kind_t kind;
 	int			   face; /* the caller's number for the face it came from */
+	/* The parts of its top and of its bottom edge that no other piece of the
+	 * same wall stands on or hangs from, as count spans from first in the
+	 * map's spans: fractions of the way from a to b. A compiler cuts a tall
+	 * wall into pieces, and the edges where they meet are not drawn. first
+	 * is -1 until Automap_FindEdges: the whole edge. */
+	int top_first, top_count, bottom_first, bottom_count;
 } automap_line_t;
 
 /* A floor: a convex polygon of count corners from first in the map's
@@ -50,6 +56,8 @@ typedef struct
 	int				num_areas, max_areas;
 	float (*points)[3];
 	int num_points, max_points;
+	float (*spans)[2];
+	int num_spans, max_spans;
 } automap_t;
 
 /* Whether a point of the map is inside something solid. */
@@ -66,6 +74,11 @@ int Automap_AddFace (automap_t *map, const float (*corners)[3], int count, const
 /* After the last face: the steps that are not part of a flight of stairs
  * become drops. */
 void Automap_FindStairs (automap_t *map);
+
+/* After the last face: which parts of each wall's top and bottom edges are
+ * edges at all, and not where two pieces of one wall meet. Returns 0 if out
+ * of memory, when every edge is left whole. */
+int Automap_FindEdges (automap_t *map);
 
 void Automap_Free (automap_t *map);
 

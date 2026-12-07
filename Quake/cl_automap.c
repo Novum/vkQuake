@@ -120,6 +120,7 @@ static qboolean CL_Automap_Build (qmodel_t *world)
 	if (!CL_Automap_AddSurfaces (&cache.world, world, world->firstmodelsurface, world->nummodelsurfaces, true))
 		return false;
 	Automap_FindStairs (&cache.world);
+	Automap_FindEdges (&cache.world); /* without the memory, the seams show */
 	cache.num_ranges = world->numsubmodels;
 	cache.ranges = calloc ((size_t)q_max (cache.num_ranges, 1), sizeof (*cache.ranges));
 	if (!cache.ranges)
@@ -134,6 +135,7 @@ static qboolean CL_Automap_Build (qmodel_t *world)
 		cache.ranges[k][1] = cache.brushes.num_lines - cache.ranges[k][0];
 		cache.ranges[k][3] = cache.brushes.num_areas - cache.ranges[k][2];
 	}
+	Automap_FindEdges (&cache.brushes);
 	return true;
 }
 
@@ -216,6 +218,26 @@ static void CL_Automap_Line (const view_t *view, const float a[3], const float b
 	}
 }
 
+/* The spans of an edge from a to b: the whole of it when first is -1. */
+static void CL_Automap_Edge (const view_t *view, const automap_t *map, const float a[3], const float b[3], int first, int count, const byte rgb[3], float fade)
+{
+	if (first < 0)
+	{
+		CL_Automap_Line (view, a, b, rgb, fade, LINE_BIAS);
+		return;
+	}
+	for (int i = 0; i < count; ++i)
+	{
+		float from[3], to[3];
+		for (int k = 0; k < 3; ++k)
+		{
+			from[k] = a[k] + (b[k] - a[k]) * map->spans[first + i][0];
+			to[k] = a[k] + (b[k] - a[k]) * map->spans[first + i][1];
+		}
+		CL_Automap_Line (view, from, to, rgb, fade, LINE_BIAS);
+	}
+}
+
 static void CL_Automap_Place (const float point[3], const float origin[3], float yaw_cos, float yaw_sin, float out[3])
 {
 	out[0] = origin[0] + point[0] * yaw_cos - point[1] * yaw_sin;
@@ -259,9 +281,10 @@ static void CL_Automap_Walls (const view_t *view, const automap_t *map, int firs
 	{
 		const automap_line_t *line = &map->lines[i];
 		const float			  zmin = line->zmin + origin[2], zmax = line->zmax + origin[2];
-		if (zmin > view->top || zmax < view->bottom)
+		if (zmin >= view->top || zmax < view->bottom)
 			continue;
-		const float top = q_min (zmax, view->top);
+		const qboolean cut = zmax >= view->top;
+		const float	   top = q_min (zmax, view->top);
 		float		corner[4][3];
 		const float flat[4][3] = {{line->a[0], line->a[1], 0}, {line->b[0], line->b[1], 0}, {line->b[0], line->b[1], 0}, {line->a[0], line->a[1], 0}};
 		for (int k = 0; k < 4; ++k)
@@ -272,13 +295,15 @@ static void CL_Automap_Walls (const view_t *view, const automap_t *map, int firs
 		/* Walls are red. Yellow is only the top edge of a drop, where a floor
 		 * ends over the floor in front of it, unless the view cuts the wall
 		 * lower down. A brush model's top counts, as a lift's does. */
-		const qboolean edge = zmax <= view->top && (brush || line->kind == AUTOMAP_DROP);
+		const qboolean edge = !cut && (brush || line->kind == AUTOMAP_DROP);
 		const float	   fade = CL_Automap_Fade (view, top);
+		/* The way the wall faces, from a to b turned a quarter clockwise: only
+		 * a wall facing the camera has its face drawn. */
+		const float	   along[2] = {corner[1][0] - corner[0][0], corner[1][1] - corner[0][1]};
+		const qboolean facing = along[1] * view->into[0] - along[0] * view->into[1] < 0;
 		if (faces)
 		{
-			/* The way the wall faces: from a to b turned a quarter clockwise. */
-			const float along[2] = {corner[1][0] - corner[0][0], corner[1][1] - corner[0][1]};
-			if (along[1] * view->into[0] - along[0] * view->into[1] >= 0 || top - zmin < 1.0f)
+			if (!facing || top - zmin < 1.0f)
 				continue;
 			draw_corner_t *out = CL_Automap_Corners (6);
 			if (!out)
@@ -291,9 +316,21 @@ static void CL_Automap_Walls (const view_t *view, const automap_t *map, int firs
 			}
 			continue;
 		}
-		CL_Automap_Line (view, corner[0], corner[1], solid_colour, CL_Automap_Fade (view, zmin), LINE_BIAS);
-		if (top - zmin >= 1.0f)
-			CL_Automap_Line (view, corner[3], corner[2], edge ? drop_colour : solid_colour, fade, LINE_BIAS);
+		/* Where the view cuts the wall its top is drawn whole; otherwise only
+		 * the parts of each edge that are edges, not where it meets another
+		 * piece of the same wall. */
+		CL_Automap_Edge (view, map, corner[0], corner[1], line->bottom_first, line->bottom_count, solid_colour, CL_Automap_Fade (view, zmin));
+		if (top - zmin < 1.0f)
+			continue;
+		/* A wall whose top meets a ceiling has no line there: where a floor is
+		 * as thin as nothing, as a sector map's can be, the walls of the room
+		 * under it would draw their tops on the floor over them. Nor is the
+		 * cut drawn on a wall facing away, whose face is not drawn: it would
+		 * hang in the air over the floor in front of it. */
+		if (cut && facing)
+			CL_Automap_Line (view, corner[3], corner[2], solid_colour, fade, LINE_BIAS);
+		else if (edge || line->kind == AUTOMAP_STAIR)
+			CL_Automap_Edge (view, map, corner[3], corner[2], line->top_first, line->top_count, edge ? drop_colour : solid_colour, fade);
 	}
 }
 

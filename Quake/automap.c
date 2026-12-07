@@ -123,6 +123,8 @@ int Automap_AddFace (automap_t *map, const float (*corners)[3], int count, const
 	line->zmax = zmax;
 	line->kind = kind;
 	line->face = face;
+	line->top_first = line->bottom_first = -1;
+	line->top_count = line->bottom_count = 0;
 	return 1;
 }
 
@@ -184,10 +186,145 @@ void Automap_FindStairs (automap_t *map)
 	free (paired);
 }
 
+/* A wall's plane: the way it faces, rounded so that the pieces of one plane
+ * agree, and how far along that way it is. */
+typedef struct
+{
+	int	  line;
+	long  nx, ny;
+	float offset;
+} automap_plane_t;
+
+static int Automap_PlaneOrder (const void *x, const void *y)
+{
+	const automap_plane_t *a = x, *b = y;
+	if (a->nx != b->nx)
+		return a->nx < b->nx ? -1 : 1;
+	if (a->ny != b->ny)
+		return a->ny < b->ny ? -1 : 1;
+	return (a->offset > b->offset) - (a->offset < b->offset);
+}
+
+static int Automap_SpanOrder (const void *x, const void *y)
+{
+	const float *a = x, *b = y;
+	return (a[0] > b[0]) - (a[0] < b[0]);
+}
+
+/* Two pieces of a wall meet at an edge when one's top is the other's bottom. */
+#define AUTOMAP_MEET  0.5f
+#define AUTOMAP_PLANE 0.25f
+
+/* Adds the parts of [0, 1] that the covered spans leave, gaps smaller than
+ * gap ignored, as the line's top or bottom spans. */
+static int Automap_Uncovered (automap_t *map, float (*covered)[2], int count, float gap, int *first, int *added)
+{
+	qsort (covered, (size_t)count, sizeof (*covered), Automap_SpanOrder);
+	*first = map->num_spans;
+	*added = 0;
+	float cursor = 0.0f;
+	for (int i = 0; i <= count; ++i)
+	{
+		const float start = i < count ? covered[i][0] : 1.0f;
+		if (start > cursor + gap)
+		{
+			if (!Automap_Grow ((void **)&map->spans, &map->max_spans, map->num_spans + 1, sizeof (*map->spans)))
+				return 0;
+			map->spans[map->num_spans][0] = cursor;
+			map->spans[map->num_spans][1] = start;
+			++map->num_spans;
+			++*added;
+		}
+		if (i < count)
+			cursor = fmaxf (cursor, covered[i][1]);
+	}
+	return 1;
+}
+
+int Automap_FindEdges (automap_t *map)
+{
+	automap_plane_t *planes = malloc ((size_t)(map->num_lines ? map->num_lines : 1) * sizeof (*planes));
+	float (*covered)[2] = NULL;
+	int max_covered = 0, ok = planes != NULL;
+	map->num_spans = 0;
+	for (int i = 0; ok && i < map->num_lines; ++i)
+	{
+		const automap_line_t *line = &map->lines[i];
+		const float			  along[2] = {line->b[0] - line->a[0], line->b[1] - line->a[1]};
+		const float			  length = fmaxf (sqrtf (along[0] * along[0] + along[1] * along[1]), 1e-6f);
+		const float			  out[2] = {along[1] / length, -along[0] / length};
+		planes[i].line = i;
+		planes[i].nx = lroundf (out[0] * 4096.0f);
+		planes[i].ny = lroundf (out[1] * 4096.0f);
+		planes[i].offset = line->a[0] * out[0] + line->a[1] * out[1];
+	}
+	if (ok)
+		qsort (planes, (size_t)map->num_lines, sizeof (*planes), Automap_PlaneOrder);
+	for (int p = 0; ok && p < map->num_lines; ++p)
+	{
+		automap_line_t *line = &map->lines[planes[p].line];
+		const float		along[2] = {line->b[0] - line->a[0], line->b[1] - line->a[1]};
+		const float		length2 = along[0] * along[0] + along[1] * along[1];
+		if (length2 < 1e-6f)
+			continue;
+		/* The pieces of the same plane are beside this one in the order. */
+		int from = p, to = p;
+		while (from > 0 && planes[from - 1].nx == planes[p].nx && planes[from - 1].ny == planes[p].ny &&
+			   planes[p].offset - planes[from - 1].offset <= AUTOMAP_PLANE)
+			--from;
+		while (to + 1 < map->num_lines && planes[to + 1].nx == planes[p].nx && planes[to + 1].ny == planes[p].ny &&
+			   planes[to + 1].offset - planes[p].offset <= AUTOMAP_PLANE)
+			++to;
+		for (int edge = 0; ok && edge < 2; ++edge)
+		{
+			const float at = edge ? line->zmin : line->zmax;
+			int			count = 0;
+			for (int q = from; q <= to; ++q)
+			{
+				const automap_line_t *other = &map->lines[planes[q].line];
+				if (q == p || fabsf ((edge ? other->zmax : other->zmin) - at) > AUTOMAP_MEET)
+					continue;
+				float t[2] = {
+					((other->a[0] - line->a[0]) * along[0] + (other->a[1] - line->a[1]) * along[1]) / length2,
+					((other->b[0] - line->a[0]) * along[0] + (other->b[1] - line->a[1]) * along[1]) / length2};
+				if (t[0] > t[1])
+				{
+					const float swap = t[0];
+					t[0] = t[1];
+					t[1] = swap;
+				}
+				if (t[1] <= 0.0f || t[0] >= 1.0f)
+					continue;
+				if (!Automap_Grow ((void **)&covered, &max_covered, count + 1, sizeof (*covered)))
+				{
+					ok = 0;
+					break;
+				}
+				covered[count][0] = fmaxf (t[0], 0.0f);
+				covered[count][1] = fminf (t[1], 1.0f);
+				++count;
+			}
+			if (ok)
+				ok = edge ? Automap_Uncovered (map, covered, count, AUTOMAP_MEET / sqrtf (length2), &line->bottom_first, &line->bottom_count)
+						  : Automap_Uncovered (map, covered, count, AUTOMAP_MEET / sqrtf (length2), &line->top_first, &line->top_count);
+		}
+	}
+	if (!ok)
+	{
+		for (int i = 0; i < map->num_lines; ++i)
+			map->lines[i].top_first = map->lines[i].bottom_first = -1;
+		map->num_spans = 0;
+	}
+	free (planes);
+	free (covered);
+	return ok;
+}
+
 void Automap_Free (automap_t *map)
 {
 	free (map->lines);
 	free (map->areas);
 	free (map->points);
+	free (map->spans);
 	memset (map, 0, sizeof (*map));
 }
