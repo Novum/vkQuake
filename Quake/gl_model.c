@@ -1143,27 +1143,8 @@ static qboolean Mod_LoadMaterialTexture (qmodel_t *mod, texture_t *tx, const cha
 		return false;
 	}
 	qboolean holes = false;
-	if (opacity[0] && format == SRC_RGBA)
-	{
-		int			   opacity_width, opacity_height;
-		enum srcformat opacity_format = SRC_RGBA;
-		byte		  *mask = Image_LoadImage (opacity, &opacity_width, &opacity_height, &opacity_format, min_path_id);
-		if (mask && opacity_format == SRC_RGBA && opacity_width > 0 && opacity_height > 0)
-		{
-			const int c = CLAMP (0, channel, 3);
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
-				{
-					const size_t sx = (size_t)((long long)x * opacity_width / width), sy = (size_t)((long long)y * opacity_height / height);
-					const byte	 alpha = mask[(sy * opacity_width + sx) * 4 + c];
-					pixels[((size_t)y * width + x) * 4 + 3] = alpha;
-					holes |= alpha < 128;
-				}
-		}
-		else
-			Con_Warning ("%s: the opacity picture %s of %s's material could not be read\n", mod->name, opacity, tx->material);
-		Mem_Free (mask);
-	}
+	if (opacity[0] && format == SRC_RGBA && !OpenPBR_ApplyOpacity (pixels, width, height, opacity, channel, min_path_id, &holes))
+		Con_Warning ("%s: the opacity picture %s of %s's material could not be read\n", mod->name, opacity, tx->material);
 	if (!holes)
 	{
 		tx->gltexture = TexMgr_LoadImage (mod, texturename, width, height, format, pixels, colour, 0, TEXPREF_MIPMAP | flags);

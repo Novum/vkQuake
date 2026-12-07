@@ -379,6 +379,32 @@ static qboolean OpenPBR_HasFile (const char *path)
 	}
 	return false;
 }
+qboolean OpenPBR_ApplyOpacity (byte *pixels, int width, int height, const char *opacity, int channel, unsigned int min_path_id, qboolean *holes)
+{
+	int			   mask_width, mask_height;
+	enum srcformat format = SRC_RGBA;
+	qboolean	   any = false;
+	if (holes)
+		*holes = false;
+	byte *mask = Image_LoadImage (opacity, &mask_width, &mask_height, &format, min_path_id);
+	const qboolean read = mask && format == SRC_RGBA && mask_width > 0 && mask_height > 0;
+	if (read)
+	{
+		const int c = CLAMP (0, channel, 3);
+		for (int y = 0; y < height; y++)
+			for (int x = 0; x < width; x++)
+			{
+				const size_t sx = (size_t)((long long)x * mask_width / width), sy = (size_t)((long long)y * mask_height / height);
+				const byte	 alpha = mask[(sy * mask_width + sx) * 4 + c];
+				pixels[((size_t)y * width + x) * 4 + 3] = alpha;
+				any |= alpha < 128;
+			}
+	}
+	Mem_Free (mask);
+	if (holes)
+		*holes = any;
+	return read;
+}
 qboolean OpenPBR_MaterialPictures (const char *path, char *colour, size_t colour_size, char *opacity, size_t opacity_size, int *opacity_channel)
 {
 	static const char *const kinds[] = {"openpbr", "mtlx", "usda", "usdc", "usd"};

@@ -133,6 +133,12 @@ void		 TexMgr_LoadPalette (void);
 gltexture_t *TexMgr_LoadImage (
 	qmodel_t *owner, const char *name, int width, int height, enum srcformat format, byte *data, const char *source_file, src_offset_t source_offset,
 	unsigned flags);
+/* The share of an RGBA picture's count texels that pass the alpha test once
+ * their alpha is multiplied by scale; and an alpha scale that makes a smaller
+ * copy of a picture (a mip, a thumbnail) pass as much of itself as coverage,
+ * so that thin opaque parts do not fade under the test. */
+float TexMgr_AlphaCoverage (const byte *data, int count, float scale);
+void  TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage);
 void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants);
 
 // TEXTURE STREAMING

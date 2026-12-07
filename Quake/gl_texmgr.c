@@ -1134,7 +1134,7 @@ TexMgr_LoadImage32 -- handles 32bit source data
 */
 /* The alpha the world's alpha test keeps (world_common.inc: 0.666). */
 #define TEXMGR_ALPHA_TEST_KEEP 170
-static float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
+float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
 {
 	int passed = 0;
 	for (int i = 0; i < count; i++)
@@ -1145,7 +1145,7 @@ static float TexMgr_AlphaCoverage (const byte *data, int count, float scale)
  * fall under the alpha test, so they break up into dots far away. Scale a
  * mip's alpha so as many of its texels pass as of the full picture's
  * (coverage-preserving mipmaps, I. Castano 2010). */
-static void TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage)
+void TexMgr_KeepAlphaCoverage (byte *data, int width, int height, float coverage)
 {
 	const int count = width * height;
 	if (!(coverage > 0.0f && coverage < 1.0f) || count < 1)

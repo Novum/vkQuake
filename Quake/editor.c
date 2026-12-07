@@ -1769,8 +1769,12 @@ static qboolean Editor_StageMaterials (editor_sector_map_t *staged, char *wads, 
 		{ Con_Printf ("Editor: could not read %s; the map will have no texture for it\n", material->name); continue; }
 		q_strlcpy (texture->name, entries[i].short_name, sizeof (texture->name));
 		texture->rgba = pictures[ntextures];
-		const qboolean own_size = (material->sources & EDITOR_MATERIAL_BSP) ||
-			(variant && !(material->sources & EDITOR_MATERIAL_IMAGE) && (material->sources & EDITOR_MATERIAL_WAD));
+		/* A material with a picture file is laid as the editor shows it, by
+		 * the size its picture is compiled at, even when a map compiled
+		 * before has it inside: that map's copy is no reason to lay it at
+		 * the picture's full size, which made it repeat that many units. */
+		const qboolean own_size = !(material->sources & EDITOR_MATERIAL_IMAGE) &&
+			((material->sources & EDITOR_MATERIAL_BSP) || (variant && (material->sources & EDITOR_MATERIAL_WAD)));
 		if (own_size && texture->width >= 16 && texture->height >= 16 &&
 			texture->width <= 4096 && texture->height <= 4096 && !(texture->width % 16) && !(texture->height % 16))
 		{

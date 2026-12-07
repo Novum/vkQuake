@@ -3,6 +3,7 @@
 #include "editor_material_assets.h"
 #include "materialx.h"
 #include "usd_material.h"
+#include "openpbr.h"
 
 #define THUMBNAIL_SIZE		 128
 #define THUMBNAILS_PER_FRAME 4
@@ -236,6 +237,18 @@ void EditorMaterialAssets_Palette (uint8_t palette[768])
 		palette[i * 3] = color[0]; palette[i * 3 + 1] = color[1]; palette[i * 3 + 2] = color[2];
 	}
 }
+/* A cutout material's picture with its opacity in the alpha, so the editor
+ * shows the holes the game cuts. */
+static void EditorMaterialAssets_CutOut (const editor_material_t *material, byte *pixels, int width, int height)
+{
+	char path[EDITOR_MATERIAL_PATH_MAX], colour[MAX_OSPATH], opacity[MAX_OSPATH];
+	int	 channel = 0;
+	q_strlcpy (path, material->mtlx, sizeof (path));
+	char *dot = strrchr (path, '.'), *slash = strrchr (path, '/');
+	if (dot && (!slash || dot > slash)) *dot = 0;
+	if (OpenPBR_MaterialPictures (path, colour, sizeof (colour), opacity, sizeof (opacity), &channel) && opacity[0])
+		OpenPBR_ApplyOpacity (pixels, width, height, opacity, channel, 0, NULL);
+}
 uint8_t *EditorMaterialAssets_Picture (const editor_material_t *material, int *width, int *height)
 {
 	if ((material->sources & EDITOR_MATERIAL_TOOL) && !(material->sources & EDITOR_MATERIAL_IMAGE) && EditorMaterials_IsNodraw (material->name))
@@ -252,6 +265,7 @@ uint8_t *EditorMaterialAssets_Picture (const editor_material_t *material, int *w
 		if (loaded && format == SRC_RGBA && *width > 0 && *height > 0 && (copy = malloc ((size_t)*width * (size_t)*height * 4)) != NULL)
 			memcpy (copy, loaded, (size_t)*width * (size_t)*height * 4);
 		Mem_Free (loaded);
+		if (copy && (material->sources & EDITOR_MATERIAL_CUTOUT)) EditorMaterialAssets_CutOut (material, copy, *width, *height);
 		if (copy) return copy;
 	}
 	if (material->sources & EDITOR_MATERIAL_WAD)
@@ -289,6 +303,10 @@ gltexture_t *EditorMaterialAssets_Thumbnail (size_t index)
 	assets.states[index] = THUMBNAIL_FAILED;
 	if (picture && EditorMaterials_ShrinkImage (picture, width, height, THUMBNAIL_SIZE, &small, &small_width, &small_height))
 	{
+		/* Shrinking averages a cutout's thin wires away under the editor's
+		 * alpha test; keep as much of the thumbnail opaque as of the picture. */
+		if (assets.library.items[index].sources & EDITOR_MATERIAL_CUTOUT)
+			TexMgr_KeepAlphaCoverage (small, small_width, small_height, TexMgr_AlphaCoverage (picture, width * height, 1.0f));
 		char name[64];
 		q_snprintf (name, sizeof (name), "editor_thumbnail_%u", ++assets.serial);
 		assets.textures[index] = TexMgr_LoadImage (NULL, name, small_width, small_height, SRC_RGBA, small, "", (src_offset_t)small,

@@ -21,6 +21,11 @@ void OpenPBR_Init (void); /* cvars and commands */
  * paths without extensions. False when that file names no base colour, or is
  * an .openpbr file. Reads files only: safe on any thread. */
 qboolean OpenPBR_MaterialPictures (const char *path, char *colour, size_t colour_size, char *opacity, size_t opacity_size, int *opacity_channel);
+/* Write the opacity picture's channel into an RGBA picture's alpha, stretched
+ * to its size. holes, when not NULL, says whether any texel is then less than
+ * half opaque. False, with the picture as it was, when the opacity picture
+ * cannot be read. */
+qboolean OpenPBR_ApplyOpacity (byte *pixels, int width, int height, const char *opacity, int channel, unsigned int min_path_id, qboolean *holes);
 /* Device objects; the pipeline layouts of the Radiance forward passes append
  * OpenPBR_SetLayout, so create these before any of them. */
 void OpenPBR_CreateDeviceObjects (void);
