@@ -73,6 +73,9 @@ int SV_TruePointContents (vec3_t p);
 // the non-true version remaps the water current contents to content_water
 
 edict_t *SV_TestEntityPosition (edict_t *ent);
+/* The drawn geometry of a brush model in convex pieces, made the first time
+ * it is asked for (box_world.h), or NULL if it cannot be made. */
+struct boxw_s *SV_BoxWorldFor (qmodel_t *model);
 
 #define CONTENTMASK_FROMQ1(c) (1u << (-(c)))
 #define CONTENTMASK_ANYSOLID  (CONTENTMASK_FROMQ1 (CONTENTS_SOLID) | CONTENTMASK_FROMQ1 (CONTENTS_CLIP))

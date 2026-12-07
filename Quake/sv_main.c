@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "sv_nav.h"
 #include "sv_ragdoll.h"
+#include "sv_box3d.h"
 #include "sv_mannequin.h"
 #include "sv_humanoid.h"
 #include "sv_dialogue.h"
@@ -1539,6 +1540,7 @@ void SV_Init (void)
 	SV_ECS_Init ();
 	SV_Nav_Init ();
 	SV_Ragdoll_Init ();
+	SV_Box3D_Init ();
 	SV_Mannequin_Init ();
 	SV_Humanoid_Init ();
 	SV_Dialogue_Init ();
@@ -3750,6 +3752,7 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	/* The next map's model may sit where this one's did. */
 	SV_Nav_Reset ();
 	SV_Ragdoll_Reset ();
+	SV_Box3D_Reset ();
 	SV_Mannequin_Reset ();
 	SV_Humanoid_Reset ();
 	SV_Dialogue_Reset ();

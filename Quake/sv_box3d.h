@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Loose things moved by Box3D on the server: a map's prop_movable falls,
+ * tumbles, slides and stacks, is pushed by players and carried and shoved by
+ * doors and lifts. Include after quakedef.h. See docs/physics.md. */
+#ifndef QUIVER_SV_BOX3D_H
+#define QUIVER_SV_BOX3D_H
+
+void SV_Box3D_Init (void); /* cvars and commands */
+/* The map changed or the server stopped: there is nothing. */
+void SV_Box3D_Reset (void);
+/* Once a server tick, after everything else has moved. */
+void SV_Box3D_Tick (double frametime);
+/* A box moved against an entity that Box3D moves. False if it is not one,
+ * and the hull is to be asked. */
+qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
+/* `pusher` has walked into `thing`: a player pushes what Box3D moves. */
+void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
+#endif

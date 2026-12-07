@@ -610,6 +610,8 @@ srcs = [
     'Quake/automap.c',
     'Quake/cl_automap.c',
     'Quake/box_world.c',
+    'Quake/phys_box3d.c',
+    'Quake/sv_box3d.c',
     'Quake/cl_blood.c',
     'Quake/r_volume.c',
     'Quake/r_godrays.c',
@@ -681,11 +683,36 @@ if cc.get_id() == 'clang'
     cflags += '-Wno-unused-function'
 endif
 
+# Box3D, Erin Catto's rigid body physics, built from its pinned sources as its own CMake builds it: C17 with GNU
+# extensions, and no contraction into FMA so that it gives the same answers everywhere. It picks AVX2 at run time.
+# See ThirdParty/box3d/README.quiver.md.
+box3d_src = [
+    'aabb.c', 'arena_allocator.c', 'bitset.c', 'block_allocator.c', 'body.c', 'broad_phase.c', 'capsule.c',
+    'compound.c', 'constraint_graph.c', 'contact.c', 'contact_solver.c', 'convex_manifold.c', 'core.c', 'distance.c',
+    'distance_joint.c', 'dynamic_tree.c', 'height_field.c', 'hull.c', 'id_pool.c', 'island.c', 'joint.c', 'manifold.c',
+    'math_functions.c', 'mesh.c', 'mesh_contact.c', 'motion_lock_joint.c', 'motor_joint.c', 'mover.c', 'mover_joint.c',
+    'name_cache.c', 'parallel_for.c', 'parallel_joint.c', 'physics_world.c', 'pogo_joint.c', 'prismatic_joint.c',
+    'recording.c', 'replay.c', 'revolute_joint.c', 'scheduler.c', 'sensor.c', 'shape.c', 'simd.c', 'solver.c',
+    'solver_set.c', 'sphere.c', 'spherical_joint.c', 'table.c', 'timer.c', 'tire_joint.c', 'triangle_manifold.c',
+    'types.c', 'weld_joint.c', 'wheel_joint.c', 'wide4.c', 'wide8.c', 'world_snapshot.c',
+]
+box3d_files = []
+foreach filename : box3d_src
+    box3d_files += files('ThirdParty/box3d/src/' + filename)
+endforeach
+box3d_lib = static_library('box3d', box3d_files,
+    include_directories : ['ThirdParty/box3d/include', 'ThirdParty/box3d/src'],
+    c_args : cc.get_supported_arguments('-ffp-contract=off'),
+    dependencies : [cc.find_library('m', required : false), dependency('threads')],
+    override_options : ['c_std=gnu17', 'warning_level=0', 'werror=false'])
+box3d_dep = declare_dependency(link_with : box3d_lib, include_directories : include_directories('ThirdParty/box3d/include', is_system : true))
+
 deps = [
     cc.find_library('m', required : false),
     cc.find_library('dl', required : false),
     dependency('threads'),
     sdl_dep,
+    box3d_dep,
 ]
 
 # Steam Audio, if its SDK is there: the release's include folder and the library for this machine. It is not in this
@@ -1174,6 +1201,9 @@ endif
 box_world_test = executable('box_world_test', ['tests/box_world_test.c', 'Quake/box_world.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Boxes of any size moved through a map', box_world_test)
+phys_box3d_test = executable('phys_box3d_test', ['tests/phys_box3d_test.c', 'Quake/phys_box3d.c', 'Quake/box_world.c'],
+    include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+test('Rigid bodies by Box3D, in Quake units', phys_box3d_test)
 stance_test = executable('stance_test', ['tests/stance_test.c', 'Quake/stance.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Player wind, pace and lean', stance_test)

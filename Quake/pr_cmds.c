@@ -1781,7 +1781,8 @@ void PR_spawnfunc_misc_model (edict_t *self)
 /* Fallback for editor-authored sector props when the active progs.dat does not
  * implement these classnames itself. Brush submodels are already precached by
  * SV_SpawnServer. Keep static/kinematic geometry in the BSP collision path;
- * movable props use Quake's axis-aligned toss hull. */
+ * movable props use Quake's axis-aligned toss hull until Box3D takes them
+ * (sv_box3d.c), which turns them as they tumble. */
 qboolean PR_spawnfunc_sector_prop (edict_t *self)
 {
 	const char *classname = PR_GetString (self->v.classname);

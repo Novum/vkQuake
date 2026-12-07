@@ -364,6 +364,59 @@ uint32_t BoxWorld_Planes (const boxw_t *w)
 	return w ? w->pool_count : 0;
 }
 
+int BoxWorld_PieceCorners (const boxw_t *w, uint32_t piece, const float mins[3], const float maxs[3], float (*corners)[3], int room)
+{
+	if (!w || piece >= w->pieces || room < 1) return 0;
+	for (int k = 0; k < 3; ++k)
+		if (!(mins[k] < maxs[k])) return 0;
+	/* The piece's own planes, and the six of the box it is cut down to. A
+	 * piece is where it is behind all of its planes, so each plane's face of
+	 * it is the plane cut down by all the others; its corners are the faces'. */
+	boxw_plane_t planes[BOXW_PLANES + 6];
+	int			 count = 0;
+	for (uint32_t i = 0; i < w->planes_in[piece] && count < BOXW_PLANES; ++i)
+		planes[count++] = w->pool[w->first[piece] + i];
+	float reach = 1;
+	for (int k = 0; k < 3; ++k)
+	{
+		reach = fmaxf (reach, fmaxf (fabsf (mins[k]), fabsf (maxs[k])));
+		/* Not where the piece has a plane already: a face on two planes that
+		 * are one is cut away by each, and lost. */
+		for (int sign = -1; sign <= 1; sign += 2)
+		{
+			boxw_plane_t side = {{0, 0, 0}, sign > 0 ? maxs[k] : -mins[k]};
+			side.normal[k] = (float)sign;
+			bool known = false;
+			for (int i = 0; i < count && !known; ++i)
+				known = Dot (planes[i].normal, side.normal) > 0.9999f && fabsf (planes[i].dist - side.dist) < 0.02f;
+			if (!known) planes[count++] = side;
+		}
+	}
+	int found = 0;
+	for (int i = 0; i < count; ++i)
+	{
+		boxw_face_t face;
+		BoxW_Sheet (&face, planes[i].normal, planes[i].dist, reach);
+		bool left = true;
+		for (int j = 0; j < count && left; ++j)
+			if (j != i) left = BoxW_Cut (&face, planes[j].normal, planes[j].dist);
+		if (!left) continue;
+		for (int c = 0; c < face.count; ++c)
+		{
+			bool known = false;
+			for (int f = 0; f < found && !known; ++f)
+			{
+				const float d[3] = {corners[f][0] - face.corners[c][0], corners[f][1] - face.corners[c][1], corners[f][2] - face.corners[c][2]};
+				known = Dot (d, d) < BOXW_ON * BOXW_ON;
+			}
+			if (known) continue;
+			if (found == room) return found;
+			memcpy (corners[found++], face.corners[c], sizeof (corners[0]));
+		}
+	}
+	return found;
+}
+
 typedef struct
 {
 	const boxw_t *world;

@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "sv_nav.h"
 #include "sv_ragdoll.h"
+#include "sv_box3d.h"
 #include "sv_mannequin.h"
 #include "sv_humanoid.h"
 #include "bgmusic.h"
@@ -690,6 +691,7 @@ void Host_ShutdownServer (qboolean crash)
 	sv.active = false;
 	SV_Nav_Reset ();
 	SV_Ragdoll_Reset ();
+	SV_Box3D_Reset ();
 	SV_Mannequin_Reset ();
 	SV_Humanoid_Reset ();
 

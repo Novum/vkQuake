@@ -45,6 +45,11 @@ void	BoxWorld_Free (boxw_t *world);
 /* How many pieces there are, and how many planes they have between them. */
 uint32_t BoxWorld_Pieces (const boxw_t *world);
 uint32_t BoxWorld_Planes (const boxw_t *world);
+/* The corners of piece `piece` as much of it as is in the box from `mins` to
+ * `maxs`: at most `room` of them, each once. 0 if none of it is in the box.
+ * A piece in the void around a map can be as large as the world; asking for
+ * it a box at a time gives it in parts no larger than the box. */
+int BoxWorld_PieceCorners (const boxw_t *world, uint32_t piece, const float mins[3], const float maxs[3], float (*corners)[3], int room);
 
 typedef struct
 {

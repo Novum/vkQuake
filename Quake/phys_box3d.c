@@ -1,0 +1,454 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Rigid bodies by Box3D, in Quake's units and angles. See phys_box3d.h. */
+#include "phys_box3d.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "box3d/box3d.h"
+#include "box3d/collision.h"
+#include "box3d/math_functions.h"
+
+#define TO_M   (1.0f / PHYSB3_UNITS_PER_METRE)
+#define TO_U   PHYSB3_UNITS_PER_METRE
+#define DEG	   (3.14159265358979f / 180.0f)
+/* The most corners asked of a piece at once. */
+#define CORNERS 512
+/* How far a point that is stopped is kept off what stopped it, in units, as
+ * Quake keeps a point off the hull. A box is kept off by Box3D's own slop. */
+#define POINT_SKIN 0.03125f
+
+typedef struct
+{
+	b3BodyId	  id;
+	physb3_kind_t kind;
+	bool		  used;
+} physb3_slot_t;
+
+struct physb3_s
+{
+	b3WorldId	   world;
+	physb3_slot_t *slots;
+	int32_t		   count, room;
+};
+
+static b3Vec3 ToMetres (const float v[3])
+{
+	return (b3Vec3){v[0] * TO_M, v[1] * TO_M, v[2] * TO_M};
+}
+
+static void ToUnits (b3Vec3 v, float out[3])
+{
+	out[0] = v.x * TO_U;
+	out[1] = v.y * TO_U;
+	out[2] = v.z * TO_U;
+}
+
+/* A turn about one axis. Box3D's own is made with a sine of its own, the
+ * same on every machine and a third of a degree out at worst. */
+static b3Quat AboutAxis (int axis, float degrees)
+{
+	b3Quat q = {{0, 0, 0}, cosf (degrees * DEG * 0.5f)};
+	(&q.v.x)[axis] = sinf (degrees * DEG * 0.5f);
+	return q;
+}
+
+void PhysB3_AnglesToQuat (const float angles[3], float quat[4])
+{
+	const b3Quat yaw = AboutAxis (2, angles[1]), pitch = AboutAxis (1, angles[0]), roll = AboutAxis (0, angles[2]);
+	const b3Quat q = b3NormalizeQuat (b3MulQuat (yaw, b3MulQuat (pitch, roll)));
+	quat[0] = q.v.x;
+	quat[1] = q.v.y;
+	quat[2] = q.v.z;
+	quat[3] = q.s;
+}
+
+void PhysB3_QuatToAngles (const float quat[4], float angles[3])
+{
+	const b3Matrix3 m = b3MakeMatrixFromQuat (b3NormalizeQuat ((b3Quat){{quat[0], quat[1], quat[2]}, quat[3]}));
+	/* m = Rz(yaw) Ry(pitch) Rx(roll): its first column is (cy cp, sy cp, -sp),
+	 * and its last row (-sp, cp sr, cp cr). */
+	const float down = fminf (1, fmaxf (-1, -m.cx.z));
+	angles[0] = asinf (down) / DEG;
+	if (fabsf (m.cx.z) > 0.99999f)
+	{
+		/* Straight up or down, a turn about z and one about x are the same
+		 * turn: it is all given to the yaw. */
+		angles[1] = atan2f (-m.cy.x, m.cy.y) / DEG;
+		angles[2] = 0;
+	}
+	else
+	{
+		angles[1] = atan2f (m.cx.y, m.cx.x) / DEG;
+		angles[2] = atan2f (m.cy.z, m.cz.z) / DEG;
+	}
+}
+
+static b3Quat Turn (const float angles[3])
+{
+	float q[4];
+	PhysB3_AnglesToQuat (angles, q);
+	return (b3Quat){{q[0], q[1], q[2]}, q[3]};
+}
+
+static physb3_slot_t *Slot (const physb3_t *w, physb3_body_t body)
+{
+	if (!w || body < 0 || body >= w->count || !w->slots[body].used) return NULL;
+	return &w->slots[body];
+}
+
+/* A box that pushes only up and down is marked so. */
+static char sideways_free;
+
+/* What a box that pushes only up and down meets beside it is not pushed by
+ * it: it is held off only from above and below, and whoever moves the box
+ * pushes what is beside it as it will. */
+static bool PhysB3_PreSolve (b3ShapeId a, b3ShapeId b, b3Pos point, b3Vec3 normal, void *context)
+{
+	(void)point;
+	(void)context;
+	if (b3Shape_GetUserData (a) != &sideways_free && b3Shape_GetUserData (b) != &sideways_free) return true;
+	return fabsf (normal.z) >= 0.7f;
+}
+
+physb3_t *PhysB3_Create (float gravity)
+{
+	physb3_t *w = calloc (1, sizeof (*w));
+	if (!w) return NULL;
+	b3WorldDef def = b3DefaultWorldDef ();
+	def.gravity = (b3Vec3){0, 0, -gravity * TO_M};
+	w->world = b3CreateWorld (&def);
+	b3World_SetPreSolveCallback (w->world, PhysB3_PreSolve, NULL);
+	return w;
+}
+
+void PhysB3_Free (physb3_t *w)
+{
+	if (!w) return;
+	b3DestroyWorld (w->world);
+	free (w->slots);
+	free (w);
+}
+
+void PhysB3_SetGravity (physb3_t *w, float gravity)
+{
+	if (w) b3World_SetGravity (w->world, (b3Vec3){0, 0, -gravity * TO_M});
+}
+
+static physb3_body_t NewSlot (physb3_t *w)
+{
+	for (int32_t i = 0; i < w->count; ++i)
+		if (!w->slots[i].used) return i;
+	if (w->count == w->room)
+	{
+		const int32_t  room = w->room ? w->room * 2 : 64;
+		physb3_slot_t *grown = realloc (w->slots, (size_t)room * sizeof (*grown));
+		if (!grown) return -1;
+		w->slots = grown;
+		w->room = room;
+	}
+	return w->count++;
+}
+
+static b3BodyType TypeOf (physb3_kind_t kind)
+{
+	return kind == PHYSB3_LOOSE ? b3_dynamicBody : kind == PHYSB3_MOVER ? b3_kinematicBody : b3_staticBody;
+}
+
+/* One shape of up to `count` corners, in units about the body's origin. */
+static bool AddHull (b3BodyId body, const b3ShapeDef *def, float (*corners)[3], int count)
+{
+	if (count < 4) return false;
+	b3Vec3 points[CORNERS];
+	for (int i = 0; i < count; ++i)
+		points[i] = ToMetres (corners[i]);
+	b3HullData *hull = b3CreateHull (points, count, B3_MAX_HULL_VERTICES);
+	if (!hull) return false;
+	b3CreateHullShape (body, def, hull);
+	b3DestroyHull (hull);
+	return true;
+}
+
+physb3_body_t PhysB3_AddModel (physb3_t *w, physb3_kind_t kind, const boxw_t *pieces, const float mins[3], const float maxs[3], const float origin[3],
+	const float angles[3], float density, int *shapes)
+{
+	if (shapes) *shapes = 0;
+	if (!w || !pieces) return -1;
+	const physb3_body_t slot = NewSlot (w);
+	if (slot < 0) return -1;
+	b3BodyDef body_def = b3DefaultBodyDef ();
+	body_def.type = TypeOf (kind);
+	body_def.position = ToMetres (origin);
+	body_def.rotation = Turn (angles);
+	const b3BodyId body = b3CreateBody (w->world, &body_def);
+	b3ShapeDef def = b3DefaultShapeDef ();
+	def.density = density;
+	def.updateBodyMass = false;
+	def.baseMaterial.friction = 0.6f;
+	static float corners[CORNERS][3];
+	int			 made = 0;
+	for (uint32_t p = 0; p < BoxWorld_Pieces (pieces); ++p)
+	{
+		const int count = BoxWorld_PieceCorners (pieces, p, mins, maxs, corners, CORNERS);
+		if (count < 4) continue;
+		float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
+		for (int i = 0; i < count; ++i)
+			for (int k = 0; k < 3; ++k)
+			{
+				low[k] = fminf (low[k], corners[i][k]);
+				high[k] = fmaxf (high[k], corners[i][k]);
+			}
+		if (high[0] - low[0] <= PHYSB3_PART && high[1] - low[1] <= PHYSB3_PART && high[2] - low[2] <= PHYSB3_PART)
+		{
+			made += AddHull (body, &def, corners, count);
+			continue;
+		}
+		/* A large piece in parts, a part to each square of a grid. */
+		int cells[3];
+		for (int k = 0; k < 3; ++k)
+			cells[k] = (int)ceilf ((high[k] - low[k]) / PHYSB3_PART);
+		for (int x = 0; x < cells[0]; ++x)
+			for (int y = 0; y < cells[1]; ++y)
+				for (int z = 0; z < cells[2]; ++z)
+				{
+					const int at[3] = {x, y, z};
+					float	  from[3], to[3];
+					for (int k = 0; k < 3; ++k)
+					{
+						from[k] = low[k] + (float)at[k] * PHYSB3_PART;
+						to[k] = fminf (high[k], from[k] + PHYSB3_PART);
+					}
+					made += AddHull (body, &def, corners, BoxWorld_PieceCorners (pieces, p, from, to, corners, CORNERS));
+				}
+	}
+	if (!made)
+	{
+		b3DestroyBody (body);
+		return -1;
+	}
+	if (kind == PHYSB3_LOOSE) b3Body_ApplyMassFromShapes (body);
+	w->slots[slot] = (physb3_slot_t){body, kind, true};
+	if (shapes) *shapes = made;
+	return slot;
+}
+
+physb3_body_t PhysB3_AddBox (physb3_t *w, const float mins[3], const float maxs[3], const float origin[3], bool sideways)
+{
+	if (!w) return -1;
+	for (int k = 0; k < 3; ++k)
+		if (!(maxs[k] > mins[k])) return -1;
+	const physb3_body_t slot = NewSlot (w);
+	if (slot < 0) return -1;
+	b3BodyDef body_def = b3DefaultBodyDef ();
+	body_def.type = b3_kinematicBody;
+	body_def.position = ToMetres (origin);
+	const b3BodyId body = b3CreateBody (w->world, &body_def);
+	const b3BoxHull box = b3MakeOffsetBoxHull ((maxs[0] - mins[0]) * 0.5f * TO_M, (maxs[1] - mins[1]) * 0.5f * TO_M, (maxs[2] - mins[2]) * 0.5f * TO_M,
+		(b3Vec3){(maxs[0] + mins[0]) * 0.5f * TO_M, (maxs[1] + mins[1]) * 0.5f * TO_M, (maxs[2] + mins[2]) * 0.5f * TO_M});
+	b3ShapeDef def = b3DefaultShapeDef ();
+	def.baseMaterial.friction = 0.6f;
+	if (!sideways)
+	{
+		def.userData = &sideways_free;
+		def.enablePreSolveEvents = true;
+	}
+	b3CreateHullShape (body, &def, &box.base);
+	w->slots[slot] = (physb3_slot_t){body, PHYSB3_MOVER, true};
+	return slot;
+}
+
+void PhysB3_Remove (physb3_t *w, physb3_body_t body)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return;
+	b3DestroyBody (slot->id);
+	slot->used = false;
+}
+
+bool PhysB3_Exists (const physb3_t *w, physb3_body_t body)
+{
+	return Slot (w, body) != NULL;
+}
+
+void PhysB3_MoveTo (physb3_t *w, physb3_body_t body, const float origin[3], const float angles[3], float seconds)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_MOVER || !(seconds > 0)) return;
+	const b3WorldTransform now = b3Body_GetTransform (slot->id);
+	const b3Vec3		   p = ToMetres (origin);
+	const b3Quat		   q = Turn (angles);
+	/* One that stays where it is is left alone, to sleep. */
+	const float moved = fabsf (p.x - now.p.x) + fabsf (p.y - now.p.y) + fabsf (p.z - now.p.z);
+	const float turned = fabsf (b3Dot (q.v, now.q.v) + q.s * now.q.s);
+	if (moved < 1e-6f && turned > 1 - 1e-7f)
+	{
+		const b3Vec3 v = b3Body_GetLinearVelocity (slot->id), a = b3Body_GetAngularVelocity (slot->id);
+		if (v.x || v.y || v.z || a.x || a.y || a.z)
+		{
+			b3Body_SetLinearVelocity (slot->id, (b3Vec3){0, 0, 0});
+			b3Body_SetAngularVelocity (slot->id, (b3Vec3){0, 0, 0});
+		}
+		return;
+	}
+	b3Body_SetTargetTransform (slot->id, (b3WorldTransform){p, q}, seconds, true);
+}
+
+void PhysB3_Put (physb3_t *w, physb3_body_t body, const float origin[3], const float angles[3], const float velocity[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return;
+	b3Body_SetTransform (slot->id, ToMetres (origin), Turn (angles));
+	if (slot->kind != PHYSB3_STILL)
+	{
+		b3Body_SetAwake (slot->id, true);
+		b3Body_SetLinearVelocity (slot->id, velocity ? ToMetres (velocity) : (b3Vec3){0, 0, 0});
+		b3Body_SetAngularVelocity (slot->id, (b3Vec3){0, 0, 0});
+	}
+}
+
+void PhysB3_Step (physb3_t *w, float seconds)
+{
+	if (w && seconds > 0) b3World_Step (w->world, seconds, 4);
+}
+
+void PhysB3_Place (const physb3_t *w, physb3_body_t body, float origin[3], float angles[3], float velocity[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return;
+	const b3WorldTransform at = b3Body_GetTransform (slot->id);
+	if (origin) ToUnits (at.p, origin);
+	if (angles)
+	{
+		const float q[4] = {at.q.v.x, at.q.v.y, at.q.v.z, at.q.s};
+		PhysB3_QuatToAngles (q, angles);
+	}
+	if (velocity) ToUnits (b3Body_GetLinearVelocity (slot->id), velocity);
+}
+
+void PhysB3_Bounds (const physb3_t *w, physb3_body_t body, float mins[3], float maxs[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return;
+	const b3AABB box = b3Body_ComputeAABB (slot->id);
+	ToUnits (box.lowerBound, mins);
+	ToUnits (box.upperBound, maxs);
+}
+
+bool PhysB3_Awake (const physb3_t *w, physb3_body_t body)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	return slot && b3Body_IsAwake (slot->id);
+}
+
+float PhysB3_Mass (const physb3_t *w, physb3_body_t body)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	return slot ? b3Body_GetMass (slot->id) : 0;
+}
+
+void PhysB3_PointVelocity (const physb3_t *w, physb3_body_t body, const float point[3], float velocity[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot)
+	{
+		velocity[0] = velocity[1] = velocity[2] = 0;
+		return;
+	}
+	ToUnits (b3Body_GetWorldPointVelocity (slot->id, ToMetres (point)), velocity);
+}
+
+void PhysB3_Push (physb3_t *w, physb3_body_t body, const float point[3], const float impulse[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE) return;
+	b3Body_ApplyLinearImpulse (slot->id, ToMetres (impulse), ToMetres (point), true);
+}
+
+void PhysB3_Enable (physb3_t *w, physb3_body_t body, bool enabled)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || b3Body_IsEnabled (slot->id) == enabled) return;
+	if (enabled) b3Body_Enable (slot->id);
+	else b3Body_Disable (slot->id);
+}
+
+/* A box's corners about where it is, in metres, each once: a box flat in
+ * some way has fewer. */
+static b3ShapeProxy BoxProxy (const float mins[3], const float maxs[3], b3Vec3 points[8])
+{
+	int count = 0;
+	for (int i = 0; i < 8; ++i)
+	{
+		const b3Vec3 corner = {(i & 1 ? maxs[0] : mins[0]) * TO_M, (i & 2 ? maxs[1] : mins[1]) * TO_M, (i & 4 ? maxs[2] : mins[2]) * TO_M};
+		bool		 known = false;
+		for (int j = 0; j < count && !known; ++j)
+			known = corner.x == points[j].x && corner.y == points[j].y && corner.z == points[j].z;
+		if (!known) points[count++] = corner;
+	}
+	return (b3ShapeProxy){points, count, 0};
+}
+
+bool PhysB3_Overlaps (const physb3_t *w, physb3_body_t body, const float origin[3], const float mins[3], const float maxs[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return false;
+	b3Vec3			   points[8];
+	const b3ShapeProxy proxy = BoxProxy (mins, maxs, points);
+	return b3Body_OverlapShape (slot->id, ToMetres (origin), &proxy, b3DefaultQueryFilter (), b3Body_GetTransform (slot->id));
+}
+
+void PhysB3_Sweep (const physb3_t *w, physb3_body_t body, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace)
+{
+	memset (trace, 0, sizeof (*trace));
+	trace->fraction = 1;
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot) return;
+	const float way[3] = {end[0] - start[0], end[1] - start[1], end[2] - start[2]};
+	const float length = sqrtf (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+	const b3WorldTransform at = b3Body_GetTransform (slot->id);
+	const b3QueryFilter	   filter = b3DefaultQueryFilter ();
+	const b3Vec3		   origin = ToMetres (start);
+	b3Vec3				   points[8];
+	const b3ShapeProxy	   proxy = BoxProxy (mins, maxs, points);
+	/* In it already: on its way out, or put there by the body. The body is
+	 * pushed off it, if it is a player's, by the box Box3D has of it. */
+	if (b3Body_OverlapShape (slot->id, origin, &proxy, filter, at)) return;
+	if (length < 1e-4f) return;
+	b3BodyCastResult hit;
+	float			 fraction;
+	if (proxy.count == 1)
+	{
+		hit = b3Body_CastRay (slot->id, b3Add (origin, points[0]), ToMetres (way), filter, 1, at);
+		fraction = hit.fraction - POINT_SKIN / length;
+	}
+	else
+	{
+		/* It may begin a little off the body, where the last move left it:
+		 * from there only a move that goes nearer is stopped. */
+		hit = b3Body_CastShape (slot->id, origin, &proxy, ToMetres (way), filter, 1, true, at);
+		fraction = hit.fraction;
+	}
+	if (!hit.hit) return;
+	trace->fraction = fminf (1, fmaxf (0, fraction));
+	trace->normal[0] = hit.normal.x;
+	trace->normal[1] = hit.normal.y;
+	trace->normal[2] = hit.normal.z;
+	float point[3];
+	ToUnits (hit.point, point);
+	trace->dist = trace->normal[0] * point[0] + trace->normal[1] * point[1] + trace->normal[2] * point[2];
+}
+
+int PhysB3_Bodies (const physb3_t *w, int *awake)
+{
+	int count = 0, up = 0;
+	if (w)
+		for (int32_t i = 0; i < w->count; ++i)
+			if (w->slots[i].used)
+			{
+				++count;
+				up += b3Body_IsAwake (w->slots[i].id);
+			}
+	if (awake) *awake = up;
+	return count;
+}

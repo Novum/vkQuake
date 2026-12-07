@@ -1,14 +1,17 @@
-# Physics: bodies and ragdolls
+# Physics: bodies, ragdolls and props
 
 The engine has a small solver of its own, and one thing built on it so far:
-a monster that dies falls down as a ragdoll. The bodies are simulated on the
-server.
+a monster that dies falls down as a ragdoll. A map's movable props are moved
+by another, Box3D ([Props moved by Box3D](#props-moved-by-box3d)). Both are
+simulated on the server.
 
 | File | What it is |
 | --- | --- |
 | `Quake/phys_body.c` | The solver: particles, links, hinges and bones. No engine dependencies. |
 | `Quake/phys_ragdoll.c` | A ragdoll from a model's skeleton, and its pose back. No engine dependencies. |
 | `Quake/sv_ragdoll.c` | The server's bodies: which entities have one, what stops them, what carries them. |
+| `Quake/phys_box3d.c` | Rigid bodies by Box3D (`ThirdParty/box3d`), in Quake's units and angles. No engine dependencies. |
+| `Quake/sv_box3d.c` | The server's props: which entities Box3D moves, what pushes them, what they stop. |
 
 ## The solver
 
@@ -206,6 +209,87 @@ places. A body on a lift is then drawn still against the lift. Drawn at its
 last pose it was a part of a tick ahead of the lift, by a different amount
 each frame, and shook on it. A body at rest has the same pose twice.
 
+## Props moved by Box3D
+
+A map's `prop_movable`, made in the map editor, is a rigid body of
+[Box3D](https://github.com/erincatto/box3d), Erin Catto's 3D successor to
+Box2D. It falls, slides, tumbles, stacks, rides lifts and is pushed. Players
+and monsters are still moved by Quake's own collision: Box3D moves only the
+props, and everything else is told to it as something that pushes them or
+stops them.
+
+Box3D works in metres. `phys_box3d.c` gives it Quake's units, 32 to a metre,
+and Quake's angles: a prop's `angles` are what the renderer turns a brush
+model by, so a tilted prop is drawn where it lies.
+
+### What is in Box3D's world
+
+Nothing is made until a map has a prop in it.
+
+- **The map.** The world model's convex pieces (`box_world.h`), each cut to
+  the map's bounds and into parts no larger than 1024 units, as one body
+  that never moves. A small map is a few shapes, made in well under a
+  millisecond.
+- **Props.** A `prop_movable` whose game code has no `prop_movable` of its
+  own. Its pieces are one body, of `sv_box3d_density` kilograms a cubic metre:
+  a crate 32 units on a side is a cubic metre, 150 kg by default. Its
+  `movetype` becomes `MOVETYPE_NONE`, so Quake's toss and pushers leave it
+  alone. Each tick its `origin`, `angles`, `velocity` and box are set from
+  the body.
+- **Movers.** Every `SOLID_BSP` brush entity: doors, lifts, trains,
+  `prop_static`. Each tick Box3D is told where it is, and moves it there at
+  the speed that takes it there, pushing the props in its way. A crate on a
+  train rides it. One that goes more than 128 units in a tick is put there
+  instead.
+- **Players and monsters.** Each `SOLID_SLIDEBOX`, and each `SOLID_BBOX`
+  thing that does not move, as a box that is not turned, put where it is
+  each tick. A crate lands on one and rests on its head. A box pushes props
+  only up and down: one walked into is pushed by the rule below, not shoved
+  aside at full speed. A player in noclip is not in it.
+
+### What a prop stops
+
+A trace against a prop is a sweep against its Box3D shapes, so a turned
+prop stops a player, a monster, a shot or a thrown thing where it is drawn.
+A box that stops against one is kept about a sixth of a unit off it. A box
+that begins inside a prop is not stopped by it: it is on its way out.
+
+### Pushing
+
+A player who walks into a prop pushes it, as fast as half their pace. One
+heavier than `sv_box3d_push` goes slower, in proportion: at the default
+density, a prop of 1800 kg goes at about 13 units a second. The push is at
+the player's middle height or the prop's, whichever is lower, so a crate
+slides rather than tips. A player standing on a prop does not push it, and
+neither does one walking away from it. Box3D is told how fast the player
+means to go, from their movement keys, because a player walked up against a
+crate is stopped each tick and is going at hardly any speed.
+
+### Settings
+
+| Cvar | Default | Meaning |
+| --- | --- | --- |
+| `sv_box3d` | `1` | Props are moved by Box3D. `0` gives them back to Quake's toss, upright where they lie: boxes that slide when walked into and never turn. |
+| `sv_box3d_density` | `150` | Kilograms a cubic metre, for a prop made from then on. |
+| `sv_box3d_push` | `150` | The heaviest prop, in kilograms, pushed at half a player's pace. |
+
+`box3d_stats` prints how many bodies there are and how many are awake, how
+many shapes the map is and what the tick cost. `box3d_stats <entity>` prints
+one: what it is to Box3D, where it is, how it is turned, how fast it goes,
+its mass and whether it is asleep.
+
+### What is not there yet
+
+- A player standing on a prop is not carried by it.
+- Shots and explosions do not push props. Monsters do not push them either.
+- Static models, which stop ragdolls, do not stop props.
+- A door does not stop for a prop. A prop caught between a mover and a wall
+  can be thrown out hard.
+- A prop always starts upright: the editor's prop spawn clears its angles.
+- Ragdolls are still the engine's own solver, and do not meet props.
+- Box3D's tick on a large map, and the time it takes to make a large map's
+  shapes, have not been measured.
+
 ## What is not there yet
 
 - Two bodies pass through each other, and so do a body and a living monster.
@@ -250,4 +334,20 @@ way between its two poses half way between two ticks.
 ```sh
 python3 tests/smoke_ragdoll.py --binary build/vkquake --basedir /path/to/quake \
     --quiverscript build/quiverscript --qcc build/fteqcc --qc-source build/id1-quakec
+```
+
+`tests/phys_box3d_test.c` runs with the unit tests. It checks the angles
+against the renderer's turn, the corners of pieces, a crate dropped on a
+floor, a box swept along, onto and away from it, a point shot at it, a mover
+pushing it, and a player's box that holds a crate up but does not shove it.
+
+`tests/smoke_box3d.py` runs a small map on a dedicated server, with no
+window: a crate falls to the floor, another lands on it and rests there, a
+flown box is stopped at the first one's side and a shot meets it, and a
+third crate rides a train up and down.
+
+```sh
+python3 tests/smoke_box3d.py --binary build/vkquake --basedir /path/to/quake \
+    --quiverscript build/quiverscript --qcc build/fteqcc --qc-source build/id1-quakec \
+    --qbsp build/quiver-qbsp
 ```

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "sv_stance.h"
+#include "sv_box3d.h"
 #include "sv_dialogue.h"
 #include "sv_character.h"
 #include "sv_mannequin.h"
@@ -460,6 +461,8 @@ static void SV_Impact (edict_t *e1, edict_t *e2)
 	assert (!e1->free && !e2->free);
 	SV_PushNativeSectorProp (e1, e2);
 	SV_PushNativeSectorProp (e2, e1);
+	SV_Box3D_Touch (e1, e2);
+	SV_Box3D_Touch (e2, e1);
 
 	int old_self, old_other, e1_prog, e2_prog;
 
@@ -2844,6 +2847,12 @@ void SV_Physics (void)
 
 	if (pr_global_struct->force_retouch)
 		pr_global_struct->force_retouch--;
+
+	/* What Box3D moves goes after everything else has, this tick: a crate on
+	 * a lift goes where the lift has just gone, and one a player walked into
+	 * at once. */
+	if (qcvm == &sv.qcvm && !(sv_freezenonclients.value))
+		SV_Box3D_Tick (host_frametime);
 
 	if (!(sv_freezenonclients.value && qcvm == &sv.qcvm))
 		qcvm->time += host_frametime;

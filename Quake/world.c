@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "box_world.h"
+#include "sv_box3d.h"
 #include "sv_stance.h"
 
 // FTE-opimized world queries
@@ -1008,7 +1009,7 @@ static qboolean sv_exact_box;
 
 /* The solid parts of a brush model as convex pieces, made the first time
  * they are wanted. NULL if they cannot be made. */
-static struct boxw_s *SV_BoxWorldFor (qmodel_t *model)
+struct boxw_s *SV_BoxWorldFor (qmodel_t *model)
 {
 	if (model->box_world || model->box_world_tried) return model->box_world;
 	model->box_world_tried = true;
@@ -1148,6 +1149,10 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	trace.fraction = 1;
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
+
+	/* A thing Box3D moves is as its body is, turned as it is. */
+	if (SV_Box3D_Clip (ent, start, mins, maxs, end, &trace))
+		return trace;
 
 	// get the clipping hull
 	hull = SV_HullForEntity (ent, mins, maxs, offset);
