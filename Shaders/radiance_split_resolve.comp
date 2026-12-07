@@ -40,6 +40,24 @@ float RC_SplitNeighbours (uint cascade, uint lod, vec3 position, out RCSplitNeig
 	return total;
 }
 
+/* Cascade 0 keeps each direction's light from frame to frame: a frame's
+ * few rays per probe (r_radiance_split_probe_rays) leave most directions
+ * unsampled and the rest noisy. This frame's light, where a ray brought
+ * some, is blended with what the same probe held last frame, keeping
+ * `rcSplitPreviousLengths.y` of the old; a direction no ray reached keeps
+ * last frame's. A probe new to its cell starts from this frame's alone. */
+uint RC_SplitHistory (uint probe, uint direction, bool sampled, vec3 radiance)
+{
+	float keep = rcSplitPreviousLengths.y;
+	uint previous = keep > 0.0 ? RC_SplitPreviousProbe (rcSplitProbes[rcSplitProbeBase[0] + probe].key) : 0u;
+	uint past = RC_SPLIT_INVALID_RADIANCE;
+	if (previous != 0u && previous - 1u < rcSplitProbeLimit[0])
+		past = rcSplitPreviousMerged[RC_SplitRecord (0u, previous - 1u, direction)];
+	if (!sampled) return past;
+	if (past == RC_SPLIT_INVALID_RADIANCE) return RC_SplitPackRGB9E5 (radiance);
+	return RC_SplitPackRGB9E5 (mix (radiance, RC_SplitUnpackRGB9E5 (past), keep));
+}
+
 void RC_SplitMerge (uint cascade, uint id)
 {
 	uint directions = RC_SplitDirections (cascade);
@@ -50,7 +68,11 @@ void RC_SplitMerge (uint cascade, uint id)
 	/* Consume the deposits: the next frame's trace starts from zero. */
 	if (d != uvec4 (0u)) rcSplitDeposit[record] = uvec4 (0u);
 	uint count = d.w & 0xffffu;
-	if (count == 0u) { rcSplitMerged[record] = RC_SPLIT_INVALID_RADIANCE; return; }
+	if (count == 0u)
+	{
+		rcSplitMerged[record] = cascade == 0u ? RC_SplitHistory (probe, direction, false, vec3 (0.0)) : RC_SPLIT_INVALID_RADIANCE;
+		return;
+	}
 	vec3 radiance = vec3 (d.xyz) / (RC_SPLIT_FIXED * float (count));
 	float transmittance = float (d.w >> 16u) / float (count);
 	if (transmittance > 0.0 && cascade + 1u < RC_SPLIT_CASCADES)
@@ -82,7 +104,7 @@ void RC_SplitMerge (uint cascade, uint id)
 		}
 		if (children > 0.0) radiance += transmittance * far / children;
 	}
-	rcSplitMerged[record] = RC_SplitPackRGB9E5 (radiance);
+	rcSplitMerged[record] = cascade == 0u ? RC_SplitHistory (probe, direction, true, radiance) : RC_SplitPackRGB9E5 (radiance);
 }
 
 /* Irradiance / PI for one octahedral texel of one cascade 0 probe: the

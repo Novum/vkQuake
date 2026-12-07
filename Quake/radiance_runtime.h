@@ -49,7 +49,8 @@ extern cvar_t r_radiance_shadow_radius;
 extern cvar_t r_radiance_shadow_pvs;
 extern cvar_t r_radiance_light_loop;
 extern cvar_t r_radiance_split_spacing, r_radiance_split_t0, r_radiance_split_lod, r_radiance_split_stride,
-	r_radiance_split_hit_lights, r_radiance_split_bounces, r_radiance_split_probe_rays, r_radiance_split_blur;
+	r_radiance_split_hit_lights, r_radiance_split_bounces, r_radiance_split_probe_rays, r_radiance_split_blur,
+	r_radiance_split_history;
 /* World-space blur strength for split cascades' indirect, 0 when not live. */
 float R_RadianceSplitBlur (void);
 void R_RadiancePVSVerify_f (void);

@@ -51,7 +51,7 @@ layout (std430, set = RC_SPLIT_SET, binding = 9) readonly buffer RCSplitView
 	 * no previous frame) and its LOD reach in cells (x), for keys of the
 	 * previous cascade 0 table below. */
 	vec4 rcSplitPreviousCameraSpacing;
-	vec4 rcSplitPreviousLengths;
+	vec4 rcSplitPreviousLengths; /* x: LOD reach in cells; y: history kept (RC_SplitHistory) */
 };
 /* Copies of the previous frame's cascade 0 hash table and irradiance, made
  * after its shading pass, for multiple bounces. */
@@ -63,6 +63,9 @@ layout (std430, set = RC_SPLIT_SET, binding = 12) readonly buffer RCSplitPreviou
  * probe's key and takes its trilinear neighbours from here. */
 const uint RC_SPLIT_NEIGHBOURHOOD = 27u;
 layout (std430, set = RC_SPLIT_SET, binding = 13) buffer RCSplitNeighbourTable { uint rcSplitNeighbourTable[]; };
+/* A copy of the previous frame's cascade 0 merged radiance, made with the
+ * table above, which RC_SplitHistory carries into this frame's. */
+layout (std430, set = RC_SPLIT_SET, binding = 14) readonly buffer RCSplitPreviousMerged { uint rcSplitPreviousMerged[]; };
 
 const float RC_SPLIT_FIXED = 4096.0;
 const float RC_SPLIT_DEPOSIT_MAX = 4096.0;
@@ -102,4 +105,39 @@ uint RC_SplitRecord (uint cascade, uint probe, uint direction)
  * before that declaration is 1. */
 uint RC_SplitInvocation () { return (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex; }
 uint RC_SplitProbeCount (uint cascade) { return min (rcSplitCounters[cascade], rcSplitProbeLimit[cascade]); }
+
+/* The previous recorded frame, for keys of its cascade 0 table. */
+RCSplitFrame RC_SplitPreviousFrame ()
+{
+	RCSplitFrame previous = rcSplit;
+	previous.camera_spacing = rcSplitPreviousCameraSpacing;
+	previous.lengths.z = rcSplitPreviousLengths.x;
+	return previous;
+}
+
+/* Last frame's cascade 0 probe index + 1 for a key of its table, or 0. */
+uint RC_SplitFindPrevious (uint key)
+{
+	if (key == RC_SPLIT_EMPTY) return 0u;
+	uint slot = RC_SplitHash (key) & (RC_SPLIT_SLOTS - 1u);
+	for (uint i = 0u; i < 32u; ++i, slot = (slot + 1u) & (RC_SPLIT_SLOTS - 1u))
+	{
+		uint stored = rcSplitPreviousKeys[slot];
+		if (stored == key) return rcSplitPreviousSlotProbe[slot];
+		if (stored == RC_SPLIT_EMPTY) return 0u;
+	}
+	return 0u;
+}
+
+/* Last frame's probe (index + 1) of the cell and LOD a cascade 0 key names
+ * this frame, or 0. Keys count cells from the camera's, so the cell is found
+ * again from where it is. A change of spacing leaves no such probe. */
+uint RC_SplitPreviousProbe (uint key)
+{
+	if (!(rcSplitPreviousCameraSpacing.w > 0.0) || rcSplitPreviousCameraSpacing.w != rcSplit.camera_spacing.w) return 0u;
+	uint lod = RC_SplitKeyLod (key);
+	float spacing = RC_SplitSpacing (rcSplit, 0u, lod);
+	vec3 center = RC_SplitCellCenter (rcSplit, RC_SplitKeyCell (key), spacing);
+	return RC_SplitFindPrevious (RC_SplitKey (RC_SplitNearestCell (RC_SplitPreviousFrame (), center, spacing), lod));
+}
 #endif

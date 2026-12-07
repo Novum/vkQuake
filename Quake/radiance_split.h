@@ -46,6 +46,7 @@ typedef struct
 	uint32_t frame;
 	bool sampled_lights; /* one importance-sampled shadow ray per off-screen hit instead of one per light */
 	bool bounce;         /* hits add last frame's irradiance (multiple bounces) */
+	float history;       /* how much of last frame's light a cascade 0 direction keeps, 0 to 0.98 */
 	bool enabled;
 } rc_split_params_t;
 
@@ -57,6 +58,8 @@ void RCSplit_DestroyPipelines (rc_split_pipelines_t *pipelines);
 /* Frame parameters (engine) and pipelines (receiver frame recorder) for the
  * next receiver recording. Disabled parameters or NULL pipelines skip it. */
 void RCSplit_SetParams (const rc_split_params_t *params);
+/* The next recording takes nothing from the frames before it (a new map). */
+void RCSplit_ForgetHistory (void);
 void RCSplit_SetPipelines (const struct rc_split_pipelines_s *pipelines);
 /* Records every pass. Call outside a render pass after the receiver direct
  * dispatch, with the direct set's images in their direct-pass layouts. */

@@ -932,6 +932,7 @@ bool R_RadianceFramePrepare (uint32_t slot, VkFence fence, VkCommandBuffer comma
 		e->light_history = false;
 		e->cascades.needs_clear = true;
 		RC_SchedulerReset (&e->scheduler);
+		RCSplit_ForgetHistory ();
 	}
 	e->attempted[slot] = true;
 	if (e->queries)
@@ -1028,7 +1029,8 @@ bool R_RadianceFramePrepare (uint32_t slot, VkFence fence, VkCommandBuffer comma
 			.length_scale = 4.0f, .lod_cells = CLAMP (4.0f, r_radiance_split_lod.value, 120.0f), .ray_offset = 0.1f,
 			.stride = (uint32_t)CLAMP (1, (int)r_radiance_split_stride.value, 4), .frame = (uint32_t)e->frame_serial,
 			.ray_cap = (uint32_t)CLAMP (0, (int)r_radiance_split_probe_rays.value, 65536),
-			.sampled_lights = r_radiance_split_hit_lights.value < 1, .bounce = r_radiance_split_bounces.value >= 2, .enabled = split};
+			.sampled_lights = r_radiance_split_hit_lights.value < 1, .bounce = r_radiance_split_bounces.value >= 2,
+			.history = r_radiance_split_history.value, .enabled = split};
 		RCSplit_SetParams (&params);
 		const bool split_live = split && RCSplit_RecordedRecent ();
 		if (split_live)

@@ -6,6 +6,7 @@ bool RCSplit_CreatePipelines (rc_split_pipelines_t *out, VkPhysicalDevice physic
 { (void)out; (void)physical; (void)device; (void)cache; (void)direct; (void)radiance; (void)hardware; return false; }
 void RCSplit_DestroyPipelines (rc_split_pipelines_t *pipelines) { if (pipelines) memset (pipelines, 0, sizeof (*pipelines)); }
 void RCSplit_SetParams (const rc_split_params_t *params) { (void)params; }
+void RCSplit_ForgetHistory (void) {}
 void RCSplit_SetPipelines (const struct rc_split_pipelines_s *pipelines) { (void)pipelines; }
 bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDescriptorSet radiance_set, uint32_t width, uint32_t height,
 	const float inverse_view_projection[16], const int32_t viewport[4], float divisor)

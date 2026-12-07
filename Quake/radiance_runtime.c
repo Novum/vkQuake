@@ -106,6 +106,10 @@ cvar_t r_radiance_split_hit_lights = {"r_radiance_split_hit_lights", "0", CVAR_A
 cvar_t r_radiance_split_bounces = {"r_radiance_split_bounces", "2", CVAR_ARCHIVE};
 /* Most GI rays per cascade 0 probe and frame (0: one per r_radiance_split_stride square). */
 cvar_t r_radiance_split_probe_rays = {"r_radiance_split_probe_rays", "64", CVAR_ARCHIVE};
+/* Temporal denoising of the split cascades: how much of its light from the
+ * frame before each near probe direction keeps, 0 (none: this frame's rays
+ * alone) to 0.98. Directions no ray reached this frame keep theirs. */
+cvar_t r_radiance_split_history = {"r_radiance_split_history", "0.9", CVAR_ARCHIVE};
 /* World-space blur of the split cascades' receiver indirect light, in units of
  * r_radiance_split_spacing: 0 leaves it unfiltered, 1 a gentle 1.5-cell, 2 a
  * wide 2.5-cell kernel. Needs r_radiance_receiver_filter 1. */
@@ -519,6 +523,7 @@ void R_RadianceInit (void)
 	Cvar_RegisterVariable (&r_radiance_split_hit_lights);
 	Cvar_RegisterVariable (&r_radiance_split_bounces);
 	Cvar_RegisterVariable (&r_radiance_split_probe_rays);
+	Cvar_RegisterVariable (&r_radiance_split_history);
 	Cvar_RegisterVariable (&r_radiance_split_blur);
 	Cvar_RegisterVariable (&r_radiance_stats_report);
 	Cvar_RegisterVariable (&r_radiance_sky_ambient);

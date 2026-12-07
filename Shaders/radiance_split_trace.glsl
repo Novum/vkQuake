@@ -144,19 +144,6 @@ void RC_SplitSampledDirect (vec3 position, vec3 normal, inout uint random, out v
 	minimum *= 0.3183098861837907;
 }
 
-uint RC_SplitFindPrevious (uint key)
-{
-	if (key == RC_SPLIT_EMPTY) return 0u;
-	uint slot = RC_SplitHash (key) & (RC_SPLIT_SLOTS - 1u);
-	for (uint i = 0u; i < 32u; ++i, slot = (slot + 1u) & (RC_SPLIT_SLOTS - 1u))
-	{
-		uint stored = rcSplitPreviousKeys[slot];
-		if (stored == key) return rcSplitPreviousSlotProbe[slot];
-		if (stored == RC_SPLIT_EMPTY) return 0u;
-	}
-	return 0u;
-}
-
 /* Last frame's cascade 0 irradiance / PI at a hit, from the probe of the
  * cell holding it (nearest octahedral texel). A second bounce averaged over
  * many rays per direction needs no trilinear blend. Probes exist only near
@@ -165,9 +152,7 @@ bool RC_SplitPreviousIrradiance (vec3 position, vec3 normal, out vec3 irradiance
 {
 	irradiance = vec3 (0.0);
 	if (!(rcSplitPreviousCameraSpacing.w > 0.0)) return false;
-	RCSplitFrame previous = rcSplit;
-	previous.camera_spacing = rcSplitPreviousCameraSpacing;
-	previous.lengths.z = rcSplitPreviousLengths.x;
+	RCSplitFrame previous = RC_SplitPreviousFrame ();
 	uint lod = RC_SplitLod (previous, position);
 	uint probe = RC_SplitFindPrevious (RC_SplitKey (RC_SplitNearestCell (previous, position, RC_SplitSpacing (previous, 0u, lod)), lod));
 	if (probe == 0u) return false;

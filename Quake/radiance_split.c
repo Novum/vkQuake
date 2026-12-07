@@ -9,7 +9,8 @@ enum { RC_SPLIT_INSERT_PIXELS, RC_SPLIT_COMPACT, RC_SPLIT_LOOKUP_PIXELS, RC_SPLI
 enum { RC_SPLIT_MERGE, RC_SPLIT_IRRADIANCE, RC_SPLIT_SHADE };
 enum { RC_SPLIT_KEYS, RC_SPLIT_SLOT_PROBES, RC_SPLIT_PROBE_DATA, RC_SPLIT_CURSORS, RC_SPLIT_COUNTERS,
 	RC_SPLIT_DEPOSITS, RC_SPLIT_MERGED, RC_SPLIT_IRRADIANCE_DATA, RC_SPLIT_PIXELS, RC_SPLIT_VIEW,
-	RC_SPLIT_PREVIOUS_KEYS, RC_SPLIT_PREVIOUS_SLOT_PROBES, RC_SPLIT_PREVIOUS_IRRADIANCE, RC_SPLIT_NEIGHBOUR_TABLE, RC_SPLIT_BUFFERS };
+	RC_SPLIT_PREVIOUS_KEYS, RC_SPLIT_PREVIOUS_SLOT_PROBES, RC_SPLIT_PREVIOUS_IRRADIANCE, RC_SPLIT_NEIGHBOUR_TABLE,
+	RC_SPLIT_PREVIOUS_MERGED, RC_SPLIT_BUFFERS };
 /* Push constant flags; must match radiance_split_resources.glsl. */
 #define RC_SPLIT_FLAG_SAMPLED_LIGHTS 1u
 #define RC_SPLIT_FLAG_BOUNCE 2u
@@ -133,7 +134,9 @@ static bool RCSplit_Shared (VkPhysicalDevice physical, VkDevice device)
 		[RC_SPLIT_PREVIOUS_KEYS] = (VkDeviceSize)RC_SPLIT_SLOTS * 4,
 		[RC_SPLIT_PREVIOUS_SLOT_PROBES] = (VkDeviceSize)RC_SPLIT_SLOTS * 4,
 		[RC_SPLIT_PREVIOUS_IRRADIANCE] = (VkDeviceSize)RC_SPLIT_PROBES0 * RC_SPLIT_IRRADIANCE_TEXELS * 4,
-		[RC_SPLIT_NEIGHBOUR_TABLE] = (VkDeviceSize)RC_SPLIT_PROBES0 * 27u * 4};
+		[RC_SPLIT_NEIGHBOUR_TABLE] = (VkDeviceSize)RC_SPLIT_PROBES0 * 27u * 4,
+		/* Cascade 0's records come first in the merged buffer. */
+		[RC_SPLIT_PREVIOUS_MERGED] = (VkDeviceSize)RC_SPLIT_PROBES0 * 32u * 4};
 	if (vkCreateDescriptorSetLayout (device, &layout, NULL, &rc_split.layout) != VK_SUCCESS ||
 		vkCreateDescriptorPool (device, &pool, NULL, &rc_split.pool) != VK_SUCCESS) goto fail;
 	VkDescriptorSetAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -243,6 +246,11 @@ bool RCSplit_CreatePipelines (rc_split_pipelines_t *out, VkPhysicalDevice physic
 	RCSplit_DestroyPipelines (out);
 	*out = pending;
 	return true;
+}
+
+void RCSplit_ForgetHistory (void)
+{
+	rc_split.previous_valid = false;
 }
 
 void RCSplit_SetParams (const rc_split_params_t *params)
@@ -364,6 +372,7 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 	{
 		memcpy (&view[24], rc_split.previous_camera_spacing, sizeof (rc_split.previous_camera_spacing));
 		view[28] = rc_split.previous_lod_cells;
+		view[29] = isfinite (q->history) ? fminf (fmaxf (q->history, 0.0f), 0.98f) : 0.0f;
 	}
 	const bool shared = p && (rc_split.device == p->device && rc_split.set);
 	if (!p || !q->enabled || !command || !direct_set || !radiance_set || !width || !height || (uint64_t)width * height > RC_SPLIT_MAX_PIXELS ||
@@ -440,12 +449,13 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 	RCSplit_DispatchPixels (command, p, &push, RC_SPLIT_SHADE, width, height);
 	RCSplit_Timestamp (command, 5);
 	/* Keep this frame's cascade 0 table and irradiance for the next frame's
-	 * bounces. The copies are small (2.9 MB). */
+	 * bounces, and its merged radiance for the next frame's history
+	 * (RC_SplitHistory). The copies are small (7 MB). */
 	VkMemoryBarrier to_copy = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
 		.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
 	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &to_copy, 0, NULL, 0, NULL);
 	static const unsigned copies[][2] = {{RC_SPLIT_KEYS, RC_SPLIT_PREVIOUS_KEYS}, {RC_SPLIT_SLOT_PROBES, RC_SPLIT_PREVIOUS_SLOT_PROBES},
-		{RC_SPLIT_IRRADIANCE_DATA, RC_SPLIT_PREVIOUS_IRRADIANCE}};
+		{RC_SPLIT_IRRADIANCE_DATA, RC_SPLIT_PREVIOUS_IRRADIANCE}, {RC_SPLIT_MERGED, RC_SPLIT_PREVIOUS_MERGED}};
 	for (unsigned i = 0; i < sizeof (copies) / sizeof (copies[0]); ++i)
 	{
 		VkBufferCopy region = {0, 0, rc_split.sizes[copies[i][1]]};

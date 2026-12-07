@@ -666,7 +666,25 @@ RGB9_E5; the per-frame atomic sums are 32-bit fixed point. The passes run
 after the receiver direct pass, which skips its probe lookup (`counts.w` bit
 256), and the probe field's world-space Gaussian is off. Settings:
 `r_radiance_split_spacing`, `_t0`, `_lod`, `_stride`, `_probe_rays`,
-`_hit_lights`, `_bounces`.
+`_hit_lights`, `_bounces`, `_history`.
+
+`r_radiance_split_history` (0.9 by default) is a temporal denoiser. Each
+cascade 0 probe keeps its 32 directions' light from frame to frame. A
+direction a ray reached this frame is blended with what it held the frame
+before, keeping that fraction of the old light (at most 0.98). A direction no
+ray reached keeps its old light. The probe of last frame is found by its cell
+and LOD, so the camera can move without losing it. A new map or another
+`r_radiance_split_spacing` starts afresh, and so does a probe new to its cell.
+`0` uses this frame's rays alone, as before.
+
+Before the denoiser, a frame's few rays per probe (`_probe_rays`) left most
+directions without light, and those counted as black. So the light was noisy,
+and darker the fewer rays a probe had. On the leak map at 8 rays per probe,
+the lit room's 8-bit mean went from 164 to 211 and a dim room's from 9 to 28.
+Frame-to-frame change in the lit room fell from 4.3 to 0.4 (standard deviation
+between two captures), and the blotches on dim walls are gone. Scenes tuned
+with `r_radiance_bounce_gain` may need less gain. Light that changes takes a
+few frames to follow: at 0.9, about ten.
 
 The receiver filter (`r_radiance_receiver_filter 1`) can blur the split
 indirect light separately from the probe field: `r_radiance_split_blur` is the
@@ -700,7 +718,8 @@ one for a light picked in proportion to the others' luminance, which scales
 their sum (unbiased; `r_radiance_split_hit_lights 1` traces one ray per light
 instead). With `r_radiance_split_bounces 2` (default) a hit's indirect light is
 last frame's split irradiance where a cascade 0 probe existed (its hash table
-and irradiance are copied after shading, 2.9 MB), else the world-space probe
+and irradiance are copied after shading, 2.9 MB, with its merged radiance for
+the denoiser, 4 MB), else the world-space probe
 field, which r_radiance 2 keeps updating: most hits land on surfaces the
 camera does not see (gallery undersides), where no split probe exists.
 
