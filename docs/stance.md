@@ -217,6 +217,22 @@ block from a strand there. For each model, which faces and leaves are a
 cutout's is worked out the first time it is traced. `developer 1` prints
 `<model>: <n> cutout faces in <m> leaves, for collision, in <t> ms`.
 
+Rigid bodies that Box3D moves, the map's movable props and ragdolls ([physics](physics.md)):
+
+- They are held by the same rule. Box3D asks a fence's piece about each
+  shape that touches it: the shape's box, in the fence's own frame, is held
+  where a kept texel is in its outline. Where none is, the two pass through
+  each other for that step.
+- Box3D's contacts begin a little before two shapes touch. Because of that, a
+  face of the piece that is not a cutout's holds a shape that is within a unit of it, on
+  either side.
+- A movable prop made of a fence material has holes too, to what Box3D moves
+  and to shots. A shot at one is traced through the prop's model, placed
+  and turned as it is drawn.
+
+Blood drops are traced as shots are. They go through holes and land on
+strands.
+
 What it does not do:
 
 - A brush entity turned by its angles has its holes for shots; a box is
@@ -228,9 +244,10 @@ What it does not do:
   none of its faces on them, stops a box in those pieces.
 - A clip brush just past a hole, met in the same tick, stops the box a tick
   later.
-- Rigid bodies moved by Box3D (movable props, ragdolls) meet a fence as
-  solid all over. A movable prop of such a material is solid all over too,
-  to shots as well: it is traced as its Box3D body.
+- Box3D asks about a shape's box, not the shape. A long body lying
+  slantwise over a hole can be held by a strand that only its box reaches.
+- A movable prop with holes is still swept as its whole body by a box that
+  Quake moves, a player or a monster. Only shots see its holes.
 
 ## Tests
 
@@ -254,7 +271,15 @@ What it does not do:
   through a hole stops on the floor inside the fence; one that does not move,
   inside the fence at a hole, is not in solid. Boxes go through holes they
   fit, as they are and as the hulls have them, and stop at strands across
-  and along the fence, from in front, from behind and begun inside it.
+  and along the fence, from in front, from behind and begun inside it. Two
+  movable crates dropped on a grate shelf of the world fall in different places. The one over a strand rests
+  on it, and the one over a hole falls through to the floor. A grate made
+  a movable prop lets shots through its holes and stops them at its strands.
+- `tests/phys_box3d_holes_test.c`: a slab that holds only what is over a
+  strand along it, off the origin, unturned and turned. Cubes and capsules
+  dropped over the strand rest on it; dropped over a hole, they fall to the
+  floor. What the slab is asked about is in its own frame. A slab with no
+  holes holds them all.
 - `tests/smoke_exact_box.py`: compiles a small map and flies boxes at a
   lintel on a dedicated server. A box moved as it is goes under and stops
   at the far wall; one moved as the hull has it stops at the lintel; one is

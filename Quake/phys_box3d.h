@@ -45,6 +45,23 @@ void	  PhysB3_SetGravity (physb3_t *world, float gravity);
  * shape. `shapes`, if not NULL, is given how many shapes were made. */
 physb3_body_t PhysB3_AddModel (physb3_t *world, physb3_kind_t kind, const boxw_t *pieces, const float mins[3], const float maxs[3], const float origin[3],
 	const float angles[3], float density, int *shapes);
+/* Holes in a model that its pieces do not have: a fence whose texture has
+ * holes in it (world_cutout.c). `asked` has a byte for each of the model's
+ * pieces, `count` of them, 1 for a piece with holes. When a shape meets such
+ * a piece, `holds` is asked whether the piece holds it, given the box the
+ * shape is in, in units about the model's origin and turned with it; where
+ * it does not, the two go through each other. It is asked while Box3D
+ * steps, perhaps from several threads at once, so it must only read. */
+typedef struct physb3_holes_s
+{
+	const uint8_t *asked;
+	uint32_t	   count;
+	bool (*holds) (void *user, uint32_t piece, const float mins[3], const float maxs[3]);
+	void *user;
+} physb3_holes_t;
+/* PhysB3_AddModel, of a model with holes: `holes` is copied, and NULL is none. */
+physb3_body_t PhysB3_AddModelWithHoles (physb3_t *world, physb3_kind_t kind, const boxw_t *pieces, const physb3_holes_t *holes, const float mins[3],
+	const float maxs[3], const float origin[3], const float angles[3], float density, int *shapes);
 /* A box that moves where it is put and is not turned: a player or a monster.
  * One that does not push `sideways` pushes what is loose only up and down:
  * a crate lands on it and it stands on a crate, but one it walks into is

@@ -1137,6 +1137,46 @@ Handles selection or creation of a clipping hull, and offseting (and
 eventually rotation) of the end points
 ==================
 */
+/* A point's trace through hull 0 of a brush model with cutouts, as the
+ * entity has it placed and turned and as it is drawn: a shot at a fence that
+ * Box3D moves, whose own sweep knows nothing of its holes. */
+static trace_t SV_ClipPointToHoles (edict_t *ent, qmodel_t *model, const vec3_t start, const vec3_t end, unsigned int hitcontents)
+{
+	trace_t trace;
+	memset (&trace, 0, sizeof (trace));
+	trace.fraction = 1;
+	trace.allsolid = true;
+	VectorCopy (end, trace.endpos);
+	hull_t *hull = &model->hulls[0];
+	vec3_t	axis[3], from, to, start_r, end_r, tmp;
+	VectorSubtract (start, ent->v.origin, from);
+	VectorSubtract (end, ent->v.origin, to);
+	AngleVectors (ent->v.angles, axis[0], axis[1], axis[2]);
+	VectorInverse (axis[1]);
+	for (int k = 0; k < 3; ++k)
+	{
+		start_r[k] = DotProduct (from, axis[k]);
+		end_r[k] = DotProduct (to, axis[k]);
+	}
+	SV_RecursiveHullCheck (hull, start_r, end_r, &trace, hitcontents);
+	SV_CutoutPointTrace (model, hull, start_r, end_r, hitcontents, &trace);
+	if (trace.fraction < 1)
+	{
+		/* Back into the world: the way the model is turned, and where it is. */
+		for (int k = 0; k < 3; ++k)
+			tmp[k] = trace.endpos[0] * axis[0][k] + trace.endpos[1] * axis[1][k] + trace.endpos[2] * axis[2][k];
+		VectorAdd (tmp, ent->v.origin, trace.endpos);
+		for (int k = 0; k < 3; ++k)
+			tmp[k] = trace.plane.normal[0] * axis[0][k] + trace.plane.normal[1] * axis[1][k] + trace.plane.normal[2] * axis[2][k];
+		VectorCopy (tmp, trace.plane.normal);
+		trace.plane.dist += DotProduct (trace.plane.normal, ent->v.origin);
+	}
+	else
+		VectorCopy (end, trace.endpos);
+	if (trace.fraction < 1 || trace.startsolid) trace.ent = ent;
+	return trace;
+}
+
 trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, unsigned int hitcontents)
 {
 	trace_t	 trace;
@@ -1151,9 +1191,14 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
 
-	/* A thing Box3D moves is as its body is, turned as it is. */
+	/* A thing Box3D moves is as its body is, turned as it is. A shot at one
+	 * with holes in it, a fence, sees them through its model's own hull. */
 	if (SV_Box3D_Clip (ent, start, mins, maxs, end, &trace))
+	{
+		qmodel_t *model = maxs[0] - mins[0] < 3 ? qcvm->GetModel (ent->v.modelindex) : NULL;
+		if (model && SV_CutoutHas (model)) return SV_ClipPointToHoles (ent, model, start, end, hitcontents);
 		return trace;
+	}
 
 	// get the clipping hull
 	hull = SV_HullForEntity (ent, mins, maxs, offset);

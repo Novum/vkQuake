@@ -56,6 +56,10 @@ void cutout_fly() {
     shot("shot_wall_behind", '350 8 24', '250 8 24');
     // A shot that does not move, inside the fence where it has a hole.
     shot("shot_still", '2 40 24', '2 40 24');
+    // Down at the grate prop on the floor, which Box3D moves: at its hole and
+    // at its strand.
+    shot("shot_prop_hole", '-80 -360 40', '-80 -360 -8');
+    shot("shot_prop_strand", '-56 -360 40', '-56 -360 -8');
 
     // Boxes 32 wide and 30 tall, their feet half a unit off the floor.
     flyer("box_hole", '-120 104 24.5', 6, 1, '150 0 0');

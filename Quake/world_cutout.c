@@ -31,6 +31,7 @@ through a cutout may go on through it while it stays near the cutout's faces.
 #include "quakedef.h"
 #include "box_world.h"
 #include "cutout_mask.h"
+#include "phys_box3d.h"
 #include "world_cutout.h"
 
 /* How far into the solid behind it a face is pushed to find the leaves it
@@ -43,6 +44,9 @@ through a cutout may go on through it while it stays near the cutout's faces.
 #define CW_CORNERS 128
 /* A box is kept this far off what it meets, as box_world.c keeps it. */
 #define CW_SKIN 0.03125f
+/* For a Box3D body, which Box3D holds off before it touches: a face that is
+ * not a cutout's holds a shape this near it, on either side. */
+#define CW_BODY_SKIN (-1.0f)
 /* How often, at most, a box going through a cutout is asked whether it is
  * held, along the stretch it is in the cutout's solid; then the place it is
  * first held is halved down to this many times. */
@@ -103,8 +107,9 @@ struct cutout_world_s
 	float	   mins[3], maxs[3]; /* of the cutout faces */
 	/* For boxes, once the model's pieces are made: which pieces are a
 	 * cutout's, and the leaf of each. */
-	qboolean pieces_tried;
-	uint32_t piece_count;
+	qmodel_t *model;
+	qboolean  pieces_tried;
+	uint32_t  piece_count;
 	uint8_t *piece_asked;
 	int32_t *piece_leaf;
 	float	 piece_mins[3], piece_maxs[3]; /* of those pieces: a box that goes nowhere near them is not asked about */
@@ -356,7 +361,12 @@ static void CW_Push (cw_build_t *b, int node, int side, float (*corners)[3], int
 		const int	 next = (i + 1) % n;
 		const float *a = corners[i], *c = corners[next];
 		const int	 sa = d[i] >= 0 ? 0 : 1, sc = d[next] >= 0 ? 0 : 1;
-		if (count[sa] < CW_CORNERS) VectorCopy (a, parts[sa][count[sa]++]);
+		/* VectorCopy names its target three times: count once, after it. */
+		if (count[sa] < CW_CORNERS)
+		{
+			VectorCopy (a, parts[sa][count[sa]]);
+			++count[sa];
+		}
 		if (sa != sc)
 		{
 			const float t = d[i] / (d[i] - d[next]);
@@ -364,7 +374,11 @@ static void CW_Push (cw_build_t *b, int node, int side, float (*corners)[3], int
 			for (int k = 0; k < 3; ++k)
 				mid[k] = a[k] + (c[k] - a[k]) * t;
 			for (int s = 0; s < 2; ++s)
-				if (count[s] < CW_CORNERS) VectorCopy (mid, parts[s][count[s]++]);
+				if (count[s] < CW_CORNERS)
+				{
+					VectorCopy (mid, parts[s][count[s]]);
+					++count[s];
+				}
 		}
 	}
 	CW_Push (b, child, 0, parts[0], count[0], depth + 1);
@@ -423,6 +437,7 @@ static cutout_world_t *CW_Build (qmodel_t *model)
 		free (cuts);
 		return NULL;
 	}
+	cw->model = model;
 	int room = 0;
 	for (int c = 0; c < cut_count; ++c)
 		room += model->nodes[cuts[c]].numsurfaces;
@@ -971,7 +986,7 @@ typedef struct
  * model's frame), or -1 if none does. A cutout's face holds it where a texel
  * it keeps is in the box's outline seen square on to it; another face, where
  * the box goes across it. */
-static int CW_BoxHeldBy (const cw_box_t *u, const cw_leaf_t *leaf, const float mins[3], const float maxs[3])
+static int CW_BoxHeldBy (const cw_box_t *u, const cw_leaf_t *leaf, const float mins[3], const float maxs[3], float skin)
 {
 	for (uint32_t i = 0; i < leaf->count; ++i)
 	{
@@ -985,7 +1000,7 @@ static int CW_BoxHeldBy (const cw_box_t *u, const cw_leaf_t *leaf, const float m
 				nearest += f->normal[k] * (f->normal[k] > 0 ? mins[k] : maxs[k]);
 				furthest += f->normal[k] * (f->normal[k] > 0 ? maxs[k] : mins[k]);
 			}
-			if (nearest < -CW_SKIN && furthest > CW_SKIN && CW_BoundsMeet (mins, maxs, f->mins, f->maxs, CW_SKIN)) return index;
+			if (nearest < -skin && furthest > skin && CW_BoundsMeet (mins, maxs, f->mins, f->maxs, fabsf (skin))) return index;
 			continue;
 		}
 		const msurface_t *s = &u->model->surfaces[f->surface];
@@ -1025,7 +1040,7 @@ static int CW_BoxHeldAt (const cw_box_t *u, const cw_leaf_t *leaf, const float s
 		lo[k] = place + mins[k];
 		hi[k] = place + maxs[k];
 	}
-	return CW_BoxHeldBy (u, leaf, lo, hi);
+	return CW_BoxHeldBy (u, leaf, lo, hi, CW_SKIN);
 }
 
 /* The way a box going from start to end is held from by a face. */
@@ -1137,4 +1152,40 @@ void SV_CutoutBoxTrace (edict_t *ent, qmodel_t *model, const vec3_t start, const
 		VectorCopy (end, trace->endpos);
 		trace->contents = CONTENTS_EMPTY;
 	}
+}
+
+/*
+===============================================================================
+
+BODIES BOX3D MOVES
+
+===============================================================================
+*/
+
+/* Whether a cutout's piece holds a Box3D shape in the box from `mins` to
+ * `maxs`, in the model's frame: as it holds a box. Asked while Box3D steps,
+ * perhaps from several threads: it only reads what was made before. */
+static bool CW_Box3DHolds (void *user, uint32_t piece, const float mins[3], const float maxs[3])
+{
+	const cutout_world_t *cw = user;
+	if (piece >= cw->piece_count || cw->piece_leaf[piece] < 0) return true;
+	const cw_box_t u = {cw->model, (cutout_world_t *)cw};
+	return CW_BoxHeldBy (&u, &cw->leaves[cw->piece_leaf[piece]], mins, maxs, CW_BODY_SKIN) >= 0;
+}
+
+const physb3_holes_t *SV_CutoutHoles (qmodel_t *model, const struct boxw_s *pieces, physb3_holes_t *holes)
+{
+	if (!model || !pieces || model->type != mod_brush || pieces != SV_BoxWorldFor (model)) return NULL;
+	cutout_world_t *cw = CW_For (model);
+	if (!cw || !CW_PiecesReady (cw, model, pieces)) return NULL;
+	holes->asked = cw->piece_asked;
+	holes->count = cw->piece_count;
+	holes->holds = CW_Box3DHolds;
+	holes->user = cw;
+	return holes;
+}
+
+qboolean SV_CutoutHas (qmodel_t *model)
+{
+	return model && model->type == mod_brush && CW_For (model) != NULL;
 }

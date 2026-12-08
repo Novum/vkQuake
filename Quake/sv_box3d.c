@@ -3,6 +3,7 @@
  * docs/physics.md. */
 #include "quakedef.h"
 #include "sv_box3d.h"
+#include "world_cutout.h"
 #include "phys_box3d.h"
 #include "sv_stance.h"
 #include "sv_ragdoll.h"
@@ -129,7 +130,9 @@ static physb3_body_t SV_Box3D_AddModel (qmodel_t *model, physb3_kind_t kind, con
 		mins[k] = model->mins[k] - 32;
 		maxs[k] = model->maxs[k] + 32;
 	}
-	return PhysB3_AddModel (sv_b3.world, kind, pieces, mins, maxs, origin, angles, density, shapes);
+	/* A fence's holes are holes to what Box3D moves too. */
+	physb3_holes_t holes;
+	return PhysB3_AddModelWithHoles (sv_b3.world, kind, pieces, SV_CutoutHoles (model, pieces, &holes), mins, maxs, origin, angles, density, shapes);
 }
 
 static qboolean SV_Box3D_Start (void)

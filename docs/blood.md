@@ -57,7 +57,8 @@ Only a drop that is doing something is looked at, with what is near it: a
 floor of pools that lie still costs nothing to simulate, however many.
 
 It is no fluid: nothing flows, and a pool is one flat drop. Drops meet the
-map as the client has it, and not doors, lifts or models.
+map as the client has it, and not doors, lifts or models. A fence's holes
+are holes to them, as they are to shots ([Cutouts](stance.md#cutouts)).
 
 ### How it is drawn
 

@@ -12,6 +12,7 @@
 struct cutout_world_s;
 struct cutout_mask_s;
 struct texture_s;
+struct boxw_s;
 
 /* A point's trace through hull 0 of a brush model, `trace` being what the
  * hull gave for it: in the model's own frame. True if it changed it. */
@@ -20,6 +21,14 @@ qboolean SV_CutoutPointTrace (qmodel_t *model, hull_t *hull, const vec3_t start,
  * (and the exact box, for a box moved as it is) gave: in the world's frame,
  * as SV_ClipMoveToEntity has it. */
 void SV_CutoutBoxTrace (edict_t *ent, qmodel_t *model, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, unsigned int hitcontents, trace_t *trace);
+
+/* For Box3D (sv_box3d.c): the holes of a brush model's pieces, `pieces`
+ * being SV_BoxWorldFor's, filled in to `holes`; NULL for a model with no
+ * cutouts. A body a cutout's piece makes is held by it as a box is. */
+struct physb3_holes_s;
+const struct physb3_holes_s *SV_CutoutHoles (qmodel_t *model, const struct boxw_s *pieces, struct physb3_holes_s *holes);
+/* Whether a brush model has cutouts. */
+qboolean SV_CutoutHas (qmodel_t *model);
 
 void SV_CutoutWorldFree (struct cutout_world_s *world);
 void SV_CutoutMaskFree (struct texture_s *texture);

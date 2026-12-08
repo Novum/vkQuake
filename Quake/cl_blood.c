@@ -2,6 +2,7 @@
 /* Blood as drops the client simulates and draws as models: see blood_sim.h
  * for what a drop does and docs/blood.md for the rest. */
 #include "quakedef.h"
+#include "world_cutout.h"
 #include "blood_sim.h"
 
 cvar_t cl_blood = {"cl_blood", "1", CVAR_ARCHIVE};			   /* blood that gathers, runs and lies where it fell */
@@ -61,6 +62,8 @@ static bool CL_Blood_Trace (void *user, const float from[3], const float to[3], 
 	trace.allsolid = true;
 	VectorCopy (end, trace.endpos);
 	SV_RecursiveHullCheck (cl.worldmodel->hulls, start, end, &trace, CONTENTMASK_ANYSOLID);
+	/* Through a fence's holes, as a shot goes (world_cutout.c). */
+	SV_CutoutPointTrace (cl.worldmodel, cl.worldmodel->hulls, start, end, CONTENTMASK_ANYSOLID, &trace);
 	/* One that begins in a wall is let go on until it is out, or dries up. */
 	if (trace.allsolid || trace.startsolid || !(trace.fraction < 1)) return false;
 	*fraction = trace.fraction;

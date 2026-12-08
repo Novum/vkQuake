@@ -82,12 +82,21 @@ def level(wad_path):
         box((lo[0], lo[1] - t, lo[2]), (hi[0], lo[1], hi[2])),
         box((lo[0], hi[1], lo[2]), (hi[0], hi[1] + t, hi[2])),
         box((150, 64, 0), (154, 128, 128), GRATE),  # a fence panel of world brush, in the corner
+        # A grate shelf, 64 up: a strand along y over x -192 to -176, and
+        # one along x over y -272 to -256; a hole from x -176 to -128, y -320 to -272.
+        box((-192, -320, 64), (-128, -256, 68), GRATE),
     ]
     fence = box((0, lo[1], lo[2]), (4, hi[1], hi[2]), GRATE)
     one_sided = box((300, lo[1], lo[2]), (316, hi[1], hi[2]), 'skip', {'-x': GRATE})
     return (f'{{\n"classname" "worldspawn"\n"wad" "{wad_path}"\n' + '\n'.join(walls) + '\n}\n'
             '{\n"classname" "func_detail_fence"\n' + fence + '\n}\n'
             '{\n"classname" "func_wall"\n' + one_sided + '\n}\n'
+            # Crates for Box3D, 12 wide, dropped on the shelf: over its strand and over its hole.
+            '{\n"classname" "prop_movable"\n"targetname" "crate_strand"\n' + box((-190, -302, 90), (-178, -290, 102)) + '\n}\n'
+            '{\n"classname" "prop_movable"\n"targetname" "crate_hole"\n' + box((-158, -302, 90), (-146, -290, 102)) + '\n}\n'
+            # A grate prop lying on the floor, 4 thick, for Box3D too: a
+            # strand along y over x -64 to -48, a hole from x -100 to -64.
+            '{\n"classname" "prop_movable"\n"targetname" "grate_prop"\n' + box((-100, -380, 0), (-36, -316, 4), GRATE) + '\n}\n'
             '{\n"classname" "info_player_start"\n"origin" "-200 0 40"\n}\n'
             '{\n"classname" "cutout_test"\n"origin" "-200 64 64"\n}\n'
             # Something on each side of each fence: the compiler fills in, for the hulls, what nothing could reach.
@@ -98,6 +107,9 @@ def level(wad_path):
 
 def fields(text):
     found = {}
+    m = re.search(r"\n\s*targetname\s+'?([\w]+)", text)
+    if m:
+        found['targetname'] = m.group(1)
     for name in ('origin', 'health', 'armorvalue'):
         m = re.search(r"\n" + name + r"\s+'?\s*(-?[\d.]+(?:\s+-?[\d.]+\s+-?[\d.]+)?)'?", text)
         if m:
@@ -154,6 +166,9 @@ def main():
             m = re.search(r'classname\s+(\w+)', text)
             if m and (m.group(1).startswith('shot_') or m.group(1).startswith('box_')):
                 found[m.group(1)] = fields(text)
+            elif m and m.group(1) == 'prop_movable':
+                f = fields(text)
+                found[f.get('targetname', 'prop_movable')] = f
         log = server.text(mark)
     finally:
         server.close()
@@ -194,6 +209,15 @@ def main():
     expect('box_back_strand', lane(316 + 16 + 0.03125), 'a box from behind at a strand should stop at the func_wall\'s back, x = 332.03')
     expect('box_inside', lane(far_wall), f'a box begun inside the fence at a hole should not be stuck, and reach x = {far_wall:.2f}')
     expect('box_inside_hull', lane(far_wall), f'a box moved as the hulls have it, begun inside the fence, should reach x = {far_wall:.2f}')
+    # The crates' origins start at 0, their brushes 90 up: one rests on the
+    # shelf's top, 68, and one falls through the hole to the floor.
+    origin = lambda f: f.get('origin', (0.0, 0.0, 0.0))  # noqa: E731
+    expect('crate_strand', lambda f: abs(origin(f)[2] - (68 - 90)) < 1.0, 'a crate dropped over the shelf\'s strand should rest on it, its origin at z = -22')
+    expect('crate_hole', lambda f: abs(origin(f)[2] - (0 - 90)) < 1.0, 'a crate dropped over the shelf\'s hole should fall through it to the floor, z = -90')
+    expect('grate_prop', lambda f: abs(origin(f)[2]) < 1.0, 'the grate prop should lie on the floor where it was')
+    expect('shot_prop_hole', stopped((-80, -360, 0.03)), 'a shot down at the grate prop\'s hole should go through it to the floor')
+    expect('shot_prop_strand', lambda f: f.get('health', 0) < 0.999 and near(f['origin'], (-56, -360, 4.03), 0.3),
+           'a shot down at the grate prop\'s strand should stop on it, z = 4')
     faces = re.findall(r'(\S+): (\d+) cutout faces in (\d+) leaves, for collision', log)
     if not faces:
         failures.append('the cutouts were not found:\n' + log[-1500:])
@@ -201,7 +225,8 @@ def main():
         raise RuntimeError('\n'.join(failures))
     print(f'PASS: shots through holes go on and shots at strands stop, from in front and behind, at a func_detail_fence, a world brush and a func_wall; '
           f'a shot down through a hole stops on the floor; boxes go through holes they fit and stop at strands, as they are and as the hulls have them, '
-          f'begun inside a fence too; cutouts found: ' + ', '.join(f'{m} {n} faces in {l} leaves' for m, n, l in faces))
+          f'begun inside a fence too; Box3D crates rest on a grate shelf\'s strand and fall through its hole, and shots go through a Box3D grate '
+          f'prop\'s hole and stop on its strand; cutouts found: ' + ', '.join(f'{m} {n} faces in {l} leaves' for m, n, l in faces))
 
 
 if __name__ == '__main__':

@@ -15,12 +15,27 @@
  * Quake keeps a point off the hull. A box is kept off by Box3D's own slop. */
 #define POINT_SKIN 0.03125f
 
+/* What a shape of a piece with holes knows: whom to ask, and about which piece. */
 typedef struct
 {
-	b3BodyId	  id;
-	physb3_kind_t kind;
-	bool		  used;
-	float		  went_up; /* a mover's: how fast it went up in the step before, in metres a second */
+	const physb3_holes_t *holes;
+	uint32_t			  piece;
+} physb3_hole_t;
+
+/* A model's holes, for as long as its body is there. */
+typedef struct
+{
+	physb3_holes_t holes;
+	physb3_hole_t *of; /* by piece */
+} physb3_holed_t;
+
+typedef struct
+{
+	b3BodyId		id;
+	physb3_kind_t	kind;
+	bool			used;
+	float			went_up; /* a mover's: how fast it went up in the step before, in metres a second */
+	physb3_holed_t *holed;	 /* a model's with holes */
 } physb3_slot_t;
 
 struct physb3_s
@@ -95,18 +110,94 @@ static physb3_slot_t *Slot (const physb3_t *w, physb3_body_t body)
 	return &w->slots[body];
 }
 
-/* A box that pushes only up and down is marked so. */
+/* A box that pushes only up and down is marked so. A shape's user data is
+ * that, or a physb3_hole_t for a shape of a piece with holes, or nothing. */
 static char sideways_free;
+
+/* The box a shape is in, in units, in the frame of a body that is at `frame`. */
+static void PhysB3_ShapeBox (b3ShapeId shape, b3WorldTransform frame, float mins[3], float maxs[3])
+{
+	const b3WorldTransform at = b3Body_GetTransform (b3Shape_GetBody (shape));
+	b3Vec3				   points[B3_MAX_HULL_VERTICES];
+	int					   count = 0;
+	float				   radius = 0;
+	switch (b3Shape_GetType (shape))
+	{
+	case b3_sphereShape:
+	{
+		const b3Sphere sphere = b3Shape_GetSphere (shape);
+		points[count++] = sphere.center;
+		radius = sphere.radius;
+		break;
+	}
+	case b3_capsuleShape:
+	{
+		const b3Capsule capsule = b3Shape_GetCapsule (shape);
+		points[count++] = capsule.center1;
+		points[count++] = capsule.center2;
+		radius = capsule.radius;
+		break;
+	}
+	case b3_hullShape:
+	{
+		const b3HullData *hull = b3Shape_GetHull (shape);
+		const b3Vec3	 *corners = b3GetHullPoints (hull);
+		for (int i = 0; i < hull->vertexCount && count < B3_MAX_HULL_VERTICES; ++i)
+			points[count++] = corners[i];
+		break;
+	}
+	default:
+	{
+		/* Whatever else: the box Box3D keeps it in, as the shape. */
+		const b3AABB box = b3Shape_GetAABB (shape);
+		for (int c = 0; c < 8; ++c)
+		{
+			const b3Vec3 corner = {(c & 1) ? box.upperBound.x : box.lowerBound.x, (c & 2) ? box.upperBound.y : box.lowerBound.y,
+				(c & 4) ? box.upperBound.z : box.lowerBound.z};
+			points[count++] = b3InvRotateVector (at.q, b3Sub (corner, at.p));
+		}
+		break;
+	}
+	}
+	for (int k = 0; k < 3; ++k)
+	{
+		mins[k] = 1e30f;
+		maxs[k] = -1e30f;
+	}
+	for (int i = 0; i < count; ++i)
+	{
+		const b3Vec3 world = b3Add (b3RotateVector (at.q, points[i]), at.p);
+		float		 in[3];
+		ToUnits (b3InvRotateVector (frame.q, b3Sub (world, frame.p)), in);
+		for (int k = 0; k < 3; ++k)
+		{
+			mins[k] = fminf (mins[k], in[k] - radius * TO_U);
+			maxs[k] = fmaxf (maxs[k], in[k] + radius * TO_U);
+		}
+	}
+}
+
+/* Whether a shape of a piece with holes holds `other`. */
+static bool PhysB3_Holds (b3ShapeId shape, const physb3_hole_t *hole, b3ShapeId other)
+{
+	float mins[3], maxs[3];
+	PhysB3_ShapeBox (other, b3Body_GetTransform (b3Shape_GetBody (shape)), mins, maxs);
+	return hole->holes->holds (hole->holes->user, hole->piece, mins, maxs);
+}
 
 /* What a box that pushes only up and down meets beside it is not pushed by
  * it: it is held off only from above and below, and whoever moves the box
- * pushes what is beside it as it will. */
+ * pushes what is beside it as it will. What meets a piece with holes goes
+ * through it where it holds nothing. */
 static bool PhysB3_PreSolve (b3ShapeId a, b3ShapeId b, b3Pos point, b3Vec3 normal, void *context)
 {
 	(void)point;
 	(void)context;
-	if (b3Shape_GetUserData (a) != &sideways_free && b3Shape_GetUserData (b) != &sideways_free) return true;
-	return fabsf (normal.z) >= 0.7f;
+	const void *on_a = b3Shape_GetUserData (a), *on_b = b3Shape_GetUserData (b);
+	if ((on_a == &sideways_free || on_b == &sideways_free) && fabsf (normal.z) < 0.7f) return false;
+	if (on_a && on_a != &sideways_free && !PhysB3_Holds (a, on_a, b)) return false;
+	if (on_b && on_b != &sideways_free && !PhysB3_Holds (b, on_b, a)) return false;
+	return true;
 }
 
 physb3_t *PhysB3_Create (float gravity)
@@ -125,10 +216,19 @@ b3WorldId PhysB3_WorldId (const physb3_t *w)
 	return w->world;
 }
 
+static void PhysB3_FreeHoled (physb3_holed_t *holed)
+{
+	if (!holed) return;
+	free (holed->of);
+	free (holed);
+}
+
 void PhysB3_Free (physb3_t *w)
 {
 	if (!w) return;
 	b3DestroyWorld (w->world);
+	for (int32_t i = 0; i < w->count; ++i)
+		if (w->slots[i].used) PhysB3_FreeHoled (w->slots[i].holed);
 	free (w->slots);
 	free (w);
 }
@@ -175,10 +275,30 @@ static bool AddHull (b3BodyId body, const b3ShapeDef *def, float (*corners)[3], 
 physb3_body_t PhysB3_AddModel (physb3_t *w, physb3_kind_t kind, const boxw_t *pieces, const float mins[3], const float maxs[3], const float origin[3],
 	const float angles[3], float density, int *shapes)
 {
+	return PhysB3_AddModelWithHoles (w, kind, pieces, NULL, mins, maxs, origin, angles, density, shapes);
+}
+
+physb3_body_t PhysB3_AddModelWithHoles (physb3_t *w, physb3_kind_t kind, const boxw_t *pieces, const physb3_holes_t *holes, const float mins[3],
+	const float maxs[3], const float origin[3], const float angles[3], float density, int *shapes)
+{
 	if (shapes) *shapes = 0;
 	if (!w || !pieces) return -1;
 	const physb3_body_t slot = NewSlot (w);
 	if (slot < 0) return -1;
+	physb3_holed_t *holed = NULL;
+	if (holes && holes->asked && holes->holds && holes->count)
+	{
+		holed = calloc (1, sizeof (*holed));
+		if (holed) holed->of = calloc (holes->count, sizeof (*holed->of));
+		if (!holed || !holed->of)
+		{
+			PhysB3_FreeHoled (holed);
+			return -1;
+		}
+		holed->holes = *holes;
+		for (uint32_t p = 0; p < holes->count; ++p)
+			holed->of[p] = (physb3_hole_t){&holed->holes, p};
+	}
 	b3BodyDef body_def = b3DefaultBodyDef ();
 	body_def.type = TypeOf (kind);
 	body_def.position = ToMetres (origin);
@@ -194,6 +314,10 @@ physb3_body_t PhysB3_AddModel (physb3_t *w, physb3_kind_t kind, const boxw_t *pi
 	{
 		const int count = BoxWorld_PieceCorners (pieces, p, mins, maxs, corners, CORNERS);
 		if (count < 4) continue;
+		/* A piece with holes asks about what meets it. */
+		const bool holey = holed && p < holed->holes.count && holed->holes.asked[p];
+		def.userData = holey ? &holed->of[p] : NULL;
+		def.enablePreSolveEvents = holey;
 		float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
 		for (int i = 0; i < count; ++i)
 			for (int k = 0; k < 3; ++k)
@@ -227,10 +351,11 @@ physb3_body_t PhysB3_AddModel (physb3_t *w, physb3_kind_t kind, const boxw_t *pi
 	if (!made)
 	{
 		b3DestroyBody (body);
+		PhysB3_FreeHoled (holed);
 		return -1;
 	}
 	if (kind == PHYSB3_LOOSE) b3Body_ApplyMassFromShapes (body);
-	w->slots[slot] = (physb3_slot_t){body, kind, true};
+	w->slots[slot] = (physb3_slot_t){body, kind, true, 0, holed};
 	if (shapes) *shapes = made;
 	return slot;
 }
@@ -286,6 +411,8 @@ void PhysB3_Remove (physb3_t *w, physb3_body_t body)
 	physb3_slot_t *slot = Slot (w, body);
 	if (!slot) return;
 	b3DestroyBody (slot->id);
+	PhysB3_FreeHoled (slot->holed);
+	slot->holed = NULL;
 	slot->used = false;
 }
 
