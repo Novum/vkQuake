@@ -370,7 +370,12 @@ bool EditorMap_IsModel (const editor_map_t *map, size_t index)
 {
 	if (!map || !index || index >= map->num_entities || map->entities[index].num_brushes) return false;
 	const char *classname = EditorMap_GetProperty (&map->entities[index], "classname");
-	return classname && !strcmp (classname, "quiver_static_model");
+	return classname && (!strcmp (classname, "quiver_static_model") || !strcmp (classname, "quiver_character"));
+}
+
+bool EditorMap_IsCharacter (const editor_map_t *map, size_t index)
+{
+	return EditorMap_IsModel (map, index) && !strcmp (EditorMap_GetProperty (&map->entities[index], "classname"), "quiver_character");
 }
 
 static bool EditorMap_ParseNumbers (const char *text, double *values, unsigned count)
@@ -402,7 +407,7 @@ bool EditorMap_GetModel (const editor_map_t *map, size_t index, editor_map_model
 {
 	if (!model || !EditorMap_IsModel (map, index)) return false;
 	const editor_map_entity_t *entity = &map->entities[index];
-	editor_map_model_t value = {.modelscale = 1, .collision = true, .automap_color = -1};
+	editor_map_model_t value = {.modelscale = 1, .collision = true, .automap_color = -1, .character = EditorMap_IsCharacter (map, index)};
 	const char *path = EditorMap_GetProperty (entity, "model");
 	if (!EditorMap_ValidModelPath (path)) return false;
 	memcpy (value.model, path, strlen (path) + 1);
@@ -457,16 +462,19 @@ bool EditorMap_SetModel (editor_map_t *map, size_t index, const editor_map_model
 	snprintf (scale, sizeof (scale), "%.17g", model->modelscale); snprintf (skin, sizeof (skin), "%d", model->skin);
 	snprintf (color, sizeof (color), "%d %d %d", model->automap_color >> 16 & 255, model->automap_color >> 8 & 255, model->automap_color & 255);
 	editor_map_entity_t *entity = &copy.entities[index];
-	if (!EditorMap_SetProperty (entity, "model", model->model) || !EditorMap_SetPointOrigin (&copy, index, model->origin) ||
+	/* Only a model compiled into the map can be drawn on the Tab map. */
+	const bool automap = model->automap && !model->character, automap_color = model->automap_color >= 0 && !model->character;
+	if (!EditorMap_SetProperty (entity, "classname", model->character ? "quiver_character" : "quiver_static_model") ||
+		!EditorMap_SetProperty (entity, "model", model->model) || !EditorMap_SetPointOrigin (&copy, index, model->origin) ||
 		!EditorMap_SetProperty (entity, "angles", angles) || !EditorMap_SetProperty (entity, "modelscale", scale) ||
 		!EditorMap_SetProperty (entity, "skin", skin) || !EditorMap_SetProperty (entity, "collision", model->collision ? "1" : "0") ||
-		(model->automap && !EditorMap_SetProperty (entity, "automap", "1")) ||
-		(model->automap_color >= 0 && !EditorMap_SetProperty (entity, "automap_color", color)))
+		(automap && !EditorMap_SetProperty (entity, "automap", "1")) ||
+		(automap_color && !EditorMap_SetProperty (entity, "automap_color", color)))
 	{ EditorMap_Free (&copy); return false; }
 	/* Only a model on the map says so, and only one with a colour of its own
 	 * there, so that every other keeps its text. */
-	if (!model->automap) EditorMap_RemoveProperty (entity, "automap");
-	if (model->automap_color < 0) EditorMap_RemoveProperty (entity, "automap_color");
+	if (!automap) EditorMap_RemoveProperty (entity, "automap");
+	if (!automap_color) EditorMap_RemoveProperty (entity, "automap_color");
 	EditorMap_Free (map); *map = copy; return true;
 }
 

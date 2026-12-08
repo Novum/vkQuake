@@ -1,6 +1,7 @@
 #include "../Quake/quakedef.h"
 #include "../Quake/radiance_scene_alias.h"
 #include "../Quake/radiance_alias.h"
+#include "../Quake/mdx_morph.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -41,6 +42,16 @@ void R_RotateForEntityScale (float m[16], vec3_t origin, vec3_t angles, float sc
 {
 	(void)angles;for(unsigned a=0;a<3;++a)m[a*5]*=scale;
 	m[12]=origin[0]; m[13]=origin[1]; m[14]=origin[2];
+}
+
+/* The face an entity's line gives it: the weights set here, for the entity set here. */
+static const entity_t *talking_entity;
+static float talking_weights[2];
+qboolean Lipsync_MorphWeights (int entnum, const struct mdx_model_s *mdx, float *weights)
+{
+	if (!talking_entity || &cl.entities[entnum] != talking_entity) return false;
+	for (int i = 0; i < mdx->nummorphs && i < 2; ++i) weights[i] += talking_weights[i];
+	return true;
 }
 
 static uint32_t material_for_skin (const entity_t *entity, uint32_t surface,
@@ -216,6 +227,68 @@ static void test_animated_md5 (gltexture_t *texture)
 	assert (!hdr.radiance_mesh && RCAlias_TotalBytes () == 0);
 }
 
+/* An .mdx whose entity is talking: the lighting's copy of its face is moved as the drawn one is, so that an open jaw
+ * is not left inside the shut one, in its shadow. Only for the entity that talks, and only the surface that moves. */
+static void test_talking_face (gltexture_t *texture)
+{
+	md5vert_t vertices[3] = {0};
+	for (unsigned i = 0; i < 3; ++i) { vertices[i].joint_weights[0] = 255; vertices[i].st[0] = i == 1; vertices[i].st[1] = i == 2; }
+	vertices[1].xyz[0] = vertices[1].joint_position_x[0] = 1; vertices[2].xyz[1] = vertices[2].joint_position_y[0] = 1;
+	uint16_t indices[3] = {0, 1, 2};
+	jointpose_t pose = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}}, bind = pose, inverse = pose;
+	alias_skeleton_t skeleton = {0};
+	skeleton.numjoints = 1; skeleton.numposes = 1; skeleton.poses = &pose; skeleton.bind = &bind; skeleton.inverse_bind = &inverse;
+	/* jawOpen takes the third corner three down; the second surface has no morph. */
+	uint32_t moved[1] = {2}; float positions[3] = {0, 0, -3}, normals[3] = {0, 0, 0};
+	mdx_delta_t delta = {0, 0, 1, moved, positions, normals};
+	char names[1][MDX_NAME] = {"jawOpen"};
+	mdx_model_t mdx = {0}; mdx.numdeltas = 1; mdx.deltas = &delta; mdx.nummorphs = 1; mdx.morph_names = names;
+	aliashdr_t surfaces[2] = {0};
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		aliashdr_t *hdr = &surfaces[i];
+		hdr->poseverttype = PV_MD5; hdr->numframes = hdr->numposes = hdr->numjoints = hdr->numskins = 1; hdr->numverts = hdr->numverts_vbo = 3;
+		hdr->gltextures[0][0] = texture; hdr->skeleton = &skeleton;
+		hdr->radiance_mesh = RCAlias_CreateSkinnedStatic (3, 3, vertices, sizeof (*vertices), 4, 1, pose.mat, indices);
+		assert (hdr->radiance_mesh && RCAlias_VertexCount (hdr->radiance_mesh) == 3);
+	}
+	surfaces[0].nextsurface = &surfaces[1]; surfaces[0].mdx = &mdx; surfaces[0].mdx_vertexes = (byte *)vertices;
+	qmodel_t model = {0}; model.type = mod_alias; model.extradata[PV_MD5] = (byte *)surfaces;
+	entity_t entities[3] = {0}; cl.entities = entities; cl.num_entities = 3;
+	for (unsigned i = 0; i < 3; ++i) { entities[i].model = &model; entities[i].netstate.scale = ENTSCALE_DEFAULT; }
+	entity_t *gus = &entities[1], *other = &entities[2];
+	uint32_t no_failure = UINT32_MAX;
+	rc_scene_t scene; RCScene_Init (&scene);
+	/* A face that can move is made again when it does, however many triangles it has. */
+	assert (RCScene_AliasSupported (gus) && !RCScene_AliasPersistent (gus));
+	/* Not talking: as it was loaded, where the entity is (30 40 50). */
+	const uint64_t silent = RCScene_AliasRevision (gus);
+	assert (RCScene_AppendAliasLerped (&scene, gus, 5, material_for_skin, &no_failure) && scene.triangle_count == 2);
+	assert (scene.triangles[0].position[2][1] == 41 && scene.triangles[0].position[2][2] == 50);
+	/* Talking, the jaw half open: the corner the morph moves is half its way down, on the surface that has the morph. */
+	talking_entity = gus; talking_weights[0] = .5f;
+	const uint64_t half = RCScene_AliasRevision (gus);
+	assert (half != silent && RCScene_AliasRevision (other) == silent);
+	assert (RCScene_AppendAliasLerped (&scene, gus, 5, material_for_skin, &no_failure) && scene.triangle_count == 4);
+	assert (scene.triangles[2].position[2][0] == 30 && scene.triangles[2].position[2][1] == 41 && scene.triangles[2].position[2][2] == 48.5f);
+	assert (scene.triangles[2].position[1][0] == 31 && scene.triangles[2].position[0][2] == 50 && scene.triangles[2].metadata[3] == 5);
+	assert (scene.triangles[2].uv01[2] == 1 && scene.triangles[2].uv2[1] == 1 && scene.triangles[2].metadata[0] == 100);
+	assert (scene.triangles[3].position[2][2] == 50 && scene.triangles[3].metadata[0] == 101);
+	/* Another entity with the same model is not talking. */
+	assert (RCScene_AppendAliasLerped (&scene, other, 6, material_for_skin, &no_failure) && scene.triangle_count == 6 && scene.triangles[4].position[2][2] == 50);
+	/* Wider open is another scene; a change too small to see is not. */
+	talking_weights[0] = 1; assert (RCScene_AliasRevision (gus) != half);
+	talking_weights[0] = .5f + 1.0f / 1024; assert (RCScene_AliasRevision (gus) == half);
+	/* A face whose surface has other vertices than the mesh kept makes nothing, and leaves nothing half made. */
+	surfaces[0].numverts = 2;
+	assert (!RCScene_AppendAliasLerped (&scene, gus, 5, material_for_skin, &no_failure) && scene.triangle_count == 6);
+	surfaces[0].numverts = 3;
+	talking_entity = NULL; talking_weights[0] = 0; cl.entities = NULL; cl.num_entities = 0;
+	RCScene_Clear (&scene);
+	RCScene_DetachAliasModel (&model);
+	assert (!surfaces[0].radiance_mesh && !surfaces[1].radiance_mesh && RCAlias_TotalBytes () == 0);
+}
+
 int main (void)
 {
 	struct vertex { uint16_t xyz[4]; unsigned char normal[4]; } xyz[2][3] = {0};
@@ -334,6 +407,7 @@ int main (void)
 	assert (RCAlias_TotalBytes()==0);
 	test_static_md5_surfaces(&texture);
 	test_animated_md5(&texture);
-	puts ("PASS: alias materials, cutout flags, static MD5 surfaces, MD5 that moves and ragdolls, and repeated cleanup");
+	test_talking_face(&texture);
+	puts ("PASS: alias materials, cutout flags, static MD5 surfaces, MD5 that moves and ragdolls, a talking face, and repeated cleanup");
 	return 0;
 }

@@ -559,6 +559,8 @@ srcs = [
     'Quake/editor_material_assets.c',
     'Quake/editor_dialogs.c',
     'Quake/editor_model_preview.c',
+    'Quake/editor_node.c',
+    'Quake/editor_node_ui.c',
     'Quake/ui_control.c',
     'Quake/ui_font.c',
     'Quake/ecs.c',
@@ -1574,7 +1576,7 @@ radiance_alias_test = executable('radiance_alias_test',
     override_options : ['b_ndebug=false'])
 test('Radiance alias geometry retention', radiance_alias_test)
 radiance_scene_alias_test = executable('radiance_scene_alias_test',
-    ['tests/radiance_scene_alias_test.c', 'Quake/radiance_scene_alias.c', 'Quake/radiance_alias.c', 'Quake/radiance_scene.c'],
+    ['tests/radiance_scene_alias_test.c', 'Quake/radiance_scene_alias.c', 'Quake/radiance_alias.c', 'Quake/radiance_scene.c', 'Quake/mdx_morph.c'],
     include_directories : ['Quake', 'Quake/mimalloc'], dependencies : [sdl_dep, vulkan_dep, radiance_math_dep],
     override_options : ['b_ndebug=false'])
 test('Radiance alias scene extraction', radiance_scene_alias_test)

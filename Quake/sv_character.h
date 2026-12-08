@@ -23,6 +23,11 @@ void SV_Character_ReadSave (const char *line);
  * game's own. */
 const character_files_t *SV_Character_Files (void);
 
+/* A map's "quiver_character" (docs/characters.md): a model placed as an entity of the game, where a
+ * "quiver_static_model" is compiled into the map. Called for a map entity the game code has no spawn function for;
+ * false if it is not one. One that cannot be made is freed, and the console says why. */
+qboolean SV_Character_Spawn (edict_t *self);
+
 /* Builtins, for the server's VM only. */
 void PF_character_tell (void);
 void PF_character_name (void);

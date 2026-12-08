@@ -131,14 +131,20 @@ static void success(void) {
  size_t light;assert(EditorMap_AddEntity(&source,"light",&light));
  assert(EditorMap_SetProperty(&source.entities[light],"targetname","preserved"));
  for(unsigned i=0;i<3;++i)add_model(&source,i,i,i!=1);
+ /* A character is an entity of the game: it is not compiled, and stays for the game to spawn. Its model need not
+    be one the compiler could take: this one names a file that is not there. */
+ size_t person=add_model(&source,0,3,true);editor_map_model_t who;assert(EditorMap_GetModel(&source,person,&who));
+ who.character=true;strcpy(who.model,"progs/missing.mdx");assert(EditorMap_SetModel(&source,person,&who));
  assert(EditorMap_Clone(&snapshot,&source));
  size_t source_bytes;char *source_text=serialized(&source,&source_bytes);
  uint8_t *bytes=NULL;size_t length=0;char error[256];
  r_enhancedmodels.value=1;unsigned before_loads=exact_loads;
  assert(EditorStaticModels_Prepare(&snapshot,&bytes,&length,error,sizeof(error)));
- assert(exact_loads==before_loads+3 && snapshot.num_entities==2 && source.num_entities==5);
+ assert(exact_loads==before_loads+3 && snapshot.num_entities==3 && source.num_entities==6);
+ assert(EditorMap_IsCharacter(&snapshot,2) && !strcmp(EditorMap_GetProperty(&snapshot.entities[2],"model"),"progs/missing.mdx"));
+ assert(!strcmp(EditorMap_GetProperty(&snapshot.entities[2],"classname"),"quiver_character"));
  assert(!strcmp(EditorMap_GetProperty(&snapshot.entities[1],"targetname"),"preserved"));
- for(size_t i=1;i<snapshot.num_entities;++i)assert(!EditorMap_IsModel(&snapshot,i));
+ for(size_t i=1;i<snapshot.num_entities;++i)assert(!EditorMap_IsModel(&snapshot,i) || EditorMap_IsCharacter(&snapshot,i));
  size_t after_bytes;char *after=serialized(&source,&after_bytes);
  assert(source_bytes==after_bytes && !memcmp(source_text,after,source_bytes));free(after);free(source_text);
  qsm_data_t decoded={0};assert(QSM_Decode(&decoded,bytes,length,error,sizeof(error)));
@@ -198,6 +204,12 @@ int main(void) {
  uint8_t sentinel,*bytes=&sentinel;size_t length=1;char error[128];
  assert(EditorStaticModels_Prepare(&empty,&bytes,&length,error,sizeof(error)) && !bytes && !length && empty.num_entities==1);
  EditorMap_Free(&empty);
+ /* Nothing but characters: nothing to compile, and they stay. */
+ editor_map_t people={0};assert(EditorMap_Init(&people));size_t one=add_model(&people,0,0,true);editor_map_model_t only;
+ assert(EditorMap_GetModel(&people,one,&only));only.character=true;assert(EditorMap_SetModel(&people,one,&only));
+ bytes=&sentinel;length=1;
+ assert(EditorStaticModels_Prepare(&people,&bytes,&length,error,sizeof(error)) && !bytes && !length && people.num_entities==2 && EditorMap_IsCharacter(&people,1));
+ EditorMap_Free(&people);
  for(unsigned m=0;m<3;++m)for(unsigned s=0;s<2;++s)RCAlias_Destroy(headers[m][s].radiance_mesh);
  assert(!RCAlias_TotalBytes());
  puts("PASS: compiler exact formats, float world triangles, snapshot-only removal and transactional failures");

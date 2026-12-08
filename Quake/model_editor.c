@@ -243,7 +243,7 @@ static void ME_Rescan (void)
 	if (!me.names || !me.parts) return;
 	me.name_count = me.part_count = 0;
 	static const char *const folders[] = {"characters", "progs", "models", "parts"};
-	static const char *const endings[] = {"md5mesh", "mdl", "md3", "obj"};
+	static const char *const endings[] = {"md5mesh", "mdx", "mdl", "md3", "obj"};
 	for (size_t f = 0; f < countof (folders); ++f)
 		for (size_t e = 0; e < countof (endings); ++e)
 			ME_Scan (&me.names, &me.name_count, folders[f], endings[e], false);
@@ -403,7 +403,8 @@ static void ME_ShowInfo (void)
 		triangles += surface->numtris;
 		vertices += surface->numverts_vbo;
 	}
-	const char *kind = me.header->poseverttype == PV_MD5 || me.header->poseverttype == PV_MD5_8 ? "MD5" : me.header->poseverttype == PV_QUAKE1 ? "MDL" : "MD3";
+	/* An .mdx is drawn as an MD5 model is, and is known by what it keeps of its file */
+	const char *kind = me.header->mdx ? "MDX" : me.header->poseverttype == PV_MD5 || me.header->poseverttype == PV_MD5_8 ? "MD5" : me.header->poseverttype == PV_QUAKE1 ? "MDL" : "MD3";
 	(void)vertices;
 	q_snprintf (text, sizeof (text), "%s: %d %s, %d triangles, %d frames", kind, surfaces, surfaces == 1 ? "surface" : "surfaces", triangles, me.frames);
 	ME_SetInfo (text);

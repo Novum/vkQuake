@@ -26,6 +26,10 @@ static void test_kinds (void)
 	assert (EditorSchema_ForClass ("light_torch_small_walltorch") == light && EditorSchema_ForClass ("light_globe") == light && EditorSchema_ForClass ("light_spot") == light);
 	assert (EditorSchema_ForClass ("lighting") == light && EditorSchema_ForClass ("ligh") == other && EditorSchema_ForClass ("") == other && EditorSchema_ForClass (NULL) == other);
 	assert (!other->count && !model->count && other != model);
+	/* A model placed as an entity of the game has the same fields of its own. */
+	const editor_schema_t *character = EditorSchema_ForClass ("quiver_character");
+	assert (!strcmp (character->title, "Character") && character != model && character != other && !character->count);
+	assert (EditorSchema_Hidden (character, "model") && EditorSchema_Hidden (character, "modelscale") && !EditorSchema_Hidden (character, "targetname"));
 	/* The property the request was about, and its neighbours. */
 	const editor_prop_t *intensity = EditorSchema_Find (light, "light");
 	assert (intensity && !strcmp (intensity->label, "Intensity") && !strcmp (intensity->fallback, "300") && intensity->type == EDITOR_PROP_NUMBER);

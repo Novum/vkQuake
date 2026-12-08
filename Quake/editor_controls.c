@@ -40,7 +40,7 @@ static struct
 	ui_control_t *menus[16];
 	int menu_item_count, menu_count;
 	qboolean docked;
-	ui_control_t *inspector, *inspector_selection, *collision, *automap, *inspector_hint;
+	ui_control_t *inspector, *inspector_selection, *collision, *automap, *character, *inspector_hint;
 	ui_control_t *script_label, *script_edit;
 	ui_control_t *model_add_label, *model_add_path, *model_add;
 	ui_control_t *model_labels[6], *model_fields[6];
@@ -147,6 +147,25 @@ static void EditorControls_AutomapAction (ui_control_t *control, void *user)
 	{
 		editor_inspector_state_t current; EditorUI_GetInspectorState (&current);
 		UI_SetChecked (control, current.automap_enabled);
+	}
+}
+static void EditorControls_CharacterAction (ui_control_t *control, void *user)
+{
+	(void)user;
+	const editor_inspector_state_t *selection = &controls.selection;
+	if (controls.inspector_release)
+	{
+		if (!controls.inspector_press_valid)
+		{
+			UI_SetChecked (control, controls.selection.model.character);
+			return;
+		}
+		selection = &controls.inspector_press;
+	}
+	if (!EditorUI_SetInspectorCharacter (selection, UI_IsChecked (control)))
+	{
+		editor_inspector_state_t current; EditorUI_GetInspectorState (&current);
+		UI_SetChecked (control, current.kind == EDITOR_INSPECT_MODEL && current.model.character);
 	}
 }
 static bool EditorControls_ScriptEvent (ui_control_t *control, const ui_event_t *event, void *user)
@@ -589,6 +608,13 @@ static void EditorControls_Create (void)
 	UI_SetRect (controls.automap, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,348,-8,372});
 	UI_SetAction (controls.automap, EditorControls_AutomapAction, NULL);
 	UI_SetVisible (controls.automap, false);
+	/* Under those: whether it is a character, an entity of the game, and not compiled into the map. */
+	controls.character = UI_Add (controls.inspector, UI_CHECKBOX, "Character (game entity)");
+	if (!controls.character) { EditorControls_SetActive (false); return; }
+	UI_SetRect (controls.character, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,418,-8,442});
+	UI_SetAction (controls.character, EditorControls_CharacterAction, NULL);
+	UI_SetTooltip (controls.character, "Spawned when the map starts, as an entity the game code can find, move and have speak, instead of being compiled into the map. Its face can move with a voice line. Scripts find it by its classname, quiver_character, or a targetname.");
+	UI_SetVisible (controls.character, false);
 	controls.properties = UI_Add (controls.inspector, UI_VBOX, "");
 	if (!controls.properties) { EditorControls_SetActive (false); return; }
 	UI_SetPadding (controls.properties, 0); UI_SetSpacing (controls.properties, 2);
@@ -708,7 +734,14 @@ void EditorControls_Update (int x, int y)
 		}
 	}
 	qboolean show_model=selection.kind==EDITOR_INSPECT_MODEL && selection.model_supported;
-	UI_SetVisible (controls.automap, show_model);
+	UI_SetVisible (controls.automap, show_model); UI_SetVisible (controls.character, show_model);
+	/* Only a model compiled into the map can be drawn on the Tab map. */
+	UI_SetEnabled (controls.automap, !selection.model.character); UI_SetEnabled (controls.model_fields[5], !selection.model.character);
+	if (show_model)
+	{
+		char label[96]; q_snprintf (label, sizeof (label), "%s %d", selection.model.character ? "Character" : "Static model", selection.index);
+		if (strcmp (UI_GetText (controls.inspector_selection), label)) UI_SetText (controls.inspector_selection, label);
+	}
 	UI_SetVisible(controls.model_add_label,selection.model_supported);UI_SetVisible(controls.model_add_path,selection.model_supported);
 	UI_SetVisible(controls.model_add,selection.model_supported);
 	for(unsigned i=0;i<6;++i)
@@ -735,13 +768,13 @@ void EditorControls_Update (int x, int y)
 		UI_SetRect (controls.model_add_label, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top,-8,add_top+12});
 		UI_SetRect (controls.model_add_path, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+14,-8,add_top+36});
 		UI_SetRect (controls.model_add, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,add_top+38,-8,add_top+60});
-		float height = show_model ? 444 : show_light ? (selection.model_supported ? 266 : 186) : selection.model_supported ? 166 : 102;
+		float height = show_model ? 468 : show_light ? (selection.model_supported ? 266 : 186) : selection.model_supported ? 166 : 102;
 		const float top = chrome.menu_height + 4;
 		height = q_min (height, units_high - top - chrome.status_height - 4);
 		if (controls.docked)
 			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,1}, (ui_edges_t){-chrome.inspector_width, chrome.menu_height, 0, -chrome.status_height});
 		else UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224, top, -4, top + height});
-		float hint = show_model ? 424 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
+		float hint = show_model ? 448 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
 		UI_SetRect (controls.inspector_hint, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,hint,-8,hint+12});
 		/* The list of properties follows whatever fields the selection has of its own. */
 		const float properties_height = EditorControls_RefreshProperties ();
@@ -757,6 +790,7 @@ void EditorControls_Update (int x, int y)
 		UI_SetText (controls.script_edit, selection.world_script);
 	UI_SetChecked (controls.collision, selection.collision_enabled);
 	UI_SetChecked (controls.automap, selection.automap_enabled);
+	UI_SetChecked (controls.character, selection.kind == EDITOR_INSPECT_MODEL && selection.model.character);
 	if (panel_visible != controls.inspector_visible)
 	{
 		UI_SetVisible (controls.inspector, panel_visible);
@@ -837,7 +871,7 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 		if (button == 1)
 		{
 			ui_control_t *hover = UI_GetHover (controls.context);
-			controls.inspector_press_valid = (hover == controls.collision || hover == controls.automap) && controls.inspector_visible;
+			controls.inspector_press_valid = (hover == controls.collision || hover == controls.automap || hover == controls.character) && controls.inspector_visible;
 			if (controls.inspector_press_valid) controls.inspector_press = controls.selection;
 		}
 		qboolean handled = UI_MouseButton (controls.context, button, true, x / controls.scale, y / controls.scale);

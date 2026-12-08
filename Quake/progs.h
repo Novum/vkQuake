@@ -92,6 +92,7 @@ typedef struct edict_s
 	entity_state_t	baseline;
 	unsigned char	alpha;				  /* johnfitz -- hack to support alpha since it's not part of entvars_t */
 	qboolean		forcewater;			  /* mod overrides waterlevel */
+	qboolean		nocollision;		  /* its map entity said "collision" "0": for the engine's own spawn functions */
 	qboolean		sendforcewater;		  /* waterlevel override has changed and needs to be sent over to the client */
 	edict_timing_t timing; /* engine-owned timing component; stored with the edict */
 	int				showbboxframe; /* last render frame this entity was highlighted by r_showbboxes */
@@ -138,6 +139,7 @@ int	   SV_Precache_Model (const char *s);
 int	   SV_Precache_Sound (const char *s);
 void   PR_spawnfunc_misc_model (edict_t *self);
 qboolean PR_spawnfunc_sector_prop (edict_t *self);
+void   SetMinMaxSize (edict_t *e, float *minvec, float *maxvec, qboolean rotate);
 
 // from pr_edict, for pr_ext. reflection is messy.
 qboolean	 ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned);

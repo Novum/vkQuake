@@ -96,12 +96,22 @@ strings, the first of them empty. Counts are `u32`, numbers `f32`.
 | `STRS` | The string table. |
 | `INFO` | `count`, then `count` pairs of names: key and value. What wrote the file, and how. Optional. |
 | `JNTS` | `count`, then for each joint: `name`, `i32 parent` (-1, or a joint before it), position `3f`, rotation `4f` (x y z w). Model space, bind pose, Quake axes and units. `w` is not above zero, as in MD5. One chunk. |
-| `SURF` | A surface: `name`, `shader`, `numverts`, `numtris`, `influences` (4 or 8), `flags` (1: there are tangents); then per vertex position `3f`, normal `3f`, tangent `4f` if there are tangents (xyz, and the sign of the bitangent), UV `2f` (t down, as the engine reads it), joints `u16 × influences`, weights `f32 × influences` summing to one; then `3 × numtris` indexes `u32`. At most 65535 vertices. One chunk a surface, in the order the shaders' skins are numbered. |
+| `SURF` | A surface: `name`, `shader`, `numverts`, `numtris`, `influences` (4 or 8), `flags` (1: there are tangents); then per vertex position `3f`, normal `3f`, tangent `4f` if there are tangents (xyz, and the sign of the bitangent), UV `2f` (t down, as the engine reads it), joints `u16 × influences`, weights `f32 × influences` summing to one; then `3 × numtris` indexes `u32`, each triangle counter-clockwise seen from the side its normals point to. At most 65535 vertices. One chunk a surface, in the order the shaders' skins are numbered. |
 | `MRPH` | A morph target on one surface: `name`, `surface`, `count`, then `count` vertex indexes `u32` rising, `count` position deltas `3f`, `count` normal deltas `3f`. A morph that moves several surfaces has a chunk for each, under the same name. |
 | `VISM` | `count`, then for each viseme: `name`, `count` of terms, and each term a morph `name` and its weight `f32`. Optional. |
 
 Shaders are named as the MD5 exporter names them, `progs/scientist_00`, and the
 skin is found as an MD5 model's is, `progs/scientist_00_00_00.png`.
+
+A triangle's points go round the other way from an `.md5mesh`'s, whose front
+faces are clockwise. The engine draws clockwise ones and leaves out their
+backs, so the loader turns each triangle round as it reads it
+(`MDX_ClockwiseIndexes`); drawn as the file has them a model is inside out in
+the game, its far side showing through its near one. The map editor and the
+model editor draw both sides of every triangle and do not show that, so a
+model is to be looked at in the game too. `mdx_test <file>` says, for each
+surface, how many of its triangles go round counter-clockwise by their own
+normals: it should be all of them, or nearly.
 
 A file is refused whole, with the reason in the console, when something in it
 does not hold: a joint whose parent comes after it, an index past what there

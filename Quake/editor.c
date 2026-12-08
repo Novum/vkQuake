@@ -15,11 +15,16 @@
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #define EDITOR_HISTORY 32
 #define EDITOR_MAX_SOURCE (32u * 1024u * 1024u)
 static cvar_t editor_qbsp = {"editor_qbsp", "", CVAR_ARCHIVE};
+/* Print how long each compiler stage took, for working out where a playtest
+ * spends its time. */
+static cvar_t editor_playtest_times = {"editor_playtest_times", "0", 0};
+static double editor_stage_start;
 static cvar_t editor_texture = {"editor_texture", "stone1", CVAR_ARCHIVE};
 /* Pixels per interface unit; 0 picks a scale from the window height. */
 static cvar_t editor_ui_scale = {"editor_ui_scale", "0", CVAR_ARCHIVE};
@@ -56,6 +61,7 @@ static struct
 	int nsector_undo, nsector_redo;
 	qboolean initialized, has_map, dirty, playtesting, sector_mode;
 	uint64_t revision, compiled_revision, building_revision;
+	uint64_t compiled_model_stamp; /* the placement model files the last build was made from */
 	char name[80], status[256], source_path[MAX_OSPATH], bsp_path[MAX_OSPATH], build_name[80];
 	char script_path[256], script_package[MAX_OSPATH], script_snapshot[MAX_OSPATH];
 	editor_process_t *process;
@@ -593,6 +599,8 @@ static qboolean Editor_SetPointLightColor (void *ctx, int index, const double rg
 	{ Editor_FreePointDocument (&sectors, &map); Editor_Status ("Could not set light color"); return false; }
 	Editor_CommitPointDocument (&sectors, &map); Editor_Status ("Light color updated"); return true;
 }
+/* Set by editor_character for the model it places: an entity of the game from the start, in the one undo step. */
+static qboolean editor_place_character;
 static qboolean Editor_CreateModel (void *ctx, const char *path, const vec3_t origin)
 {
 	(void)ctx;
@@ -601,7 +609,9 @@ static qboolean Editor_CreateModel (void *ctx, const char *path, const vec3_t or
 	double point[3];for(unsigned i=0;i<3;++i)point[i]=origin[i];
 	editor_sector_map_t sectors;editor_map_t map,*points;size_t index;
 	if (!Editor_ClonePointDocument (&sectors,&map,&points)) return false;
-	if (!EditorMap_AddModel (points,path,point,&index) || index>INT_MAX)
+	editor_map_model_t placed;
+	if (!EditorMap_AddModel (points,path,point,&index) || index>INT_MAX ||
+		(editor_place_character && (!EditorMap_GetModel (points,index,&placed) || (placed.character=true,!EditorMap_SetModel (points,index,&placed)))))
 	{ Editor_FreePointDocument (&sectors,&map);Editor_Status ("Could not create model instance");return false; }
 	Editor_CommitPointDocument (&sectors,&map);editor.selected=-1;editor.selected_point=(int)index;
 	/* A model whose surfaces have no skin draws nothing but its bounds: say so
@@ -609,6 +619,7 @@ static qboolean Editor_CreateModel (void *ctx, const char *path, const vec3_t or
 	qmodel_t *drawn=Mod_ForName(path,false);
 	if (!drawn || drawn->type!=mod_alias || !Mod_Extradata_Exact(drawn,0))
 		Editor_Status ("Static model placed, but it has no skin to draw; its pictures go beside it as <name>_0_0.png");
+	else if (editor_place_character) Editor_Status ("Character placed: an entity of the game; edit its transform in Properties");
 	else Editor_Status ("Static model placed; edit its transform in Properties");
 	return true;
 }
@@ -635,12 +646,13 @@ static qboolean Editor_SetPointModel (void *ctx, int index, const editor_map_mod
 	if (!model || !memchr(model->model,0,sizeof(model->model)) || index<0 || !EditorMap_GetModel (Editor_PointMap (),(size_t)index,&old)) return false;
 	if (!strcmp (old.model,model->model) && !memcmp(old.origin,model->origin,sizeof(old.origin)) &&
 		!memcmp(old.angles,model->angles,sizeof(old.angles)) && old.modelscale==model->modelscale && old.skin==model->skin && old.collision==model->collision &&
-		old.automap==model->automap && old.automap_color==model->automap_color) return true;
+		old.automap==model->automap && old.automap_color==model->automap_color && old.character==model->character) return true;
 	editor_sector_map_t sectors;editor_map_t map,*points;
 	if (!Editor_ClonePointDocument (&sectors,&map,&points)) return false;
 	if (!EditorMap_SetModel (points,(size_t)index,model))
 	{ Editor_FreePointDocument (&sectors,&map);Editor_Status ("Model path/transform/scale/skin is invalid");return false; }
-	Editor_CommitPointDocument (&sectors,&map);Editor_Status ("Static model properties updated");return true;
+	Editor_CommitPointDocument (&sectors,&map);Editor_Status (old.character!=model->character ? (model->character ? "Now a character: an entity of the game, spawned when the map starts" :
+		"Now a static model: compiled into the map") : model->character ? "Character properties updated" : "Static model properties updated");return true;
 }
 static qboolean Editor_SetPointOrigin (void *ctx, int index, const vec3_t origin)
 {
@@ -1920,6 +1932,7 @@ static qboolean Editor_StartStage (editor_build_stage_t stage)
 		return false;
 	}
 	editor.build_stage = stage;
+	editor_stage_start = Sys_DoubleTime ();
 	if (stage == EDITOR_BUILD_VIS) Editor_Status ("Calculating visibility...");
 	else if (stage == EDITOR_BUILD_LIGHT) Editor_Status ("Calculating lighting...");
 	return true;
@@ -1950,6 +1963,39 @@ static qboolean Editor_PrepareSharpEdges (const editor_sector_map_t *sectors, ui
 	}
 	*out = data; *bytes = length; return true;
 }
+/* A build compiles each placement's model geometry into the map, so it may be
+ * used again only while those files are the ones it was built from. Models
+ * that come from a pak are not files and never change. */
+static uint64_t Editor_ModelFilesStamp (void)
+{
+	const editor_map_t *points = Editor_PointMap ();
+	uint64_t			hash = 1469598103934665603ull;
+	if (!points) return hash;
+	for (size_t i = 1; i < points->num_entities; ++i)
+	{
+		editor_map_model_t placement;
+		if (!EditorMap_GetModel (points, i, &placement)) continue;
+		for (const char *c = placement.model; *c; ++c) { hash ^= (unsigned char)*c; hash *= 1099511628211ull; }
+		/* The file the engine would load, wherever the search path finds it;
+		 * one in a pak has no file of its own and never changes. */
+		char		path[MAX_OSPATH];
+		struct stat info;
+		if (COM_FileOSPath (placement.model, path, sizeof (path)) && stat (path, &info) == 0)
+		{
+			/* Nanoseconds, as the model reloader compares them: a quick
+			 * re-export lands in the same second as the file it replaces. */
+			hash ^= (uint64_t)info.st_size; hash *= 1099511628211ull;
+#ifdef _WIN32
+			hash ^= (uint64_t)info.st_mtime; hash *= 1099511628211ull;
+#elif defined(__APPLE__)
+			hash ^= (uint64_t)info.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)info.st_mtimespec.tv_nsec; hash *= 1099511628211ull;
+#else
+			hash ^= (uint64_t)info.st_mtim.tv_sec * 1000000000ull + (uint64_t)info.st_mtim.tv_nsec; hash *= 1099511628211ull;
+#endif
+		}
+	}
+	return hash;
+}
 static void Editor_Play (void)
 {
 	if (editor.process) { Editor_Status ("A map compile is already running"); return; }
@@ -1961,8 +2007,13 @@ static void Editor_Play (void)
 	const editor_map_t *points=Editor_PointMap();qboolean has_models=false;
 	if(points)for(size_t i=1;i<points->num_entities;++i)if(EditorMap_IsModel(points,i)){has_models=true;break;}
 	/* Model assets also carry compiled collision data: a model reload must
-	 * not launch a BSP holding geometry from a previous asset revision. */
-	if (!*editor.script_path && !has_models && editor.compiled_revision == editor.revision && Editor_PlaytestOutputExists ()) { Editor_LaunchPlaytest (); return; }
+	 * not launch a BSP holding geometry from a previous asset revision. Their
+	 * files are stamped, so an unchanged document that places models is
+	 * reused like one without them; it used to pay a whole compile on every
+	 * playtest. */
+	const uint64_t model_stamp = has_models ? Editor_ModelFilesStamp () : 0;
+	if (!*editor.script_path && editor.compiled_revision == editor.revision && editor.compiled_model_stamp == model_stamp &&
+		Editor_PlaytestOutputExists ()) { Editor_LaunchPlaytest (); return; }
 	Editor_RebuildModelBounds ();
 	char *data = NULL; size_t length = 0;
 	editor_map_t build = {0};
@@ -2167,6 +2218,11 @@ static void Editor_Model_f (void)
 {
 	if (Cmd_Argc()!=2) { Editor_Status ("Usage: editor_model <game-relative model path>");return; }
 	EditorUI_CreateModel (Cmd_Argv(1));
+}
+static void Editor_Character_f (void)
+{
+	if (Cmd_Argc()!=2) { Editor_Status ("Usage: editor_character <game-relative model path>");return; }
+	editor_place_character=true;EditorUI_CreateModel (Cmd_Argv(1));editor_place_character=false;
 }
 static void Editor_Play_f (void)
 {
@@ -2654,6 +2710,7 @@ void Editor_Init (void)
 	if (editor.initialized) return;
 	editor.initialized = true;
 	Cvar_RegisterVariable (&editor_qbsp); Cvar_RegisterVariable (&editor_texture);
+	Cvar_RegisterVariable (&editor_playtest_times);
 	Cvar_RegisterVariable (&editor_ui_scale); Cvar_RegisterVariable (&editor_recent);
 	Cmd_AddCommand ("editor_new", Editor_New_f); Cmd_AddCommand ("editor_new_brush", Editor_NewBrush_f); Cmd_AddCommand ("editor_open", Editor_Open_f);
 	Cmd_AddCommand ("editor_save", Editor_Save_f); Cmd_AddCommand ("editor_play", Editor_Play_f); Cmd_AddCommand ("editor_return", Editor_Return_f);
@@ -2661,7 +2718,7 @@ void Editor_Init (void)
 	Cmd_AddCommand ("editor_prop_velocity", Editor_PropVelocity_f);
 	Cmd_AddCommand ("editor_light_intensity", Editor_LightIntensity_f);
 	Cmd_AddCommand ("editor_property", Editor_Property_f);
-	Cmd_AddCommand ("editor_model", Editor_Model_f);
+	Cmd_AddCommand ("editor_model", Editor_Model_f); Cmd_AddCommand ("editor_character", Editor_Character_f);
 	Cmd_AddCommand ("editor_script", Editor_Script_f);
 	Cmd_AddCommand ("editor_action", Editor_Action_f); Cmd_AddCommand ("editor_actions", Editor_Actions_f);
 	Cmd_AddCommand ("editor_menu", Editor_Menu_f);
@@ -2759,6 +2816,8 @@ void Editor_Frame (void)
 		if (*error) Con_Printf ("%s\n", error);
 		return;
 	}
+	if (editor_playtest_times.value > 0)
+		Con_Printf ("playtest: %s %.2f s\n", editor.build_stage == EDITOR_BUILD_QBSP ? "qbsp" : editor.build_stage == EDITOR_BUILD_VIS ? "vis" : editor.build_stage == EDITOR_BUILD_LIGHT ? "light" : "script", Sys_DoubleTime () - editor_stage_start);
 	if (editor.building_revision != editor.revision)
 	{
 		Sys_remove (editor.source_path); Sys_remove (editor.bsp_path);
@@ -2817,6 +2876,7 @@ void Editor_Frame (void)
 		return;
 	}
 	editor.compiled_revision = editor.building_revision;
+	editor.compiled_model_stamp = Editor_ModelFilesStamp ();
 	Editor_LaunchPlaytest ();
 }
 void Editor_Shutdown (void)

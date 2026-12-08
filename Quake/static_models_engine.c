@@ -21,7 +21,7 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 {
 	if (!build || !lump || !length) return QSM_EngineError(error,error_size,"Invalid static-model compiler input");
 	uint32_t count=0;
-	for (size_t i=1;i<build->num_entities;++i) if (EditorMap_IsModel(build,i)) {
+	for (size_t i=1;i<build->num_entities;++i) if (EditorMap_IsModel(build,i) && !EditorMap_IsCharacter(build,i)) {
 		if (count==QSM_MAX_INSTANCES) return QSM_EngineError(error,error_size,"Too many static models");
 		++count;
 	}
@@ -30,7 +30,7 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 	data.instance_count=count;data.instances=calloc(count,sizeof(*data.instances));
 	if (!data.instances) return QSM_EngineError(error,error_size,"Could not allocate static-model placements");
 	bool success=false;uint8_t *encoded=NULL;size_t encoded_bytes=0;uint32_t at=0;
-	for (size_t i=1;i<build->num_entities;++i) if (EditorMap_IsModel(build,i)) {
+	for (size_t i=1;i<build->num_entities;++i) if (EditorMap_IsModel(build,i) && !EditorMap_IsCharacter(build,i)) {
 		editor_map_model_t source;
 		if (!EditorMap_GetModel(build,i,&source) || strlen(source.model)>=MAX_QPATH) {
 			QSM_EngineError(error,error_size,"Invalid or overlong model path in entity %zu",i);goto done;
@@ -87,7 +87,7 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 	/* These are compile-only entities. Preserve the source document and remove
 	 * them only from its successful compiler snapshot, so no QuakeC mod is
 	 * needed to spawn the compiled placements. */
-	for(size_t i=build->num_entities;i-->1;) if(EditorMap_IsModel(build,i)) EditorMap_RemoveEntity(build,i);
+	for(size_t i=build->num_entities;i-->1;) if(EditorMap_IsModel(build,i) && !EditorMap_IsCharacter(build,i)) EditorMap_RemoveEntity(build,i);
 	*lump=encoded;*length=encoded_bytes;encoded=NULL;success=true;
 done:
 	free(encoded);QSM_Free(&data);RCScene_Clear(&extracted);return success;

@@ -1,6 +1,7 @@
 #include "quakedef.h"
 #include "radiance_scene_alias.h"
 #include "radiance_alias.h"
+#include "mdx_morph.h"
 
 extern cvar_t gl_fullbrights;
 extern gltexture_t *playertextures[MAX_SCOREBOARD];
@@ -39,6 +40,70 @@ static bool RCScene_AliasJoints (const entity_t *entity, const aliashdr_t *mainh
 	return true;
 }
 
+/* The face an .mdx entity's line gives it now (snd_lipsync.c): a weight for each of its morphs, or NULL when it has no
+ * morphs or is not talking. The lighting's copy of the face is moved as the drawn one is (r_alias.c): left as it was
+ * loaded, an open jaw is drawn inside the shut one the rays meet, and is in its shadow. The caller frees it. */
+static float *RCScene_AliasFace (const entity_t *entity, const aliashdr_t *mainhdr)
+{
+	const mdx_model_t *mdx = mainhdr ? mainhdr->mdx : NULL;
+	if (!mdx || mdx->nummorphs <= 0 || !cl.entities || entity < cl.entities || entity >= cl.entities + cl.num_entities) return NULL;
+	float *weights = calloc ((size_t)mdx->nummorphs, sizeof (*weights));
+	if (weights && !Lipsync_MorphWeights ((int)(entity - cl.entities), mdx, weights)) { free (weights); weights = NULL; }
+	return weights;
+}
+
+/* One surface of such a face: its vertices as loaded, moved by the morphs (mdx_morph.c), skinned by the two poses and
+ * between them as the vertex shader does it, and appended with the triangles the surface keeps. */
+static bool RCScene_AppendFace (rc_scene_t *scene, const entity_t *entity, const aliashdr_t *mainhdr, const aliashdr_t *hdr, uint32_t surface,
+	const float *face, uint32_t pose1, uint32_t pose2, float blend, const float matrix[16], uint32_t material, uint32_t flags, uint32_t instance)
+{
+	static const float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+	const alias_skeleton_t *skeleton = mainhdr->skeleton;
+	const float *joints1, *joints2;
+	bool		 in_world;
+	if (hdr->numverts <= 0 || RCAlias_VertexCount (hdr->radiance_mesh) != (uint32_t)hdr->numverts ||
+		!RCScene_AliasJoints (entity, mainhdr, pose1, pose2, &joints1, &joints2, &in_world) || skeleton->numjoints != hdr->numjoints) return false;
+	const bool				  eight = hdr->poseverttype == PV_MD5_8;
+	const mdx_vertex_layout_t layout =
+		eight ? (mdx_vertex_layout_t){sizeof (md5vert8_t), offsetof (md5vert8_t, xyz), offsetof (md5vert8_t, norm), offsetof (md5vert8_t, joint_weights),
+									  offsetof (md5vert8_t, joint_indices), offsetof (md5vert8_t, joint_position_x), offsetof (md5vert8_t, joint_position_y),
+									  offsetof (md5vert8_t, joint_position_z), NUM_JOINT_INFLUENCES_8_WEIGHT}
+			  : (mdx_vertex_layout_t){sizeof (md5vert_t), offsetof (md5vert_t, xyz), offsetof (md5vert_t, norm), offsetof (md5vert_t, joint_weights),
+									  offsetof (md5vert_t, joint_indices), offsetof (md5vert_t, joint_position_x), offsetof (md5vert_t, joint_position_y),
+									  offsetof (md5vert_t, joint_position_z), NUM_JOINT_INFLUENCES_4_WEIGHT};
+	const size_t bytes = (size_t)hdr->numverts * layout.stride;
+	byte		*vertices = malloc (bytes);
+	float		*positions = malloc ((size_t)hdr->numverts * 3 * sizeof (float));
+	bool		 made = vertices && positions;
+	if (made)
+	{
+		memcpy (vertices, hdr->mdx_vertexes, bytes);
+		MDX_MorphSkinned (mainhdr->mdx, (int)surface, face, &layout, vertices, hdr->numverts, (const float (*)[12])skeleton->inverse_bind, skeleton->numjoints);
+	}
+	for (int i = 0; made && i < hdr->numverts; ++i)
+	{
+		const byte	*vertex = vertices + (size_t)i * layout.stride, *weights = vertex + layout.joint_weights, *indices = vertex + layout.joint_indices;
+		const float *x = (const float *)(vertex + layout.joint_x), *y = (const float *)(vertex + layout.joint_y), *z = (const float *)(vertex + layout.joint_z);
+		float		 sum = 0, in_pose[2][3] = {{0, 0, 0}, {0, 0, 0}};
+		for (int j = 0; j < layout.influences; ++j) sum += weights[j];
+		for (int j = 0; made && j < layout.influences; ++j)
+		{
+			if (indices[j] >= skeleton->numjoints) { made = false; break; }
+			const float share = sum > 0 ? weights[j] / sum : 0;
+			for (int pose = 0; pose < 2; ++pose)
+			{
+				const float *joint = (pose ? joints2 : joints1) + (size_t)indices[j] * 12;
+				for (int axis = 0; axis < 3; ++axis)
+					in_pose[pose][axis] += joint[axis * 4] * x[j] + joint[axis * 4 + 1] * y[j] + joint[axis * 4 + 2] * z[j] + joint[axis * 4 + 3] * share;
+			}
+		}
+		for (int axis = 0; axis < 3; ++axis) positions[(size_t)i * 3 + axis] = in_pose[0][axis] * (1.0f - blend) + in_pose[1][axis] * blend;
+	}
+	made = made && RCAlias_AppendPositions (scene, hdr->radiance_mesh, positions, (uint32_t)hdr->numverts, in_world ? world : matrix, material, flags, surface, instance);
+	free (vertices); free (positions);
+	return made;
+}
+
 static uint64_t RCScene_AliasHash (uint64_t hash, const void *data, size_t size)
 {
 	const unsigned char *bytes = data;
@@ -69,6 +134,17 @@ uint64_t RCScene_AliasRevision (const entity_t *entity)
 	{
 		const jointpose_t *body = CL_RagdollPose (entity, model->skeleton->numjoints);
 		if (body) hash = RCScene_AliasHash (hash, body, (size_t)model->skeleton->numjoints * sizeof (*body));
+	}
+	/* A face that moves is another shape: in steps of a 128th, so that one that has all but stopped is not made again. */
+	float *face = RCScene_AliasFace (entity, model);
+	if (face)
+	{
+		for (int i = 0; i < model->mdx->nummorphs; ++i)
+		{
+			const int step = (int)lroundf (face[i] * 128.0f);
+			hash = RCScene_AliasHash (hash, &step, sizeof (step));
+		}
+		free (face);
 	}
 	const unsigned animation = entity->compiled_instance ? 0 : (unsigned)((int)(cl.time * 10) & (MAX_FRAMEGROUPS - 1));
 	for (const aliashdr_t *surface = model; surface; surface = surface->nextsurface)
@@ -133,6 +209,8 @@ bool RCScene_AliasPersistent (const entity_t *entity)
 	const bool compiled = entity->compiled_instance != NULL;
 	const aliashdr_t *hdr = entity->compiled_instance ? Mod_Extradata_Exact (entity->model, entity->skinnum) : Mod_Extradata_CheckSkin (entity->model, entity->skinnum);
 	uint64_t triangles = 0;
+	/* A face that can move is made again whenever it does: it is not kept with what never changes. */
+	if (hdr && hdr->mdx && hdr->mdx->nummorphs > 0) return false;
 	for (; hdr; hdr = hdr->nextsurface)
 	{
 		if (hdr->numframes != 1 || hdr->numposes != 1) return false;
@@ -210,6 +288,7 @@ bool RCScene_AppendAlias (rc_scene_t *scene, const entity_t *entity, const float
 	for (aliashdr_t *hdr = mainhdr; hdr; hdr = hdr->nextsurface)
 		if (!RCScene_AliasHeaderSupported (hdr)) return false;
 	uint32_t original = scene->triangle_count, surface = 0;
+	float	*face = RCScene_AliasFace (entity, mainhdr);
 	for (aliashdr_t *hdr = mainhdr; hdr; hdr = hdr->nextsurface, ++surface)
 	{
 		int skin = entity->skinnum;
@@ -224,7 +303,11 @@ bool RCScene_AppendAlias (rc_scene_t *scene, const entity_t *entity, const float
 		if (fullbright) flags |= RC_SCENE_EMISSIVE;
 		if (texture && rc_scene_texture_transmits && rc_scene_texture_transmits (texture)) flags |= RC_SCENE_TRANSMISSIVE;
 		if (texture && rc_scene_texture_shadowless && rc_scene_texture_shadowless (texture)) flags |= RC_SCENE_NO_SHADOW;
-		if (RCAlias_IsSkinned (hdr->radiance_mesh))
+		if (face && hdr->mdx_vertexes && MDX_SurfaceMoves (mainhdr->mdx, (int)surface, face))
+		{
+			if (!RCScene_AppendFace (scene, entity, mainhdr, hdr, surface, face, pose1, pose2, blend, matrix, material_id, flags, instance)) goto failed;
+		}
+		else if (RCAlias_IsSkinned (hdr->radiance_mesh))
 		{
 			const float *joints1, *joints2;
 			bool		 in_world;
@@ -237,8 +320,10 @@ bool RCScene_AppendAlias (rc_scene_t *scene, const entity_t *entity, const float
 		}
 		else if (!RCAlias_Append (scene, hdr->radiance_mesh, pose1, pose2, blend, matrix, material_id, flags, surface, instance)) goto failed;
 	}
+	free (face);
 	return true;
 failed:
+	free (face);
 	scene->triangle_count = original;
 	return false;
 }

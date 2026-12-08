@@ -2,6 +2,7 @@
 /* Characters on the server. See sv_character.h. */
 #include "quakedef.h"
 #include "sv_character.h"
+#include <float.h>
 
 #define KNOWN_MOST	32
 #define MOVING_MOST 256
@@ -240,6 +241,53 @@ void SV_Character_ReadSave (const char *line)
 	if (grown) sv_chr.saved = grown;
 	char *copy = grown ? strdup (line) : NULL;
 	if (copy) sv_chr.saved[sv_chr.num_saved++] = copy;
+}
+
+/* ---- placed by a map ---- */
+
+qboolean SV_Character_Spawn (edict_t *self)
+{
+	if (strcmp (PR_GetString (self->v.classname), "quiver_character")) return false;
+	const char *name = PR_GetString (self->v.model);
+	/* A file that is not there is not precached: a client told of a model it cannot find gives the whole map up. */
+	const int	index = name[0] > ' ' && COM_FileExists (name, NULL) ? SV_Precache_Model (name) : 0;
+	qmodel_t   *model = index > 0 ? sv.models[index] : NULL;
+	if (!model || model->type != mod_alias)
+	{
+		Con_Warning ("quiver_character at %g %g %g: %s\n", self->v.origin[0], self->v.origin[1], self->v.origin[2],
+			!name[0] ? "it has no model" : va ("%s is not a model that can be one", name));
+		ED_Free (self);
+		return true;
+	}
+	self->v.modelindex = index;
+	self->v.movetype = MOVETYPE_NONE;
+	self->v.solid = self->nocollision ? SOLID_NOT : SOLID_BBOX;
+	/* Its size as it is drawn: scale travels to the client in sixteenths, from one to 255 of them. */
+	eval_t	   *scale = GetEdictFieldValue (self, qcvm->extfields.scale);
+	const float asked = scale ? scale->_float : 0;
+	const float drawn = ENTSCALE_DECODE (ENTSCALE_ENCODE (asked));
+	if (asked && fabsf (asked - drawn) > 1e-4f) Con_Warning ("quiver_character %s: scale %g is drawn as %g (sixteenths, up to 15.9375)\n", name, asked, drawn);
+	if (scale) scale->_float = drawn;
+	/* The box that holds the model turned as the renderer turns it: yaw, then pitch the other way, then roll. */
+	const float pitch = DEG2RAD (-self->v.angles[0]), yaw = DEG2RAD (self->v.angles[1]), roll = DEG2RAD (self->v.angles[2]);
+	vec3_t		mins = {FLT_MAX, FLT_MAX, FLT_MAX}, maxs = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+	for (int corner = 0; corner < 8; ++corner)
+	{
+		const float x = (corner & 1 ? model->maxs[0] : model->mins[0]) * drawn, y = (corner & 2 ? model->maxs[1] : model->mins[1]) * drawn,
+					z = (corner & 4 ? model->maxs[2] : model->mins[2]) * drawn;
+		const float ry = cosf (roll) * y - sinf (roll) * z, rz = sinf (roll) * y + cosf (roll) * z;
+		const float px = cosf (pitch) * x + sinf (pitch) * rz, pz = -sinf (pitch) * x + cosf (pitch) * rz;
+		const float at[3] = {cosf (yaw) * px - sinf (yaw) * ry, sinf (yaw) * px + cosf (yaw) * ry, pz};
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			mins[axis] = q_min (mins[axis], at[axis]);
+			maxs[axis] = q_max (maxs[axis], at[axis]);
+		}
+	}
+	for (int axis = 0; axis < 3; ++axis)
+		if (!isfinite (mins[axis]) || !isfinite (maxs[axis]) || mins[axis] > maxs[axis]) mins[axis] = maxs[axis] = 0;
+	SetMinMaxSize (self, mins, maxs, false); /* and links it into the world */
+	return true;
 }
 
 /* ---- for game code ---- */

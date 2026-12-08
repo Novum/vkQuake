@@ -331,3 +331,32 @@ bool RCAlias_AppendSkinned (rc_scene_t *scene, const rc_alias_mesh_t *mesh, cons
 	free (skinned);
 	return true;
 }
+
+uint32_t RCAlias_VertexCount (const rc_alias_mesh_t *mesh) { return mesh ? mesh->num_vertices : 0; }
+
+bool RCAlias_AppendPositions (rc_scene_t *scene, const rc_alias_mesh_t *mesh, const float *positions, uint32_t num_vertices,
+	const float matrix[16], uint32_t material, uint32_t flags, uint32_t surface, uint32_t instance)
+{
+	if (!scene || !mesh || !positions || !matrix || num_vertices != mesh->num_vertices || material == UINT32_MAX) return false;
+	for (int i = 0; i < 16; ++i) if (!isfinite (matrix[i])) return false;
+	for (size_t i = 0; i < (size_t)num_vertices * 3; ++i) if (!isfinite (positions[i])) return false;
+	const uint32_t original = scene->triangle_count;
+	for (uint32_t i = 0; i < mesh->num_indices; i += 3)
+	{
+		rc_scene_triangle_t tri = {0};
+		for (uint32_t v = 0; v < 3; ++v)
+		{
+			const uint32_t index = mesh->indices[i + v];
+			const float	  *local = positions + (size_t)index * 3;
+			for (int axis = 0; axis < 3; ++axis)
+				tri.position[v][axis] = matrix[axis] * local[0] + matrix[4 + axis] * local[1] + matrix[8 + axis] * local[2] + matrix[12 + axis];
+			tri.position[v][3] = 1.0f;
+			float *outuv = v == 2 ? tri.uv2 : tri.uv01 + v * 2;
+			outuv[0] = mesh->uv[index * 2]; outuv[1] = mesh->uv[index * 2 + 1];
+		}
+		tri.metadata[0] = material; tri.metadata[1] = flags | RC_SCENE_DYNAMIC;
+		tri.metadata[2] = surface; tri.metadata[3] = instance;
+		if (!RCScene_AppendTriangle (scene, &tri)) { scene->triangle_count = original; return false; }
+	}
+	return true;
+}

@@ -370,6 +370,17 @@ failed:
 	return NULL;
 }
 
+void MDX_ClockwiseIndexes (const mdx_surface_t *s, uint16_t *out)
+{
+	/* MDX_Read has checked that every index is below numverts, which is at most 65535 */
+	for (size_t t = 0; t < (size_t)s->numtris; ++t)
+	{
+		out[t * 3 + 0] = (uint16_t)s->indexes[t * 3 + 0];
+		out[t * 3 + 1] = (uint16_t)s->indexes[t * 3 + 2];
+		out[t * 3 + 2] = (uint16_t)s->indexes[t * 3 + 1];
+	}
+}
+
 void MDX_AddViseme (const mdx_model_t *m, int viseme, float weight, float *morph_weights)
 {
 	if (!m || viseme < 0 || viseme >= m->numvisemes) return;

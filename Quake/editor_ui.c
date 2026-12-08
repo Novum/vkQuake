@@ -1057,6 +1057,18 @@ qboolean EditorUI_SetInspectorAutomap (const editor_inspector_state_t *selection
 	editor_map_model_t model = now.model; model.automap = enabled;
 	return EditorUI_SetInspectorModel (selection, &model);
 }
+qboolean EditorUI_SetInspectorCharacter (const editor_inspector_state_t *selection, qboolean enabled)
+{
+	editor_inspector_state_t now; EditorUI_GetInspectorState (&now);
+	if (!selection || !now.model_supported || now.kind != EDITOR_INSPECT_MODEL ||
+		selection->kind != now.kind || selection->index != now.index || selection->revision != now.revision || ui.drag != EDIT_DRAG_NONE)
+	{
+		EditorUI_SetStatus ("Selection changed; the model was not modified");
+		return false;
+	}
+	editor_map_model_t model = now.model; model.character = enabled;
+	return EditorUI_SetInspectorModel (selection, &model);
+}
 qboolean EditorUI_SetInspectorLightColor (const editor_inspector_state_t *selection, const double rgb[3])
 {
 	editor_inspector_state_t now; EditorUI_GetInspectorState (&now);
@@ -2549,7 +2561,7 @@ void EditorUI_GetInfo (char *out, size_t size)
 	else if (point >= 0)
 	{
 		editor_map_model_t model; qboolean is_model = ui.api.point_model && ui.api.point_model (ui.api.context, point, &model);
-		if (used < size) q_snprintf (out + used, size - used, "  %s %d", is_model ? "MODEL" : "LIGHT", point);
+		if (used < size) q_snprintf (out + used, size - used, "  %s %d", is_model ? (model.character ? "CHARACTER" : "MODEL") : "LIGHT", point);
 	}
 }
 void EditorUI_Draw (cb_context_t *cbx)

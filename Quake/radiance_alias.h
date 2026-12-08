@@ -54,4 +54,13 @@ bool RCAlias_Append (rc_scene_t *scene, const rc_alias_mesh_t *mesh, uint32_t po
 bool RCAlias_AppendSkinned (rc_scene_t *scene, const rc_alias_mesh_t *mesh, const float *joints1, const float *joints2,
 	uint32_t num_joints, float blend, const float matrix[16], uint32_t material, uint32_t flags, uint32_t surface, uint32_t instance);
 
+/* Append a mesh of any kind with each vertex where it is said to be, in the
+ * model's space: positions holds three floats for each of num_vertices, which
+ * must be as many as the mesh has. For a shape the mesh does not keep, such
+ * as a face moved by morph targets; the mesh gives the triangles and their
+ * texture coordinates. Returns false without publishing a partial mesh on error. */
+uint32_t RCAlias_VertexCount (const rc_alias_mesh_t *mesh);
+bool RCAlias_AppendPositions (rc_scene_t *scene, const rc_alias_mesh_t *mesh, const float *positions, uint32_t num_vertices,
+	const float matrix[16], uint32_t material, uint32_t flags, uint32_t surface, uint32_t instance);
+
 #endif

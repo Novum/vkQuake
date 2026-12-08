@@ -6576,8 +6576,9 @@ static qboolean Mod_LoadQuiverMDXModel (qmodel_t *mod, const byte *buffer, size_
 		}
 
 		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutindexes, surf->numindexes);
-		for (int i = 0; i < surf->numindexes; ++i)
-			poutindexes[i] = (unsigned short)in->indexes[i];
+		/* The file's triangles go round the other way from the ones the engine draws: left as they are, the pipelines
+		 * that leave out back faces draw the inside of the model, and it is lit from the inside too */
+		MDX_ClockwiseIndexes (in, poutindexes);
 		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutvertexes, surf->numverts * vertex_size);
 		if (!MD5_BakeInfluences (fname, joint_poses, poutvertexes, surf->poseverttype, vinfo, weight, surf->numverts, numweights))
 			goto error;

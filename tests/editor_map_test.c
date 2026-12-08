@@ -193,6 +193,26 @@ static void model_entities(void)
     assert(EditorMap_AddEntity(&map,"quiver_static_model",&duplicate));
     assert(EditorMap_SetProperty(&map.entities[duplicate],"model","progs/animated.md5mesh"));
     assert(EditorMap_GetModel(&map,duplicate,&check)&&check.modelscale==1&&check.skin==0&&check.collision&&!check.automap);
+    /* A character is the same placement as an entity of the game: another classname, the same keys, and nothing of
+       the Tab map, which draws only what is compiled into the map. */
+    assert(!check.character&&!EditorMap_IsCharacter(&map,duplicate));
+    check.character=true;check.automap=true;check.automap_color=0x102030;check.modelscale=8;check.collision=false;
+    assert(EditorMap_SetModel(&map,duplicate,&check));
+    assert(!strcmp(EditorMap_GetProperty(&map.entities[duplicate],"classname"),"quiver_character"));
+    assert(EditorMap_IsModel(&map,duplicate)&&EditorMap_IsCharacter(&map,duplicate));
+    assert(!EditorMap_GetProperty(&map.entities[duplicate],"automap")&&!EditorMap_GetProperty(&map.entities[duplicate],"automap_color"));
+    assert(!strcmp(EditorMap_GetProperty(&map.entities[duplicate],"modelscale"),"8")&&!strcmp(EditorMap_GetProperty(&map.entities[duplicate],"collision"),"0"));
+    assert(EditorMap_SetProperty(&map.entities[duplicate],"targetname","gus"));
+    char *chr_text=NULL;size_t chr_length;editor_map_t reread={0};
+    assert(EditorMap_Serialize(&map,&chr_text,&chr_length)&&EditorMap_Parse(&reread,chr_text,chr_length,error,sizeof(error)));free(chr_text);
+    editor_map_model_t person;assert(EditorMap_GetModel(&reread,duplicate,&person)&&person.character&&person.modelscale==8&&!person.collision&&!person.automap);
+    size_t twin;assert(EditorMap_DuplicatePoint(&reread,duplicate,offset,&twin)&&EditorMap_IsCharacter(&reread,twin));
+    assert(!strcmp(EditorMap_GetProperty(&reread.entities[twin],"targetname"),"gus"));
+    /* And back: a static model again, its other keys kept. */
+    person.character=false;assert(EditorMap_SetModel(&reread,duplicate,&person)&&!EditorMap_IsCharacter(&reread,duplicate)&&EditorMap_IsModel(&reread,duplicate));
+    assert(!strcmp(EditorMap_GetProperty(&reread.entities[duplicate],"classname"),"quiver_static_model")&&!strcmp(EditorMap_GetProperty(&reread.entities[duplicate],"targetname"),"gus"));
+    assert(!EditorMap_IsCharacter(&reread,0)&&!EditorMap_IsCharacter(&reread,reread.num_entities)&&!EditorMap_IsCharacter(NULL,1));
+    EditorMap_Free(&reread);
     EditorMap_Free(&map);EditorMap_Free(&saved);EditorMap_Free(&loaded);
 }
 

@@ -256,6 +256,8 @@ void EditorUI_GetInspectorState (editor_inspector_state_t *state);
 qboolean EditorUI_SetInspectorCollision (const editor_inspector_state_t *selection, qboolean enabled);
 /* Whether the selected static model is drawn on the Tab map. */
 qboolean EditorUI_SetInspectorAutomap (const editor_inspector_state_t *selection, qboolean enabled);
+/* Whether the selected model is a character: an entity of the game ("quiver_character") rather than compiled into the map. */
+qboolean EditorUI_SetInspectorCharacter (const editor_inspector_state_t *selection, qboolean enabled);
 qboolean EditorUI_SetInspectorScript (const editor_inspector_state_t *selection, const char *path);
 qboolean EditorUI_SetInspectorLightColor (const editor_inspector_state_t *selection, const double rgb[3]);
 qboolean EditorUI_SetInspectorModel (const editor_inspector_state_t *selection, const editor_map_model_t *model);

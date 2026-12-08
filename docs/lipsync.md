@@ -126,6 +126,12 @@ The face is made on the CPU for the surfaces that have morphs, for each
 entity that is talking, each frame, and drawn by the GPU skinning as before;
 an entity that is not talking costs nothing.
 
+With `r_radiance` on, the shape the lighting traces its rays against moves
+with the face too (`radiance_scene_alias.c`): the same morphs at the same
+weights, skinned to the entity's pose. Left as the model was loaded, an open
+jaw is drawn inside the shut one the rays meet, and is shadowed by it. That
+copy is made again only when a weight has changed by a 128th or more.
+
 `float lipsync_length (string sample)` gives how long a sound's lip sync
 lasts, or 0 when it has none, for game code that waits for a line to be
 said. QuiverScript has it as it is.

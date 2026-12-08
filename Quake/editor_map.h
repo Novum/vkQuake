@@ -80,13 +80,16 @@ typedef struct
 	double origin[3], angles[3], modelscale;
 	int skin;
 	bool collision;
+	bool character; /* "quiver_character": an entity of the game, not compiled into the map */
 	bool automap; /* drawn on the Tab map: "automap" "1" */
 	int automap_color; /* its colour there, 0xRRGGBB, or -1 for the map's own: "automap_color" "R G B" */
 } editor_map_model_t;
 /* Static model entities remain ordinary source point entities. These helpers
  * validate document values only; compile validates asset existence/static poses. */
 bool EditorMap_ValidModelPath (const char *path);
+/* A placed model of either kind, and whether it is the kind that is an entity of the game. */
 bool EditorMap_IsModel (const editor_map_t *map, size_t index);
+bool EditorMap_IsCharacter (const editor_map_t *map, size_t index);
 bool EditorMap_GetModel (const editor_map_t *map, size_t index, editor_map_model_t *model);
 bool EditorMap_AddModel (editor_map_t *map, const char *path, const double origin[3], size_t *out_index);
 bool EditorMap_SetModel (editor_map_t *map, size_t index, const editor_map_model_t *model);

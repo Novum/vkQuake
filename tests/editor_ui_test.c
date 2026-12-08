@@ -1021,6 +1021,24 @@ static void TestModelProperties(editor_ui_adapter_t *base)
 	ModelFieldText(453,"255 128 0");assert(test_models[0].automap_color==0xff8000);
 	ModelFieldText(453,"300 0 0");assert(test_models[0].automap_color==0xff8000);
 	ModelFieldText(453,"");assert(test_models[0].automap_color==-1);
+	/* Under that: a character, an entity of the game and not compiled into the map. The box turns it into one and back,
+	 * keeps the rest of the placement, and the inspector and the status line call it what it is. */
+	assert(!test_models[0].character);char info[256];
+	EditorUI_GetInfo(info,sizeof(info));assert(strstr(info,"MODEL 0") && !strstr(info,"CHARACTER"));
+	int before_character=test_model_updates;
+	Mouse(1170,481);Click(K_MOUSE1,true);Click(K_MOUSE1,false);EditorUI_Update();
+	assert(test_models[0].character && test_model_updates==before_character+1);
+	assert(test_models[0].modelscale==1.25 && test_models[0].skin==2 && !strcmp(test_models[0].model,"progs/other.md3"));
+	EditorUI_GetInspectorState(&selection);assert(selection.kind==EDITOR_INSPECT_MODEL && selection.model.character);
+	EditorUI_GetInfo(info,sizeof(info));assert(strstr(info,"CHARACTER 0"));
+	/* A character is not drawn on the Tab map: its box there does nothing. */
+	qboolean automap_before=test_models[0].automap;int updates_before=test_model_updates;
+	Mouse(1170,411);Click(K_MOUSE1,true);Click(K_MOUSE1,false);EditorUI_Update();
+	assert(test_models[0].automap==automap_before && test_model_updates==updates_before);
+	Mouse(1170,481);Click(K_MOUSE1,true);Click(K_MOUSE1,false);EditorUI_Update();assert(!test_models[0].character);
+	/* A stale snapshot cannot make one of a document that has moved on. */
+	EditorUI_GetInspectorState(&selection);++sector_revision;
+	assert(!EditorUI_SetInspectorCharacter(&selection,true) && !test_models[0].character);--sector_revision;
 	/* Stale inspector snapshots cannot change a newly revised document. */
 	EditorUI_GetInspectorState(&selection);++sector_revision;
 	editor_map_model_t stale=selection.model;stale.skin=8;

@@ -60,6 +60,7 @@ static const editor_schema_t light_schema = {"Light", light_props, COUNT (light_
 static const editor_schema_t world_schema = {"Map", world_props, COUNT (world_props), world_hidden, COUNT (world_hidden)};
 static const editor_schema_t start_schema = {"Player start", start_props, COUNT (start_props), start_hidden, COUNT (start_hidden)};
 static const editor_schema_t model_schema = {"Static model", NULL, 0, model_hidden, COUNT (model_hidden)};
+static const editor_schema_t character_schema = {"Character", NULL, 0, model_hidden, COUNT (model_hidden)};
 static const editor_schema_t other_schema = {"Entity", NULL, 0, other_hidden, COUNT (other_hidden)};
 
 const editor_schema_t *EditorSchema_ForClass (const char *classname)
@@ -69,6 +70,7 @@ const editor_schema_t *EditorSchema_ForClass (const char *classname)
 	if (!strncmp (classname, "light", 5)) return &light_schema;
 	if (!strcmp (classname, "info_player_start")) return &start_schema;
 	if (!strcmp (classname, "quiver_static_model")) return &model_schema;
+	if (!strcmp (classname, "quiver_character")) return &character_schema;
 	return &other_schema;
 }
 

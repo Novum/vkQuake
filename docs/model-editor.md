@@ -24,7 +24,7 @@ editor: it does not open while the map editor is up.
 ## The screen
 
 On the left is every model in the game's `characters`, `progs`, `models` and
-`parts` folders, loose or in a pack: MDL, MD3 and MD5, and Wavefront `.obj` files. (A character's parts
+`parts` folders, loose or in a pack: MDL, MD3, MD5 and [MDX](mdx.md), and Wavefront `.obj` files. (A character's parts
 are in the list so that their shapes can be changed. A part has no animation
 of its own, so it cannot be looked at as a model: only its shape, once
 **Change its shape** is pressed.) Typing in the field above the

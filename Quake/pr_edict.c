@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_edict.c -- entity dictionary
 
 #include "quakedef.h"
+#include "sv_character.h"
 #include <limits.h>
 
 const int type_size[NUM_TYPE_SIZES] = {
@@ -1663,6 +1664,7 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 	int		 n;
 
 	init = false;
+	ent->nocollision = false;
 
 	// clear it
 	if (ent != qcvm->edicts) // hack, this way never clear edict 0 = world
@@ -1750,6 +1752,16 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 				if ((val = GetEdictFieldValue (ent, qcvm->extfields.emiteffectnum)))
 					val->_float = PF_SV_ForceParticlePrecache (com_token);
 			}
+			/* The map editor's keys for a model it places (editor_map.h): its scale, and whether it is solid. */
+			else if (!strcmp (keyname, "modelscale") && qcvm == &sv.qcvm)
+			{
+				if ((val = GetEdictFieldValue (ent, qcvm->extfields.scale)))
+					val->_float = atof (com_token);
+			}
+			else if (!strcmp (keyname, "collision") && qcvm == &sv.qcvm)
+				ent->nocollision = !strcmp (com_token, "0");
+			else if (!strcmp (keyname, "automap") || !strcmp (keyname, "automap_color"))
+				; /* for the map's compiled static models only */
 			// johnfitz -- HACK -- suppress error becuase fog/sky/alpha fields might not be mentioned in defs.qc
 			else if (strncmp (keyname, "sky", 3) && strcmp (keyname, "fog") && strcmp (keyname, "alpha"))
 				Con_DPrintf ("\"%s\" is not a field\n", keyname); // johnfitz -- was Con_Printf
@@ -1918,7 +1930,7 @@ void ED_LoadFromFile (const char *data)
 		{
 			if (!strcmp (classname, "misc_model"))
 				PR_spawnfunc_misc_model (ent);
-			else if (!PR_spawnfunc_sector_prop (ent))
+			else if (!SV_Character_Spawn (ent) && !PR_spawnfunc_sector_prop (ent))
 			{
 				Con_SafePrintf ("No spawn function for:\n"); // johnfitz -- was Con_Printf
 				ED_Print (ent);

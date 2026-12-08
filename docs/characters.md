@@ -142,6 +142,44 @@ code's affair: the prototype has them go back to `idle` and `neutral`.
 `character <entity number>` in the console lists what a character can be
 told, and `character <entity number> <name>...` tells it.
 
+## In a map
+
+The [map editor](map-editor.md) places a model either as a static model,
+compiled into the map, or as a character: an entity of the game. Select a
+placed model and tick **Character (game entity)** in the Properties
+inspector, or place one as a character from the start with
+`editor_character progs/gus.mdx`. Its path, origin, angles, scale, skin and
+**Collision** are the same fields either way, and the box can be unticked
+again.
+
+A character is saved as a point entity, `quiver_character`, with the keys of
+a static model (`model`, `origin`, `angles`, `modelscale`, `skin`,
+`collision`). When the map starts, the engine spawns it unless the game code
+has a function of that name of its own: it precaches the model, stands the
+entity where it was placed, and makes it solid as a box around the model,
+scaled and turned as it is drawn, or not solid with **Collision** off. Any
+model the engine draws will do: one built from a `.chr`, which can then be
+told poses and faces, or an [`.mdx`](mdx.md), whose face moves with the
+[voice lines](lipsync.md) the entity says. Unlike a static model it may be
+animated.
+
+Game code finds it as any entity: by `classname`, or by a `targetname` given
+it under **Add property** in the inspector.
+
+```c
+entity gus = find(world, targetname, "gus");
+sound(gus, CHAN_VOICE, "vo/hello.wav", 1, ATTN_NORM);
+```
+
+- A sound a script plays must be precached while the map loads. The engine
+  precaches the character's model, not its lines: put `precache_sound` for
+  each in `quiver_map_start`, which runs while the map is still loading.
+- Scale reaches the game in sixteenths, up to 15.9375: a scale between two
+  of them is drawn as the nearest below, and the console says so.
+- A character whose model file is not there is left out, with a warning.
+- It is not drawn on the Tab map and has no triangle collision: both belong
+  to models compiled into the map.
+
 ## What is not there yet
 
 - A line's looks go to whoever the player talks with, whoever speaks the
@@ -153,6 +191,9 @@ told, and `character <entity number> <name>...` tells it.
 
 ## Tests
 
+`tests/smoke_character_spawn.py` compiles a room with characters in it and
+reads them back from a server with no window: their models, boxes, scale and
+collision, and the warnings for those that cannot be made.
 `character_test` reads and writes characters and builds one from parts kept
 in memory: the meshes under the character's name on one set of joints, a
 face for each expression, colours and materials, and each thing that cannot

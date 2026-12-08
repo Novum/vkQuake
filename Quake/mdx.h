@@ -93,6 +93,11 @@ void		 MDX_Free (mdx_model_t *model);
 int MDX_FindMorph (const mdx_model_t *model, const char *name);	/* -1 if it has none called that */
 int MDX_FindViseme (const mdx_model_t *model, const char *name); /* -1 if it has none called that */
 
+/* A surface's triangles as the engine draws them, 3 * numtris indexes into out. The file's go round counter-clockwise
+ * seen from the side their normals point to; the engine's front faces go round clockwise, as an .md5mesh's do, and it
+ * does not draw the backs. Drawn as the file has them a model is inside out. */
+void MDX_ClockwiseIndexes (const mdx_surface_t *surface, uint16_t *out);
+
 /* Adds weight times each of a viseme's terms to morph_weights (nummorphs of them). */
 void MDX_AddViseme (const mdx_model_t *model, int viseme, float weight, float *morph_weights);
 

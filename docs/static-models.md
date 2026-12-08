@@ -19,7 +19,10 @@ fields, **On the map** draws the model on the Tab map ([The map](automap.md)),
 as a sign or a logo one finds one's way by; it is off by default and is saved
 as `"automap" "1"`. **Map colour** under it takes red, green and blue from 0
 to 255 (`"automap_color" "255 160 0"`); left empty, the map's pale grey is
-used. Models support
+used. A model that is to be an entity of the game, found by scripts and able
+to speak, is a character instead: tick **Character (game entity)**
+([Characters in a map](characters.md#in-a-map)); it is then not compiled, and
+nothing on this page applies to it. Models support
 move, duplicate, delete, undo and redo in both brush and sector documents.
 The source view shows the textured model in perspective, top, front and right
 views. Neutral directional shading makes its shape visible while editing;

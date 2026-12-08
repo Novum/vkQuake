@@ -205,6 +205,11 @@ static void test_reads_a_model (void)
 	assert (!strcmp (s->shader, "progs/people/test_00") && !strcmp (s->name, "Body:Skin"));
 	assert (s->numverts == 3 && s->numtris == 1 && s->influences == 4 && !s->tangents);
 	assert (s->joints[4] == 1 && near (s->weights[4], 1));
+	/* the triangle as the file has it, and turned round for the engine, which draws the ones that go clockwise */
+	assert (s->indexes[0] == 0 && s->indexes[1] == 1 && s->indexes[2] == 2);
+	uint16_t drawn[3];
+	MDX_ClockwiseIndexes (s, drawn);
+	assert (drawn[0] == 0 && drawn[1] == 2 && drawn[2] == 1);
 	assert (m->nummorphs == 2 && MDX_FindMorph (m, "jawOpen") == 0 && MDX_FindMorph (m, "mouthSmileLeft") == 1);
 	assert (MDX_FindMorph (m, "nothing") == -1);
 	assert (m->numvisemes == 2 && MDX_FindViseme (m, "V_rest") == 1 && m->visemes[1].numterms == 0);
@@ -306,6 +311,26 @@ static int describe (const char *path)
 		verts += (int)m->surfaces[i].numverts;
 	printf ("%s: %d joints, %d surfaces, %d vertices, %d morphs, %d visemes\n", path, m->numjoints, m->numsurfaces, verts, m->nummorphs,
 			m->numvisemes);
+	/* Which way its triangles go round, by its own normals: counter-clockwise is what the format has, and what
+	 * MDX_ClockwiseIndexes turns round. A file that says mostly clockwise here would be drawn inside out. */
+	for (int i = 0; i < m->numsurfaces; ++i)
+	{
+		const mdx_surface_t *s = &m->surfaces[i];
+		uint32_t			 counter = 0;
+		for (uint32_t t = 0; t < s->numtris; ++t)
+		{
+			const uint32_t *v = s->indexes + t * 3;
+			const float	   *a = s->positions + v[0] * 3, *b = s->positions + v[1] * 3, *c = s->positions + v[2] * 3;
+			const float		e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+			const float		face[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+			float			with = 0;
+			for (int k = 0; k < 3; ++k)
+				for (int axis = 0; axis < 3; ++axis)
+					with += face[axis] * s->normals[v[k] * 3 + axis];
+			counter += with > 0;
+		}
+		printf ("  surface %d %s: %u of %u triangles counter-clockwise by their normals\n", i, s->shader, counter, s->numtris);
+	}
 	/* Every viseme at full weight moves the first surface by something, and nothing becomes not a number */
 	float *weights = calloc ((size_t)m->nummorphs + 1, sizeof (float));
 	float *pos = malloc (sizeof (float) * 3 * m->surfaces[0].numverts), *nrm = malloc (sizeof (float) * 3 * m->surfaces[0].numverts);
