@@ -13,7 +13,8 @@ collides as its new shape at once.
 Every MD5 model the engine has loaded from a file of its own (not from a pak),
 an MDL with an MD5 beside it included, has these files watched:
 
-- its `.md5mesh` and `.md5anim` (the `.md5anim` even when it is not there yet);
+- its `.md5mesh` (or its `.mdx`, see [MDX models](mdx.md)) and `.md5anim` (the
+  `.md5anim` even when it is not there yet);
 - the pictures of its skins and their fullbright pictures;
 - its materials' files (`.openpbr`, `.mtlx`, `.usda`, `.usdc`, `.usd`) and the
   pictures they name: the normal, ORM and height maps.

@@ -462,6 +462,9 @@
     <ClCompile Include="..\..\Quake\character_tint.c">
       <Filter>Server</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\mdx.c">
+      <Filter>Server</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\cl_dialogue.c">
       <Filter>Server</Filter>
     </ClCompile>
@@ -1462,6 +1465,9 @@
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\character_tint.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\mdx.h">
       <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\cl_dialogue.h">

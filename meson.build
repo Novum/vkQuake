@@ -603,6 +603,7 @@ srcs = [
     'Quake/sv_dialogue.c',
     'Quake/sv_carry.c',
     'Quake/character.c',
+    'Quake/mdx.c',
     'Quake/character_tint.c',
     'Quake/sv_character.c',
     'Quake/model_editor.c',
@@ -1889,6 +1890,9 @@ quivercharacter_tool = executable('quivercharacter', ['Tools/quivercharacter.c',
 character_test = executable('character_test', ['tests/character_test.c', 'Quake/character.c', 'Quake/character_tint.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Characters read, written and built from parts', character_test)
+mdx_test = executable('mdx_test', ['tests/mdx_test.c', 'Quake/mdx.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('MDX models read, checked and morphed', mdx_test)
 mesh_edit_test = executable('mesh_edit_test', ['tests/mesh_edit_test.c', 'Quake/mesh_edit.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('A model\'s shape changed and written', mesh_edit_test, args : files('Misc/beloved/parts/top_coat.md5mesh'))

@@ -79,10 +79,10 @@ static qboolean MR_Same (const mr_stamp_t *a, const mr_stamp_t *b)
 	return !a->exists || (a->size == b->size && a->mtime_ns == b->mtime_ns && a->inode == b->inode);
 }
 
-/* The .md5mesh of a model: itself, or the one that stands in for an .mdl. */
+/* The .md5mesh or .mdx of a model: itself, or the .md5mesh that stands in for an .mdl. */
 static void MR_MeshName (const qmodel_t *mod, char *mesh, size_t size)
 {
-	if (!q_strcasecmp (COM_FileGetExtension (mod->name), "md5mesh"))
+	if (!q_strcasecmp (COM_FileGetExtension (mod->name), "md5mesh") || !q_strcasecmp (COM_FileGetExtension (mod->name), "mdx"))
 	{
 		q_strlcpy (mesh, mod->name, size);
 		return;
@@ -270,7 +270,7 @@ static int MR_Worlds (qmodel_t *worlds[2])
 static const aliashdr_t *MR_ExactSurfaces (const qmodel_t *mod)
 {
 	const char *extension = COM_FileGetExtension (mod->name);
-	if (!q_strcasecmp (extension, "md5mesh"))
+	if (!q_strcasecmp (extension, "md5mesh") || !q_strcasecmp (extension, "mdx"))
 		return (const aliashdr_t *)mod->extradata[PV_MD5];
 	if (!q_strcasecmp (extension, "md3"))
 		return (const aliashdr_t *)mod->extradata[PV_QUAKE3];

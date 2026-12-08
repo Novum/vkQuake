@@ -411,6 +411,7 @@ typedef struct aliashdr_s
 	glheapallocation_t *skeleton_index_allocation;
 	struct rc_alias_mesh_s *radiance_mesh; // optional retained MDL/MD3 source
 	struct alias_skeleton_s *skeleton;	   // MD5, first surface only: the joints, kept for what moves them besides animation
+	struct mdx_model_s		*mdx;		   // MDX, first surface only: the file as read, with its morph targets
 	maliasframedesc_t	frames[1]; // variable sized
 } aliashdr_t;
 

@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_heap.h"
 #include "radiance_alias.h"
 #include "radiance_scene_alias.h"
+#include "mdx.h"
 
 /*
 =================================================================
@@ -306,7 +307,12 @@ void GLMesh_DeleteMeshBuffers (aliashdr_t *mainhdr)
 		/* The skeleton goes with the buffers: both are remade when the model is
 		 * loaded again, and a server with no screen has only this to free. A
 		 * model's surfaces share one, which is the first's. */
-		if (hdr == mainhdr) SAFE_FREE (hdr->skeleton);
+		if (hdr == mainhdr)
+		{
+			SAFE_FREE (hdr->skeleton);
+			MDX_Free (hdr->mdx); /* so is an .mdx's own data */
+			hdr->mdx = NULL;
+		}
 		else
 			hdr->skeleton = NULL;
 		if (hdr->vertex_buffer == VK_NULL_HANDLE)

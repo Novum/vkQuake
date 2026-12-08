@@ -32,12 +32,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "texture_names.h"
 #include "openpbr.h"
 #include "model_reload.h"
+#include "mdx.h"
 #include <limits.h>
 
 static void		 Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
 static void		 Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer);
 static void		 Mod_LoadAliasModel (qmodel_t *mod, void *buffer);
 static qboolean	 Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer);
+static qboolean	 Mod_LoadQuiverMDXModel (qmodel_t *mod, const byte *buffer, size_t size);
+static void		 Mod_MDXPose_f (void);
+static void		 Mod_MDXInfo_f (void);
 static void		 Mod_LoadMD3Model (qmodel_t *mod, const void *buffer);
 static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash);
 static void		 Mod_FreeModelMemory (qmodel_t *mod);
@@ -267,6 +271,8 @@ void Mod_Init (void)
 	Cvar_RegisterVariable (&r_allow_replacement_md3models);
 	Cvar_RegisterVariable (&r_enhancedmodels);
 	Cvar_SetCallback (&r_enhancedmodels, Mod_EnhancedModels_f);
+	Cmd_AddCommand ("mdx_pose", Mod_MDXPose_f);
+	Cmd_AddCommand ("mdx_info", Mod_MDXInfo_f);
 
 	// johnfitz -- create notexture miptex
 	r_notexture_mip = (texture_t *)Mem_Alloc (sizeof (texture_t));
@@ -368,7 +374,7 @@ void *Mod_Extradata_Exact (qmodel_t *mod, int skinnum)
 	poseverttype_t type;
 	if (!q_strcasecmp (extension, "mdl")) type = PV_QUAKE1;
 	else if (!q_strcasecmp (extension, "md3")) type = PV_QUAKE3;
-	else if (!q_strcasecmp (extension, "md5mesh")) type = PV_MD5;
+	else if (!q_strcasecmp (extension, "md5mesh") || !q_strcasecmp (extension, "mdx")) type = PV_MD5;
 	else return NULL;
 	aliashdr_t *header = (aliashdr_t *)mod->extradata[type];
 	for (const aliashdr_t *surface = header; surface; surface = surface->nextsurface)
@@ -847,9 +853,9 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	mod_type = (buf_size >= 4) ? (buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24)) : 0;
 	/* Read again (Mod_LoadAgain): only the kinds whose loaders give up rather than end the game, and a file that is
 	 * still being written is as likely to start with nothing as with its header. */
-	if (mod_loading_again && mod_type != IDMD5HEADER && mod_type != IDPOLYHEADER)
+	if (mod_loading_again && mod_type != IDMD5HEADER && mod_type != IDMDXHEADER && mod_type != IDPOLYHEADER)
 	{
-		Con_Warning ("%s is not an MD5 or MDL model as it is now\n", mod->name);
+		Con_Warning ("%s is not an MD5, MDX or MDL model as it is now\n", mod->name);
 		mod->needload = true;
 		Mem_Free (buf);
 		return NULL;
@@ -879,6 +885,17 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 		}
 	}
 	break;
+
+	case IDMDXHEADER:
+		if (!Mod_LoadQuiverMDXModel (mod, buf, buf_size))
+		{
+			if (!mod_loading_again)
+				Sys_Error ("Mod_LoadModel: failed to load %s", mod->name);
+			mod->needload = true;
+			Mem_Free (buf);
+			return NULL;
+		}
+		break;
 
 	//
 	case IDMD3HEADER:
@@ -6323,6 +6340,395 @@ static qboolean Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 
 error:
 	return false;
+}
+
+/*
+=====================
+Mod_LoadQuiverMDXModel
+
+Quiver's own format (mdx.c, docs/mdx.md), drawn as an MD5 model is: the same
+vertices, joints and animation, so whatever moves an MD5 model's joints moves
+this. Unlike MD5 it gives its own normals and morph targets. The morphs are
+kept on the first surface (aliashdr_t mdx) for what moves them; mdx_pose shows
+them on the model as it is loaded, for every entity that has it.
+=====================
+*/
+
+#define MDX_POSES 16
+static struct
+{
+	char  model[MAX_QPATH];
+	char  names[8][MDX_NAME];
+	float weights[8];
+	int	  count;
+} mdx_poses[MDX_POSES];
+
+/* The morph weights mdx_pose asked for a model by its name, into weights (nummorphs of them); false if none. */
+static qboolean MDX_PoseWeights (const char *model_name, const mdx_model_t *mdx, float *weights)
+{
+	for (int i = 0; i < MDX_POSES; ++i)
+	{
+		if (strcmp (mdx_poses[i].model, model_name)) continue;
+		for (int n = 0; n < mdx_poses[i].count; ++n)
+		{
+			const int morph = MDX_FindMorph (mdx, mdx_poses[i].names[n]);
+			const int viseme = morph < 0 ? MDX_FindViseme (mdx, mdx_poses[i].names[n]) : -1;
+			if (morph >= 0)
+				weights[morph] += mdx_poses[i].weights[n];
+			else if (viseme >= 0)
+				MDX_AddViseme (mdx, viseme, mdx_poses[i].weights[n], weights);
+			else
+				Con_Warning ("mdx_pose: %s has no morph or viseme %s\n", model_name, mdx_poses[i].names[n]);
+		}
+		return mdx_poses[i].count > 0;
+	}
+	return false;
+}
+
+static qboolean Mod_LoadQuiverMDXModel (qmodel_t *mod, const byte *buffer, size_t size)
+{
+	const char	*fname = mod->name;
+	char		 why[256];
+	mdx_model_t *mdx = MDX_Read (buffer, size, why, sizeof (why));
+	if (!mdx)
+	{
+		Con_Warning ("%s: %s\n", fname, why);
+		return false;
+	}
+	const size_t numjoints = (size_t)mdx->numjoints, nummeshes = (size_t)mdx->numsurfaces;
+	aliashdr_t	*outhdr = NULL, *surf;
+	size_t		 hdrsize;
+	md5animctx_t anim = {NULL};
+	float		 dist, radius = 0, yawradius = 0;
+	TEMP_ALLOC_DECL (md5vertinfo_t, vinfo);
+	TEMP_ALLOC_DECL (md5weightinfo_t, weight);
+	TEMP_ALLOC_DECL (byte, poutvertexes);
+	TEMP_ALLOC_DECL (unsigned short, poutindexes);
+	TEMP_ALLOC_DECL (unsigned short, skeleton_indexes);
+	TEMP_ALLOC_DECL (float, positions);
+	TEMP_ALLOC_DECL (float, normals);
+	TEMP_ALLOC_DECL (float, morph_weights);
+
+	if (!MD5Anim_Begin (&anim, fname))
+	{
+		MDX_Free (mdx);
+		return false;
+	}
+	/* With no .md5anim beside it, the model has one frame: its bind pose. */
+	const size_t numframes = q_max (anim.numposes, (size_t)1);
+	hdrsize = sizeof (*outhdr) - sizeof (outhdr->frames) + sizeof (outhdr->frames) * numframes;
+	outhdr = (aliashdr_t *)Mem_Alloc (hdrsize * nummeshes);
+
+	TEMP_ALLOC_ZEROED (jointinfo_t, joint_infos, numjoints);
+	TEMP_ALLOC_ZEROED (jointpose_t, joint_poses, numjoints);
+	TEMP_ALLOC_ZEROED (jointpose_t, skinning_joints, numjoints * (numframes + 1));
+	TEMP_ALLOC_ZEROED (jointpose_t, concat_joints, numjoints);
+	TEMP_ALLOC_ASSIGN_ZEROED (morph_weights, (size_t)q_max (mdx->nummorphs, 1));
+	const qboolean posed = MDX_PoseWeights (mod->name, mdx, morph_weights);
+
+	for (size_t j = 0; j < 3; j++)
+	{
+		mod->mins[j] = mod->ymins[j] = mod->rmins[j] = FLT_MAX;
+		mod->maxs[j] = mod->ymaxs[j] = mod->rmaxs[j] = -FLT_MAX;
+	}
+
+	// 1. Joints: absolute bind poses, as an .md5mesh gives them
+	for (size_t j = 0; j < numjoints; j++)
+	{
+		static vec3_t scale = {1, 1, 1};
+		const mdx_joint_t *in = &mdx->joints[j];
+		vec4_t			   quat = {in->rotation[0], in->rotation[1], in->rotation[2], in->rotation[3]};
+		const float		   length = sqrtf (quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3]);
+		if (length < 1e-6f)
+			MD5ERROR ("%s: joint %s has no rotation\n", fname, in->name);
+		/* unit length, and the MD5 path's sign: w is never above zero */
+		const float to_unit = (quat[3] > 0 ? -1.0f : 1.0f) / length;
+		for (int k = 0; k < 4; ++k)
+			quat[k] *= to_unit;
+		q_strlcpy (joint_infos[j].name, in->name, sizeof (joint_infos[j].name));
+		joint_infos[j].parent = joint_infos[j].poseparent = in->parent;
+		GenMatrixPosQuat4Scale ((float *)in->position, quat, scale, joint_poses[j].mat);
+		Matrix3x4_Invert_Simple (joint_poses[j].mat, joint_infos[j].inverse.mat);
+	}
+	if (!MD5Anim_Load (&anim, joint_infos, joint_poses, numjoints))
+		goto error;
+
+	int num_skeleton_indexes = 0;
+	for (size_t j = 0; j < numjoints; j++)
+		if (joint_infos[j].parent >= 0)
+			num_skeleton_indexes += 2;
+	TEMP_ALLOC_ASSIGN_COND (skeleton_indexes, num_skeleton_indexes, num_skeleton_indexes > 0);
+	for (size_t j = 0, out_index = 0; j < numjoints; j++)
+	{
+		if (joint_infos[j].parent < 0)
+			continue;
+		skeleton_indexes[out_index++] = (unsigned short)joint_infos[j].parent;
+		skeleton_indexes[out_index++] = (unsigned short)j;
+	}
+
+	// 2. Absolute joints for each frame, then the inverse bind pose (see Mod_LoadMD5MeshModelData)
+	if (anim.numposes)
+		for (size_t pose_index = 0; pose_index < anim.numposes; ++pose_index)
+		{
+			const jointpose_t *in_pose = anim.posedata + (pose_index * anim.numjoints);
+			jointpose_t		  *out_pose = skinning_joints + (pose_index * numjoints);
+			for (size_t joint_index = 0; joint_index < numjoints; ++joint_index)
+			{
+				ssize_t poseparent = joint_infos[joint_index].poseparent;
+				if (poseparent >= (ssize_t)joint_index)
+					MD5ERROR ("%s: joint has bad pose parent order\n", fname);
+				if (poseparent < 0)
+					memcpy (concat_joints[joint_index].mat, in_pose[joint_index].mat, sizeof (jointpose_t));
+				else
+					R_ConcatTransforms ((void *)concat_joints[poseparent].mat, (void *)in_pose[joint_index].mat, (void *)concat_joints[joint_index].mat);
+				memcpy (out_pose[joint_index].mat, concat_joints[joint_index].mat, sizeof (jointpose_t));
+			}
+		}
+	else
+		memcpy (skinning_joints, joint_poses, sizeof (jointpose_t) * numjoints);
+	SAFE_FREE (anim.posedata);
+	for (size_t joint_index = 0; joint_index < numjoints; ++joint_index)
+		memcpy (skinning_joints[numframes * numjoints + joint_index].mat, joint_infos[joint_index].inverse.mat, sizeof (jointpose_t));
+
+	if (numjoints <= 32767 && numframes <= INT_MAX / numjoints)
+	{
+		const size_t	  posebytes = sizeof (jointpose_t) * numjoints * numframes, jointbytes = sizeof (jointpose_t) * numjoints;
+		alias_skeleton_t *skeleton = (alias_skeleton_t *)Mem_Alloc (sizeof (*skeleton) + jointbytes * 2 + posebytes + numjoints * (sizeof (short) + 1 + sizeof (skeleton->names[0])));
+		skeleton->numjoints = (int)numjoints;
+		skeleton->numposes = (int)numframes;
+		skeleton->bind = (jointpose_t *)(skeleton + 1);
+		skeleton->inverse_bind = skeleton->bind + numjoints;
+		skeleton->poses = skeleton->inverse_bind + numjoints;
+		skeleton->parents = (short *)(skeleton->poses + numjoints * numframes);
+		skeleton->skinned = (byte *)(skeleton->parents + numjoints);
+		skeleton->names = (char (*)[32])(skeleton->skinned + numjoints);
+		memcpy (skeleton->poses, skinning_joints, posebytes);
+		for (size_t joint_index = 0; joint_index < numjoints; ++joint_index)
+		{
+			memcpy (skeleton->bind[joint_index].mat, joint_poses[joint_index].mat, sizeof (jointpose_t));
+			memcpy (skeleton->inverse_bind[joint_index].mat, joint_infos[joint_index].inverse.mat, sizeof (jointpose_t));
+			skeleton->parents[joint_index] = (short)joint_infos[joint_index].parent;
+			q_strlcpy (skeleton->names[joint_index], joint_infos[joint_index].name, sizeof (skeleton->names[joint_index]));
+		}
+		outhdr->skeleton = skeleton;
+	}
+
+	// 3. Each surface: its vertices as joint-local weighted positions, as MD5_BakeInfluences wants them
+	for (size_t m = 0; m < nummeshes; m++)
+	{
+		const mdx_surface_t *in = &mdx->surfaces[m];
+		surf = (aliashdr_t *)((byte *)outhdr + m * hdrsize);
+		surf->nextsurface = (m + 1 < nummeshes) ? (aliashdr_t *)((byte *)outhdr + (m + 1) * hdrsize) : NULL;
+		for (size_t j = 0; j < 3; j++)
+		{
+			surf->scale_origin[j] = 0;
+			surf->scale[j] = 1.0;
+		}
+		surf->numjoints = numjoints;
+		surf->skeleton = outhdr->skeleton;
+		for (size_t j = 0; j < numframes; j++)
+		{
+			surf->frames[j].firstpose = j;
+			surf->frames[j].numposes = 1;
+			surf->frames[j].interval = 0.1;
+		}
+		surf->numframes = numframes;
+		surf->numposes = 1;
+		surf->numverts_vbo = surf->numverts = in->numverts;
+		surf->numtris = in->numtris;
+		surf->numindexes = in->numtris * 3;
+		surf->poseverttype = (in->influences > NUM_JOINT_INFLUENCES_4_WEIGHT) ? PV_MD5_8 : PV_MD5;
+		const size_t vertex_size = (surf->poseverttype == PV_MD5_8) ? sizeof (md5vert8_t) : sizeof (md5vert_t);
+
+		surf->numskins = (int)Mod_LoadMDXSkinsByIndex (mod, surf, NULL, (int)m, (int)nummeshes, MAX_SKINS, in->shader, MD5_Skin_Name);
+		if (surf->numskins == 0)
+			Con_Warning ("MDX: %s, no skins found for surf '%s' (%d)\n", fname, in->shader, (int)m);
+
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (positions, (size_t)in->numverts * 3);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (normals, (size_t)in->numverts * 3);
+		MDX_MorphSurface (mdx, (int)m, posed ? morph_weights : NULL, positions, normals);
+
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (vinfo, surf->numverts);
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (weight, (size_t)in->numverts * in->influences);
+		size_t numweights = 0;
+		for (uint32_t v = 0; v < in->numverts; ++v)
+		{
+			vinfo[v].st[0] = in->uvs[v * 2 + 0];
+			vinfo[v].st[1] = in->uvs[v * 2 + 1];
+			vinfo[v].firstweight = numweights;
+			for (uint32_t k = 0; k < in->influences; ++k)
+			{
+				const float w = in->weights[v * in->influences + k];
+				if (w <= 0.0f)
+					continue;
+				md5weightinfo_t *out = &weight[numweights++];
+				out->joint_index = in->joints[v * in->influences + k];
+				if (outhdr->skeleton)
+					outhdr->skeleton->skinned[out->joint_index] = 1;
+				vec3_t local;
+				Matrix3x4_RM_Transform4 (joint_infos[out->joint_index].inverse.mat, (vec4_t){positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2], 1}, local);
+				out->pos[0] = local[0] * w;
+				out->pos[1] = local[1] * w;
+				out->pos[2] = local[2] * w;
+				out->pos[3] = w;
+			}
+			vinfo[v].count = (unsigned int)(numweights - vinfo[v].firstweight);
+		}
+
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutindexes, surf->numindexes);
+		for (int i = 0; i < surf->numindexes; ++i)
+			poutindexes[i] = (unsigned short)in->indexes[i];
+		TEMP_ALLOC_ASSIGN_HEAP_ZEROED (poutvertexes, surf->numverts * vertex_size);
+		if (!MD5_BakeInfluences (fname, joint_poses, poutvertexes, surf->poseverttype, vinfo, weight, surf->numverts, numweights))
+			goto error;
+		/* MDX gives every vertex its normal; the made-up one only where a normal is not of any length */
+		MD5_ComputeNormals (poutvertexes, vertex_size, surf->numverts, poutindexes, surf->numindexes);
+		for (size_t j = 0; j < (size_t)surf->numverts; j++)
+		{
+			vec3_t given = {normals[j * 3 + 0], normals[j * 3 + 1], normals[j * 3 + 2]};
+			if (VectorNormalize (given) > 0.0f)
+				VectorCopy (given, ((md5vert_t *)(poutvertexes + j * vertex_size))->norm);
+		}
+		surf->uv_density = MD5_UVDensity (poutvertexes, vertex_size, poutindexes, surf->numindexes);
+		for (size_t j = 0; j < (size_t)surf->numverts; j++)
+			for (int k = 0; k < 3; k++)
+				surf->uv_center[k] += ((const md5vert_t *)(poutvertexes + j * vertex_size))->xyz[k] / (float)surf->numverts;
+		for (size_t j = 0; j < (size_t)surf->numverts; j++)
+		{
+			const md5vert_t *poutvertex = (const md5vert_t *)(poutvertexes + j * vertex_size);
+			vec3_t			 from_center;
+			VectorSubtract (poutvertex->xyz, surf->uv_center, from_center);
+			surf->uv_radius = q_max (surf->uv_radius, VectorLength (from_center));
+			for (size_t k = 0; k < 3; k++)
+			{
+				mod->mins[k] = q_min (mod->mins[k], poutvertex->xyz[k]);
+				mod->maxs[k] = q_max (mod->maxs[k], poutvertex->xyz[k]);
+			}
+			dist = poutvertex->xyz[0] * poutvertex->xyz[0] + poutvertex->xyz[1] * poutvertex->xyz[1];
+			if (yawradius < dist)
+				yawradius = dist;
+			dist += poutvertex->xyz[2] * poutvertex->xyz[2];
+			if (radius < dist)
+				radius = dist;
+		}
+		TEMP_FREE (weight);
+		TEMP_FREE (vinfo);
+		TEMP_FREE (normals);
+		TEMP_FREE (positions);
+
+		GLMesh_UploadBuffers (
+			mod, surf, poutindexes, (byte *)poutvertexes, NULL, skinning_joints, m == 0 ? skeleton_indexes : NULL, m == 0 ? num_skeleton_indexes : 0);
+		TEMP_FREE (poutvertexes);
+		TEMP_FREE (poutindexes);
+	}
+
+	mod->flags = MD5_HackyModelFlags (mod->name);
+	mod->synctype = ST_FRAMETIME;
+	mod->type = mod_alias;
+	mod->extradata[PV_MD5] = (byte *)outhdr;
+	outhdr->mdx = mdx; /* the first surface owns it, as it owns the skeleton */
+
+	radius = sqrtf (radius);
+	mod->rmins[0] = mod->rmins[1] = mod->rmins[2] = -radius;
+	mod->rmaxs[0] = mod->rmaxs[1] = mod->rmaxs[2] = radius;
+	yawradius = sqrtf (yawradius);
+	mod->ymins[0] = mod->ymins[1] = -yawradius;
+	mod->ymaxs[0] = mod->ymaxs[1] = yawradius;
+	mod->ymins[2] = mod->mins[2];
+	mod->ymaxs[2] = mod->maxs[2];
+
+	TEMP_FREE (morph_weights);
+	TEMP_FREE (concat_joints);
+	TEMP_FREE (skinning_joints);
+	TEMP_FREE (skeleton_indexes);
+	TEMP_FREE (joint_poses);
+	TEMP_FREE (joint_infos);
+	return true;
+
+error:
+	TEMP_FREE (positions);
+	TEMP_FREE (normals);
+	TEMP_FREE (weight);
+	TEMP_FREE (vinfo);
+	TEMP_FREE (poutvertexes);
+	TEMP_FREE (poutindexes);
+	TEMP_FREE (skeleton_indexes);
+	TEMP_FREE (morph_weights);
+	SAFE_FREE (anim.posedata);
+	SAFE_FREE (anim.animfile);
+	if (outhdr)
+	{
+		for (size_t surface_index = 0; surface_index < nummeshes; surface_index++)
+		{
+			aliashdr_t *hdr = (aliashdr_t *)((byte *)outhdr + surface_index * hdrsize);
+			for (int skin_index = 0; skin_index < MAX_SKINS; skin_index++)
+				SAFE_FREE (hdr->texels[skin_index]);
+		}
+		GLMesh_DeleteMeshBuffers (outhdr);
+		SAFE_FREE (outhdr->skeleton);
+		Mem_Free (outhdr);
+	}
+	TEMP_FREE (concat_joints);
+	TEMP_FREE (skinning_joints);
+	TEMP_FREE (joint_poses);
+	TEMP_FREE (joint_infos);
+	MDX_Free (mdx);
+	return false;
+}
+
+/* mdx_pose <model> [morph-or-viseme weight]...: the model's morphs set, for every entity that has it, by reading it
+ * again with them; with no names, back to its bind shape. Visemes are their morphs at the viseme's weights. */
+static void Mod_MDXPose_f (void)
+{
+	if (Cmd_Argc () < 2 || (Cmd_Argc () % 2) != 0)
+	{
+		Con_Printf ("mdx_pose <model> [morph-or-viseme weight]...\n");
+		return;
+	}
+	const char *model = Cmd_Argv (1);
+	int			slot = -1;
+	for (int i = 0; i < MDX_POSES && slot < 0; ++i)
+		if (!strcmp (mdx_poses[i].model, model)) slot = i;
+	for (int i = 0; i < MDX_POSES && slot < 0; ++i)
+		if (!mdx_poses[i].model[0]) slot = i;
+	if (slot < 0)
+	{
+		Con_Printf ("mdx_pose: %d models are posed already; clear one with mdx_pose <model>\n", MDX_POSES);
+		return;
+	}
+	q_strlcpy (mdx_poses[slot].model, model, sizeof (mdx_poses[slot].model));
+	mdx_poses[slot].count = 0;
+	for (int arg = 2; arg + 1 < Cmd_Argc () && mdx_poses[slot].count < 8; arg += 2)
+	{
+		q_strlcpy (mdx_poses[slot].names[mdx_poses[slot].count], Cmd_Argv (arg), MDX_NAME);
+		mdx_poses[slot].weights[mdx_poses[slot].count++] = (float)atof (Cmd_Argv (arg + 1));
+	}
+	if (!mdx_poses[slot].count) mdx_poses[slot].model[0] = 0;
+	if (!Mod_Reload (model)) Con_Printf ("mdx_pose: %s did not load again\n", model);
+}
+
+/* mdx_info <model>: the morphs and visemes of an .mdx */
+static void Mod_MDXInfo_f (void)
+{
+	if (Cmd_Argc () != 2)
+	{
+		Con_Printf ("mdx_info <model>\n");
+		return;
+	}
+	qmodel_t *mod = Mod_ForName (Cmd_Argv (1), false);
+	const aliashdr_t *hdr = (mod && !mod->needload && mod->type == mod_alias) ? (const aliashdr_t *)mod->extradata[PV_MD5] : NULL;
+	if (!hdr || !hdr->mdx)
+	{
+		Con_Printf ("%s is not a loaded .mdx\n", Cmd_Argv (1));
+		return;
+	}
+	const mdx_model_t *mdx = hdr->mdx;
+	Con_Printf ("%s: %d joints, %d surfaces, %d morphs, %d visemes\n", mod->name, mdx->numjoints, mdx->numsurfaces, mdx->nummorphs, mdx->numvisemes);
+	Con_Printf ("  bounds %g %g %g to %g %g %g\n", mod->mins[0], mod->mins[1], mod->mins[2], mod->maxs[0], mod->maxs[1], mod->maxs[2]);
+	for (int i = 0; i < mdx->nummorphs; ++i)
+		Con_Printf ("  morph %s\n", mdx->morph_names[i]);
+	for (int i = 0; i < mdx->numvisemes; ++i)
+		Con_Printf ("  viseme %s (%d morphs)\n", mdx->visemes[i].name, mdx->visemes[i].numterms);
 }
 
 /*
