@@ -15,10 +15,11 @@ void SV_NodeLoader_TryLoadMap (void)
 	if (len <= 0 || len > 4 * 1024 * 1024) { fclose (f); return; }
 	char *json = malloc ((size_t)len + 1);
 	if (!json) { fclose (f); return; }
-	fread (json, 1, (size_t)len, f);
-	json[len] = 0;
+	size_t got = fread (json, 1, (size_t)len, f);
+	json[got] = 0;
 	fclose (f);
-	SV_NodeLoader_Load (json, (size_t)len);
+	if (got > 0)
+		SV_NodeLoader_Load (json, got);
 	free (json);
 }
 
