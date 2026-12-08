@@ -51,6 +51,13 @@ void OpenPBR_TextureMaps (const struct gltexture_s *texture, struct gltexture_s 
 /* The images of maps changed (texture streaming): materials whose maps did get new sets. Between frames only. */
 void OpenPBR_MapsChanged (void);
 
+/* For reading a model's files again when they change (model_reload.c). The files material `index` (a texture's
+ * openpbr) is read from: its material file, then the pictures it names, by their names without an extension (picture
+ * true). The callback must not call back into this file. */
+void OpenPBR_MaterialFiles (int index, void (*found) (const char *path, qboolean picture, void *user), void *user);
+/* Read material `index` again from its file, as openpbr_reload does every one. Between frames only. */
+qboolean OpenPBR_ReloadMaterial (int index);
+
 /* Never VK_NULL_HANDLE once OpenPBR_InitTextures has run. Thread safe. */
 VkDescriptorSet OpenPBR_TextureSet (const struct gltexture_s *texture);
 /* The same for a face that gives `scale` times its material's light (texture_t emission_scale): its material

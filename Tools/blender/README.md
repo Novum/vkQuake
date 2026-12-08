@@ -209,6 +209,8 @@ self.skin = 0;
 
 For a replacement of an existing `.mdl`, use the same basename and preserve the original model's expected animation-frame layout before using it for an animated actor. This version's one bind frame is primarily for static assets; it does not replace a monster's animation set. Standalone MD5 models do not carry Quake's legacy model trail/rotation flags.
 
+A game that is running picks up a model exported again over its files within about a second, without a restart or a map reload; see `docs/model-reload.md`.
+
 The implementation follows the local engine's loader in `Quake/gl_model.c`: MD5 texture names append `_skin_frame`, the animation uses the mesh's basename, bind joints are absolute transforms, animation joints are parent-relative, and quaternions reconstruct a negative `w` component.
 
 ## Validation limits

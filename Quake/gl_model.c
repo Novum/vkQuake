@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bsp_vertex_weld.h"
 #include "texture_names.h"
 #include "openpbr.h"
+#include "model_reload.h"
 #include <limits.h>
 
 static void		 Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
@@ -162,7 +163,8 @@ static void Mod_EnhancedModels_f (cvar_t *var)
 
 /* A model whose file has been written again is read again where it is, so that whatever has it shows the new one.
  * One that was never loaded is left to be loaded when it is first asked for. Models of triangles only: false for any
- * other kind, and for one that would not load again. Call it between frames, on the main thread. */
+ * other kind, and for one that would not load again, which is then kept as it was (model_reload.c). Call it between
+ * frames, on the main thread. */
 qboolean Mod_Reload (const char *name)
 {
 	for (int i = 0; i < mod_numknown; ++i)
@@ -170,18 +172,83 @@ qboolean Mod_Reload (const char *name)
 		qmodel_t *mod = &mod_known[i];
 		if (strcmp (mod->name, name)) continue;
 		if (mod->needload) return true;
-		if (mod->type != mod_alias || Mod_IsCompiledAsset (mod)) return false;
-		R_FreeAllEntityBLASes ();
-		for (int j = 0; j < PV_SIZE; ++j)
-			GLMesh_DeleteMeshBuffers ((aliashdr_t *)mod->extradata[j]);
-		Mod_FreeModelMemory (mod);
-		mod->needload = true;
-		Mod_LoadModel (mod, false);
-		R_RebuildAllEfrags ();
-		InvalidateTraceLineCache ();
-		return !mod->needload && mod->type == mod_alias;
+		return ModelReload_Model (mod, NULL, 0);
 	}
 	return true;
+}
+
+/* Set while a model is read again: a file that will not load is then a failure to report, not the end of the game. */
+static qboolean mod_loading_again;
+
+qmodel_t *Mod_LoadAgain (const qmodel_t *mod, char *why, size_t why_size)
+{
+	if (why && why_size) why[0] = 0;
+	if (!mod || mod->needload || mod->type != mod_alias || mod->name[0] == '*')
+	{
+		if (why) q_strlcpy (why, "it is not a loaded model of triangles", why_size);
+		return NULL;
+	}
+	qmodel_t *fresh = (qmodel_t *)Mem_Alloc (sizeof (qmodel_t));
+	q_strlcpy (fresh->name, mod->name, sizeof (fresh->name));
+	fresh->needload = true;
+	mod_loading_again = true;
+	const qboolean loaded = Mod_LoadModel (fresh, false) != NULL;
+	mod_loading_again = false;
+	const char *wrong = NULL;
+	if (!loaded || fresh->needload)
+		wrong = COM_FileExists (mod->name, NULL) ? "the file would not load" : "the file is not there";
+	else if (fresh->type != mod_alias)
+		wrong = "the file is no longer a model of triangles";
+	/* An .mdl whose .md5mesh would not load comes back as the .mdl alone */
+	else
+		for (int i = 0; i < PV_SIZE && !wrong; ++i)
+			if (mod->extradata[i] && !fresh->extradata[i]) wrong = i == PV_MD5 ? "its .md5mesh would not load" : "a part of it would not load";
+	if (wrong)
+	{
+		if (why) q_strlcpy (why, wrong, why_size);
+		Mod_DiscardLoaded (fresh);
+		return NULL;
+	}
+	return fresh;
+}
+
+void Mod_DiscardLoaded (qmodel_t *fresh)
+{
+	if (!fresh) return;
+	if (!fresh->needload) Mod_FreeModelMemory (fresh);
+	else if (!isDedicated) TexMgr_FreeTexturesForOwner (fresh); /* what a failed load had made of its skins */
+	Mem_Free (fresh);
+}
+
+void Mod_ReplaceWith (qmodel_t *mod, qmodel_t *fresh)
+{
+	/* What has it is drawn from the old buffers until this, and from the new ones after: the old are freed once no
+	 * frame can be using them (GLMesh_DeleteMeshBuffers waits for the device outside a frame). */
+	R_FreeAllEntityBLASes ();
+	for (int j = 0; j < PV_SIZE; ++j)
+		GLMesh_DeleteMeshBuffers ((aliashdr_t *)mod->extradata[j]);
+	Mod_FreeModelMemory (mod);
+	/* What a model's loader writes; its name, its place in the table and what was set on it later (its effects) stay. */
+	mod->path_id = fresh->path_id;
+	mod->type = fresh->type;
+	mod->numframes = fresh->numframes;
+	mod->synctype = fresh->synctype;
+	mod->flags = fresh->flags;
+	VectorCopy (fresh->mins, mod->mins);
+	VectorCopy (fresh->maxs, mod->maxs);
+	VectorCopy (fresh->ymins, mod->ymins);
+	VectorCopy (fresh->ymaxs, mod->ymaxs);
+	VectorCopy (fresh->rmins, mod->rmins);
+	VectorCopy (fresh->rmaxs, mod->rmaxs);
+	mod->clipbox = fresh->clipbox;
+	VectorCopy (fresh->clipmins, mod->clipmins);
+	VectorCopy (fresh->clipmaxs, mod->clipmaxs);
+	memcpy (mod->extradata, fresh->extradata, sizeof (mod->extradata));
+	mod->needload = false;
+	if (!isDedicated) TexMgr_ChangeOwner (fresh, mod);
+	Mem_Free (fresh);
+	R_RebuildAllEfrags ();
+	InvalidateTraceLineCache ();
 }
 
 /*
@@ -691,6 +758,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 
 	// 1. Load the original model buffer:
 	buf = COM_LoadFile (mod->name, &mod->path_id);
+	const qfilesize_t buf_size = buf ? com_filesize : 0;
 
 	if (!buf)
 	{
@@ -776,7 +844,16 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	// 5. Finally, Load the original model, calling the appropriate loader:
 	mod->needload = false;
 
-	mod_type = (buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24));
+	mod_type = (buf_size >= 4) ? (buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24)) : 0;
+	/* Read again (Mod_LoadAgain): only the kinds whose loaders give up rather than end the game, and a file that is
+	 * still being written is as likely to start with nothing as with its header. */
+	if (mod_loading_again && mod_type != IDMD5HEADER && mod_type != IDPOLYHEADER)
+	{
+		Con_Warning ("%s is not an MD5 or MDL model as it is now\n", mod->name);
+		mod->needload = true;
+		Mem_Free (buf);
+		return NULL;
+	}
 	switch (mod_type)
 	{
 	case IDPOLYHEADER:
@@ -793,7 +870,13 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 		// by construction this is a "native" MD5 model, NOT a .mdl replacement so md5_enhanced_path_id = 0 here
 		assert (md5_enhanced_path_id == 0);
 		if (!Mod_LoadMD5MeshModel (mod, (const void *)buf))
-			Sys_Error ("Mod_LoadModel: failed to load %s", mod->name);
+		{
+			if (!mod_loading_again)
+				Sys_Error ("Mod_LoadModel: failed to load %s", mod->name);
+			mod->needload = true;
+			Mem_Free (buf);
+			return NULL;
+		}
 	}
 	break;
 
@@ -5503,11 +5586,13 @@ static qboolean MD5Anim_Load (md5animctx_t *ctx, jointinfo_t *joints, jointpose_
 	}
 	MD5EXPECT ("}");
 
+	size_t frames_read = 0;
 	while (MD5CHECK ("frame"))
 	{
 		size_t idx = MD5UINT ();
 		if (idx >= ctx->numposes)
 			MD5ERROR ("%s: invalid pose index\n", fname);
+		++frames_read;
 		MD5EXPECT ("{");
 		for (j = 0; j < rawcount; j++)
 			raw[j] = MD5FLOAT ();
@@ -5548,6 +5633,10 @@ static qboolean MD5Anim_Load (md5animctx_t *ctx, jointinfo_t *joints, jointpose_
 			GenMatrixPosQuat4Scale (pos, quat, scale, outposes[idx * numjoints + mesh_index].mat);
 		}
 	}
+	/* A file cut short ends between frames as readily as anywhere: the frames it never got to would be the bind pose.
+	 * What is loaded already is kept in place of such a file when it is read again; on first loading it is let be. */
+	if (mod_loading_again && frames_read < ctx->numposes)
+		MD5ERROR ("%s: %zu of its %zu frames are there\n", fname, frames_read, ctx->numposes);
 	TEMP_FREE (raw);
 	TEMP_FREE (ab);
 	TEMP_FREE (mesh_to_anim);

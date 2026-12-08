@@ -47,8 +47,11 @@ Compiled placements use the exact file format named by their path. An explicit
 `.mdl` placement therefore stays MDL when the enhanced-model preference changes.
 Skin and geometry animation are fixed at frame 0. Positive float scale
 and rotation use the same transform for rendering, bounds, lighting and baked
-collision. Export changes require refreshing/reloading the model assets and
-recompiling the map; model maps always run a fresh editor compilation.
+collision. A model exported again is read again by a running game, its
+collision in the compiled map made again from the new shape
+([Models read again while the game runs](model-reload.md)); one that gains
+frames or loses the placed skin needs the map compiled again. Model maps always
+run a fresh editor compilation.
 
 With collision enabled, server physics sweeps the player's box or projectile
 against the actual triangles. It works with classic lighting, Radiance, and

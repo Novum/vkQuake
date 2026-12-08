@@ -123,6 +123,8 @@ gltexture_t *TexMgr_NewTexture (void);
 void		 TexMgr_FreeTexture (gltexture_t *kill);
 void		 TexMgr_FreeTextures (unsigned int flags, unsigned int mask);
 void		 TexMgr_FreeTexturesForOwner (qmodel_t *owner);
+/* Every texture of `from` becomes `to`'s (a model read again into another, Mod_ReplaceWith). */
+void		 TexMgr_ChangeOwner (qmodel_t *from, qmodel_t *to);
 void		 TexMgr_NewGame (void);
 void		 TexMgr_Init (void);
 void		 TexMgr_DeleteTextureObjects (void);

@@ -29,6 +29,8 @@ enum srcformat;
 byte	*Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id);
 // The bytes of the png, tga or jpg Image_LoadImage would load for 'name', undecoded; NULL for none or another kind of file
 byte	*Image_ReadImageFile (const char *name, unsigned int min_path_id, size_t *size);
+/* The file Image_LoadImage would read for 'name', with its extension: false when there is none. */
+qboolean Image_FindFile (const char *name, unsigned int min_path_id, char *file, size_t size);
 byte	*Image_DecodeImageFile (const byte *file, size_t size, int *width, int *height); // to RGBA
 qboolean Image_IsSupportedExtension (const char *ext);
 void	 Image_GetLMPSize (const char *name, int *width, int *height);

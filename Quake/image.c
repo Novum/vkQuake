@@ -208,6 +208,15 @@ static int Image_FindBestFile (const char *name, unsigned int min_path_id, char 
 	return best_image_kind_index;
 }
 
+qboolean Image_FindFile (const char *name, unsigned int min_path_id, char *file, size_t size)
+{
+	char found[MAX_OSPATH];
+	if (Image_FindBestFile (name, min_path_id, found) < 0)
+		return false;
+	q_strlcpy (file, found, size);
+	return true;
+}
+
 /*
 ============
 Image_ReadImageFile

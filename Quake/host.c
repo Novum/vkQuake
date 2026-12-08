@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "editor.h"
 #include "model_editor.h"
 #include "static_models_engine.h"
+#include "model_reload.h"
 #include <setjmp.h>
 #ifdef ECS_LEVEL_STRESS
 void ECS_LevelStressTick (void);
@@ -1262,6 +1263,8 @@ static void _Host_Frame (double time)
 
 	// process console commands
 	Cbuf_Execute ();
+	// models whose files were written again are read again, between frames
+	ModelReload_Frame ();
 	if (!isDedicated)
 	{
 		Editor_Frame ();
@@ -1456,6 +1459,7 @@ void Host_Init (void)
 	PR_Init ();
 	Mod_Init ();
 	StaticModels_Init ();
+	ModelReload_Init ();
 	NET_Init ();
 	SV_Init ();
 

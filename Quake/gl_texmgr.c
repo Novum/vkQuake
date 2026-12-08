@@ -601,6 +601,25 @@ void TexMgr_FreeTexturesForOwner (qmodel_t *owner)
 
 /*
 ================
+TexMgr_ChangeOwner
+================
+*/
+void TexMgr_ChangeOwner (qmodel_t *from, qmodel_t *to)
+{
+	if (!from || !to)
+		return;
+	SDL_LockMutex (texmgr_mutex);
+	for (gltexture_t *glt = active_gltextures; glt; glt = glt->next)
+		if (glt->owner == from)
+		{
+			glt->owner = to;
+			glt->path_id = to->path_id;
+		}
+	SDL_UnlockMutex (texmgr_mutex);
+}
+
+/*
+================
 TexMgr_DeleteTextureObjects
 ================
 */

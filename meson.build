@@ -567,6 +567,7 @@ srcs = [
     'Quake/texture_names.c',
     'Quake/static_models_collision.c',
     'Quake/static_models_engine.c',
+    'Quake/model_reload.c',
     'Quake/meshlet_hiz.c',
     'Quake/r_part.c',
     'Quake/r_part_fte.c',

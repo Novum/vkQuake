@@ -773,6 +773,12 @@ void	  Mod_ClearAll (void);
 void	  Mod_ResetAll (void); // for gamedir changes (Host_Game_f)
 qmodel_t *Mod_ForName (const char *name, qboolean crash);
 qboolean  Mod_Reload (const char *name);
+/* Reading a loaded model's file again without losing it (model_reload.c). Mod_LoadAgain reads it into a model of its
+ * own, or gives NULL and why when it would not load, leaving `mod` as it was; Mod_ReplaceWith then puts that in place of
+ * what `mod` had and frees the old, or Mod_DiscardLoaded frees it unused. Main thread, between frames. */
+qmodel_t *Mod_LoadAgain (const qmodel_t *mod, char *why, size_t why_size);
+void	  Mod_ReplaceWith (qmodel_t *mod, qmodel_t *fresh);
+void	  Mod_DiscardLoaded (qmodel_t *fresh);
 void	 *Mod_Extradata_CheckSkin (qmodel_t *mod, int skinnum);
 void	 *Mod_Extradata_Exact (qmodel_t *mod, int skinnum);
 void	 *Mod_Extradata (qmodel_t *mod);

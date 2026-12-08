@@ -2583,6 +2583,38 @@ qboolean COM_FileExists (const char *filename, unsigned int *path_id)
 
 /*
 ===========
+COM_FileOSPath
+
+The file COM_FindFile would open for 'filename', when it is a file of its own:
+false when there is none, or it is in a pak.
+===========
+*/
+qboolean COM_FileOSPath (const char *filename, char *ospath, size_t size)
+{
+	for (searchpath_t *search = com_searchpaths; search; search = search->next)
+	{
+		if (search->pack)
+		{
+			for (int i = 0; i < search->pack->numfiles; i++)
+				if (!strcmp (search->pack->files[i].name, filename))
+					return false;
+			continue;
+		}
+		if (!registered.value && (strchr (filename, '/') || strchr (filename, '\\')))
+			continue;
+		char netpath[MAX_OSPATH];
+		q_snprintf (netpath, sizeof (netpath), "%s/%s", search->filename, filename);
+		if (Sys_FileType (netpath) & FS_ENT_FILE)
+		{
+			q_strlcpy (ospath, netpath, size);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+===========
 COM_OpenFile
 
 filename never has a leading slash, but may contain directory walks

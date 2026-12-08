@@ -834,6 +834,50 @@ static void OpenPBR_Set_f (void)
 
 /* Re-reads every loaded file, then looks again for files of textures that had
  * none. Maps are rebound, so nothing may be rendering with the old sets. */
+void OpenPBR_MaterialFiles (int index, void (*found) (const char *path, qboolean picture, void *user), void *user)
+{
+	if (!found || !openpbr_mutex) return;
+	SDL_LockMutex (openpbr_mutex);
+	if (index > 0 && index < num_materials)
+	{
+		const openpbr_material_t *m = &materials[materials[index].base > 0 ? materials[index].base : index];
+		static const char *const kinds[] = {"openpbr", "mtlx", "usda", "usdc", "usd"};
+		char file[2 * OPENPBR_PATH_LENGTH + 16];
+		for (size_t i = 0; i < countof (kinds); ++i)
+		{
+			q_snprintf (file, sizeof (file), "%s.%s", m->path, kinds[i]);
+			if (COM_FileExists (file, NULL))
+			{
+				found (file, false, user);
+				break;
+			}
+		}
+		const char *const pictures[] = {m->params.normal_map, m->params.orm_map, m->params.height_map};
+		for (size_t i = 0; i < countof (pictures); ++i)
+			if (pictures[i][0]) found (pictures[i], true, user);
+		/* A MaterialX or USD material's maps are its own pictures: what was loaded for them says which. */
+		const gltexture_t *const maps[] = {m->normal_map, m->orm_map};
+		for (size_t i = 0; i < countof (maps); ++i)
+			if (maps[i] && maps[i]->source_file[0]) found (maps[i]->source_file, true, user);
+	}
+	SDL_UnlockMutex (openpbr_mutex);
+}
+
+qboolean OpenPBR_ReloadMaterial (int index)
+{
+	if (!openpbr_textures_ready || index <= 0) return false;
+	GL_WaitForDeviceIdle ();
+	SDL_LockMutex (openpbr_mutex);
+	qboolean reloaded = false;
+	if (index < num_materials)
+	{
+		const int base = materials[index].base > 0 ? materials[index].base : index;
+		reloaded = OpenPBR_LoadFile (base); /* and the multiples of its light (OpenPBR_DeriveFrom) */
+	}
+	SDL_UnlockMutex (openpbr_mutex);
+	return reloaded;
+}
+
 static void OpenPBR_Reload_f (void)
 {
 	if (!openpbr_textures_ready) return;

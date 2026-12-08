@@ -444,6 +444,8 @@ void		COM_WriteFile (const char *filename, const void *data, int len);
 qfilesize_t COM_OpenFile (const char *filename, int *handle, unsigned int *path_id);
 qfilesize_t COM_FOpenFile (const char *filename, FILE **file, unsigned int *path_id);
 qboolean	COM_FileExists (const char *filename, unsigned int *path_id);
+/* Where in the operating system's files the game's file is, when it is a file of its own rather than in a pak. */
+qboolean	COM_FileOSPath (const char *filename, char *ospath, size_t size);
 void		COM_CloseFile (int h);
 
 byte *COM_LoadFile (const char *path, unsigned int *path_id);

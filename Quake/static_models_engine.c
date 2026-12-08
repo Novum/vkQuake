@@ -118,9 +118,47 @@ static void StaticModels_Stats_f (void)
 	}
 }
 
+/* The game's own trace through the map (SV_Move, nothing but the world): what a
+ * thing moved there would meet, compiled static models included.
+ * static_models_trace x y z  x y z  [mins x y z  maxs x y z] */
+static void StaticModels_Trace_f (void)
+{
+	if (Cmd_Argc () != 7 && Cmd_Argc () != 13)
+	{
+		Con_Printf ("static_models_trace <start x y z> <end x y z> [<mins x y z> <maxs x y z>]\n");
+		return;
+	}
+	if (!sv.active || !sv.qcvm.worldmodel)
+	{
+		Con_Printf ("static_models_trace: no map is running\n");
+		return;
+	}
+	vec3_t start, end, mins = {0, 0, 0}, maxs = {0, 0, 0};
+	for (int a = 0; a < 3; ++a)
+	{
+		start[a] = atof (Cmd_Argv (1 + a));
+		end[a] = atof (Cmd_Argv (4 + a));
+		if (Cmd_Argc () == 13)
+		{
+			mins[a] = atof (Cmd_Argv (7 + a));
+			maxs[a] = atof (Cmd_Argv (10 + a));
+		}
+	}
+	qcvm_t *was = qcvm;
+	PR_SwitchQCVM (NULL);
+	PR_SwitchQCVM (&sv.qcvm);
+	const trace_t trace = SV_Move (start, mins, maxs, end, MOVE_NOMONSTERS, NULL);
+	PR_SwitchQCVM (NULL);
+	if (was) PR_SwitchQCVM (was);
+	Con_Printf ("StaticModels: trace fraction=%.6g endpos=(%.6g %.6g %.6g) normal=(%.6g %.6g %.6g) startsolid=%u allsolid=%u\n",
+		trace.fraction, trace.endpos[0], trace.endpos[1], trace.endpos[2], trace.plane.normal[0], trace.plane.normal[1],
+		trace.plane.normal[2], (unsigned)trace.startsolid, (unsigned)trace.allsolid);
+}
+
 void StaticModels_Init (void)
 {
 	Cmd_AddCommand("static_models_stats",StaticModels_Stats_f);
+	Cmd_AddCommand("static_models_trace",StaticModels_Trace_f);
 }
 
 /* Rewrite a compiled map with a lump attached: the static models, checked

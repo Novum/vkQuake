@@ -363,6 +363,46 @@ void GLMesh_DeleteMeshBuffers (aliashdr_t *mainhdr)
 
 /*
 ================
+GLMesh_RetainMD5
+
+The MD5 surface's shape kept on the CPU (hdr->radiance_mesh). A server with no
+screen keeps only a one-frame surface's (static_only): a compiled static
+model's collision is made again from it when the model is read again
+(model_reload.c).
+================
+*/
+static void GLMesh_RetainMD5 (qmodel_t *mod, aliashdr_t *hdr, unsigned short *indexes, byte *vertexes, jointpose_t *joints, qboolean static_only)
+{
+	RCAlias_Destroy (hdr->radiance_mesh);
+	hdr->radiance_mesh = NULL;
+	/* One skeletal frame is immutable, but its skinned position need not
+	 * equal the bind-pose xyz. Match the packed renderer weights and the
+	 * absolute frame-zero joints while their upload data is available. */
+	if (hdr->numframes == 1 && hdr->numposes == 1 && hdr->numjoints > 0 && joints)
+	{
+		const bool eight_weights = hdr->poseverttype == PV_MD5_8;
+		hdr->radiance_mesh = RCAlias_CreateSkinnedStatic ((uint32_t)hdr->numverts_vbo,
+			(uint32_t)hdr->numindexes, vertexes, eight_weights ? sizeof (md5vert8_t) : sizeof (md5vert_t),
+			eight_weights ? NUM_JOINT_INFLUENCES_8_WEIGHT : NUM_JOINT_INFLUENCES_4_WEIGHT,
+			(uint32_t)hdr->numjoints, joints[0].mat, indexes);
+		if (!hdr->radiance_mesh)
+			Con_DPrintf ("Radiance: could not retain static MD5 geometry for %s\n", mod->name);
+	}
+	/* One that moves is kept as it is before any pose, and skinned to the
+	 * pose it is in when the scene is made: a monster casts a shadow. */
+	else if (hdr->numjoints > 0 && !static_only)
+	{
+		const bool eight_weights = hdr->poseverttype == PV_MD5_8;
+		hdr->radiance_mesh = RCAlias_CreateSkinned ((uint32_t)hdr->numverts_vbo, (uint32_t)hdr->numindexes, vertexes,
+			eight_weights ? sizeof (md5vert8_t) : sizeof (md5vert_t), eight_weights ? NUM_JOINT_INFLUENCES_8_WEIGHT : NUM_JOINT_INFLUENCES_4_WEIGHT,
+			(uint32_t)hdr->numjoints, indexes);
+		if (!hdr->radiance_mesh)
+			Con_DPrintf ("Radiance: could not retain MD5 geometry for %s\n", mod->name);
+	}
+}
+
+/*
+================
 GLMesh_UploadBuffers : Upload data for a single aliashdr_t *hdr (not it's nextsurfaces)
 ================
 */
@@ -426,7 +466,11 @@ void GLMesh_UploadBuffers (
 	}
 
 	if (isDedicated)
+	{
+		if ((hdr->poseverttype == PV_MD5 || hdr->poseverttype == PV_MD5_8) && numindexes)
+			GLMesh_RetainMD5 (mod, hdr, indexes, vertexes, joints, true);
 		return;
+	}
 	if (!numindexes)
 		return;
 	if (!totalvbosize)
@@ -612,34 +656,7 @@ void GLMesh_UploadBuffers (
 			Con_DPrintf ("Radiance: could not retain alias geometry for %s\n", mod->name);
 	}
 	else if (hdr->poseverttype == PV_MD5 || hdr->poseverttype == PV_MD5_8)
-	{
-		RCAlias_Destroy (hdr->radiance_mesh);
-		hdr->radiance_mesh = NULL;
-		/* One skeletal frame is immutable, but its skinned position need not
-		 * equal the bind-pose xyz. Match the packed renderer weights and the
-		 * absolute frame-zero joints while their upload data is available. */
-		if (hdr->numframes == 1 && hdr->numposes == 1 && hdr->numjoints > 0 && joints)
-		{
-			const bool eight_weights = hdr->poseverttype == PV_MD5_8;
-			hdr->radiance_mesh = RCAlias_CreateSkinnedStatic ((uint32_t)hdr->numverts_vbo,
-				(uint32_t)hdr->numindexes, vertexes, eight_weights ? sizeof (md5vert8_t) : sizeof (md5vert_t),
-				eight_weights ? NUM_JOINT_INFLUENCES_8_WEIGHT : NUM_JOINT_INFLUENCES_4_WEIGHT,
-				(uint32_t)hdr->numjoints, joints[0].mat, indexes);
-			if (!hdr->radiance_mesh)
-				Con_DPrintf ("Radiance: could not retain static MD5 geometry for %s\n", mod->name);
-		}
-		/* One that moves is kept as it is before any pose, and skinned to the
-		 * pose it is in when the scene is made: a monster casts a shadow. */
-		else if (hdr->numjoints > 0)
-		{
-			const bool eight_weights = hdr->poseverttype == PV_MD5_8;
-			hdr->radiance_mesh = RCAlias_CreateSkinned ((uint32_t)hdr->numverts_vbo, (uint32_t)hdr->numindexes, vertexes,
-				eight_weights ? sizeof (md5vert8_t) : sizeof (md5vert_t), eight_weights ? NUM_JOINT_INFLUENCES_8_WEIGHT : NUM_JOINT_INFLUENCES_4_WEIGHT,
-				(uint32_t)hdr->numjoints, indexes);
-			if (!hdr->radiance_mesh)
-				Con_DPrintf ("Radiance: could not retain MD5 geometry for %s\n", mod->name);
-		}
-	}
+		GLMesh_RetainMD5 (mod, hdr, indexes, vertexes, joints, false);
 
 	// Allocate vertex buffer & upload to GPU
 	{

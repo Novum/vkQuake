@@ -2638,6 +2638,11 @@ qboolean Editor_ToggleKey (qboolean down)
 	}
 	return true;
 }
+void Editor_ModelsChanged (void)
+{
+	Editor_RebuildModelBounds ();
+}
+
 void Editor_Init (void)
 {
 	if (editor.initialized) return;
