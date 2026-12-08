@@ -604,6 +604,9 @@ srcs = [
     'Quake/sv_carry.c',
     'Quake/character.c',
     'Quake/mdx.c',
+    'Quake/lipsync.c',
+    'Quake/mdx_morph.c',
+    'Quake/snd_lipsync.c',
     'Quake/character_tint.c',
     'Quake/sv_character.c',
     'Quake/model_editor.c',
@@ -1893,6 +1896,14 @@ test('Characters read, written and built from parts', character_test)
 mdx_test = executable('mdx_test', ['tests/mdx_test.c', 'Quake/mdx.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('MDX models read, checked and morphed', mdx_test)
+lipsync_test = executable('lipsync_test', ['tests/lipsync_test.c', 'Quake/lipsync.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Lip sync sidecars read, checked and sampled', lipsync_test)
+test('Lip sync baked from a line, closed for M, B and P and read back by the engine', python,
+    args : [files('tests/lipsync_tool_test.py'), lipsync_test])
+mdx_morph_test = executable('mdx_morph_test', ['tests/mdx_morph_test.c', 'Quake/mdx_morph.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('MDX morphs on skinned vertices, at the bind pose and posed', mdx_morph_test)
 mesh_edit_test = executable('mesh_edit_test', ['tests/mesh_edit_test.c', 'Quake/mesh_edit.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('A model\'s shape changed and written', mesh_edit_test, args : files('Misc/beloved/parts/top_coat.md5mesh'))

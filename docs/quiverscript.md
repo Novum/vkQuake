@@ -127,6 +127,8 @@ on door_opens {
 `story_set` are described in [dialogue.md](dialogue.md#game-code), and
 `character_tell` and `character_name`, for people built from parts, in
 [characters.md](characters.md#in-a-game).
+`lipsync_length`, how long the lip sync of a voice line lasts, is in
+[lipsync.md](lipsync.md#in-the-game).
 
 ## Between levels
 

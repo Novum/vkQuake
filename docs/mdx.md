@@ -12,6 +12,7 @@ Warcraft III's `.mdx`.
 | `Quake/mdx.h`, `Quake/mdx.c` | Reading an `.mdx`, checking it, and moving its morph targets. No engine dependencies. |
 | `Quake/gl_model.c` | Loading it as a model, like an `.md5mesh`: `Mod_LoadQuiverMDXModel`, and the `mdx_pose` and `mdx_info` commands. |
 | `tests/mdx_test.c` | The reader and the morphs, and files it must refuse. |
+| `Quake/mdx_morph.c` | Morphs on the vertices the GPU skins, for a face that is talking (see [Lip sync](lipsync.md)). |
 
 ## In the game
 
@@ -36,7 +37,9 @@ A morph target is a shape: how far each vertex it moves goes, at full weight,
 and how its normal turns. Shapes add: the model drawn is the bind pose plus
 each shape times its weight, normals made unit length again.
 
-The engine does not yet give each entity weights of its own. What there is:
+An entity saying a line with [lip sync](lipsync.md) has weights of its own:
+its face is made again each frame from the line's curves, on the surfaces
+that have morphs, and drawn by the GPU skinning as before. Besides that:
 
 ```text
 mdx_pose progs/scientist.mdx jawOpen 1 mouthSmileLeft 0.5
@@ -115,7 +118,7 @@ writes for the same armature fits.
 
 ## Not there yet
 
-- Weights for each entity: from QuakeC, or from a line of dialogue as a
-  character's face is told.
-- Morph targets on the GPU: a pose is made when the model is read.
+- Weights for each entity from QuakeC: only a line's lip sync sets them.
+- Morph targets on the GPU: a pose is made when the model is read, and a
+  talking face on the CPU each frame.
 - Animation in the file itself.

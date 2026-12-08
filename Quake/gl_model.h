@@ -412,6 +412,7 @@ typedef struct aliashdr_s
 	struct rc_alias_mesh_s *radiance_mesh; // optional retained MDL/MD3 source
 	struct alias_skeleton_s *skeleton;	   // MD5, first surface only: the joints, kept for what moves them besides animation
 	struct mdx_model_s		*mdx;		   // MDX, first surface only: the file as read, with its morph targets
+	byte				   *mdx_vertexes;  // MDX, each surface that morphs: its vertices as uploaded, for a face moved for one entity (lip sync)
 	maliasframedesc_t	frames[1]; // variable sized
 } aliashdr_t;
 

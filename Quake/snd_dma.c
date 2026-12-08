@@ -524,6 +524,7 @@ void S_Init (void)
 	}
 
 	snd_mutex = SDL_CreateMutex ();
+	Lipsync_Init ();
 
 	Cvar_RegisterVariable (&nosound);
 	Cvar_RegisterVariable (&sfxvolume);
@@ -831,6 +832,11 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 	int			ch_idx;
 	int			skip;
 
+	/* the face moves even when nothing is heard (no sound device, too far away): the mixer is ahead of the speakers by
+	 * what it has mixed and they have not played */
+	if (sfx && !nosound.value)
+		Lipsync_SoundStarted (entnum, entchannel, sfx->name, (sound_started && shm && paintedtime > soundtime) ? (float)(paintedtime - soundtime) / (float)shm->speed : 0.0f);
+
 	SDL_LockMutex (snd_mutex);
 	if (!sound_started || !sfx || nosound.value)
 		goto unlock_mutex;
@@ -899,6 +905,7 @@ void S_StopSound (int entnum, int entchannel)
 {
 	int i;
 
+	Lipsync_SoundStopped (entnum, entchannel);
 	SDL_LockMutex (snd_mutex);
 
 	for (i = 0; i < MAX_DYNAMIC_CHANNELS; i++)
@@ -919,6 +926,7 @@ void S_StopAllSounds (qboolean clear, qboolean keep_statics)
 {
 	int i;
 
+	Lipsync_StopAll ();
 	if (!snd_initialized)
 		return;
 
@@ -1216,6 +1224,7 @@ void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	channel_t *ch;
 	channel_t *combine;
 
+	Lipsync_Frame ();
 	SDL_LockMutex (snd_mutex);
 	if (!sound_started || (snd_blocked > 0))
 		goto unlock_mutex;

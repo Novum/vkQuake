@@ -379,6 +379,9 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\character.c" />
     <ClCompile Include="..\..\Quake\character_tint.c" />
     <ClCompile Include="..\..\Quake\mdx.c" />
+    <ClCompile Include="..\..\Quake\lipsync.c" />
+    <ClCompile Include="..\..\Quake\mdx_morph.c" />
+    <ClCompile Include="..\..\Quake\snd_lipsync.c" />
     <ClCompile Include="..\..\Quake\cl_dialogue.c" />
     <ClCompile Include="..\..\Quake\automap.c" />
     <ClCompile Include="..\..\Quake\cl_automap.c" />
@@ -1594,6 +1597,8 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClInclude Include="..\..\Quake\character.h" />
     <ClInclude Include="..\..\Quake\character_tint.h" />
     <ClInclude Include="..\..\Quake\mdx.h" />
+    <ClInclude Include="..\..\Quake\lipsync.h" />
+    <ClInclude Include="..\..\Quake\mdx_morph.h" />
     <ClInclude Include="..\..\Quake\cl_dialogue.h" />
     <ClInclude Include="..\..\Quake\automap.h" />
     <ClInclude Include="..\..\Quake\dialogue.h" />

@@ -197,4 +197,17 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, int wavlength);
 
 void SND_InitScaletable (void);
 
+/* Lip sync (snd_lipsync.c, docs/lipsync.md): a voice sound with a .lipsync beside it moves the face of the entity that
+ * says it. The mixer tells it of sounds started and stopped, with how far ahead of the speakers it mixes; the renderer
+ * asks it for an entity's morph weights. */
+struct mdx_model_s;
+void	 Lipsync_Init (void);
+void	 Lipsync_SoundStarted (int entnum, int entchannel, const char *sound, float delay);
+void	 Lipsync_SoundStopped (int entnum, int entchannel);
+void	 Lipsync_StopAll (void);
+void	 Lipsync_Frame (void);
+qboolean Lipsync_MorphWeights (int entnum, const struct mdx_model_s *mdx, float *weights);
+float	 Lipsync_Length (const char *sound);
+void	 PF_lipsync_length (void);
+
 #endif /* __QUAKE_SOUND__ */

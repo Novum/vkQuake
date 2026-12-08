@@ -315,6 +315,7 @@ void GLMesh_DeleteMeshBuffers (aliashdr_t *mainhdr)
 		}
 		else
 			hdr->skeleton = NULL;
+		SAFE_FREE (hdr->mdx_vertexes);
 		if (hdr->vertex_buffer == VK_NULL_HANDLE)
 			continue; /* Other MD3/MD5 surfaces may still own resources. */
 

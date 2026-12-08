@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "ecs_gpu_cull.h"
 #include "editor_model_preview.h"
 #include "radiance_receiver_model.h"
+#include "mdx_morph.h"
 
 extern cvar_t r_viewmodel_minlight; // how much of Quake's floor under the weapon's light is kept: none by default
 extern cvar_t r_viewmodel_eye_light; // the weapon in the hand lit at the eye
@@ -184,6 +185,46 @@ static void R_CaptureReceiverModel (rc_receiver_model_capture_t *capture,const c
 	memcpy(draw.sets,sets,set_count*sizeof(*sets));memcpy(draw.constants,vulkan_globals.view_projection_matrix,16*sizeof(float));
 	float fog[4];Fog_GetColor(fog);memcpy(draw.constants+16,fog,3*sizeof(float));draw.constants[19]=Fog_GetDensity()/64.f;
 	RCReceiverModelCapture_Add(capture,&draw);
+}
+
+/* An .mdx surface drawn with one entity's face (lip sync): its vertices made again on the CPU with the morphs at that
+ * entity's weights (mdx_morph.c), into this frame's vertex buffer, which GL_DrawAliasFrame then draws from. */
+static THREAD_LOCAL VkBuffer	 morph_vertex_buffer;
+static THREAD_LOCAL VkDeviceSize morph_vertex_offset;
+
+static qboolean R_MorphMDXSurface (const aliashdr_t *first, const aliashdr_t *hdr, int surface, const float *weights)
+{
+	const mdx_model_t *mdx = first->mdx;
+	if (!mdx || !hdr->mdx_vertexes || !first->skeleton || !MDX_SurfaceMoves (mdx, surface, weights)) return false;
+	const qboolean			  eight = hdr->poseverttype == PV_MD5_8;
+	const mdx_vertex_layout_t layout =
+		eight ? (mdx_vertex_layout_t){sizeof (md5vert8_t), offsetof (md5vert8_t, xyz), offsetof (md5vert8_t, norm), offsetof (md5vert8_t, joint_weights),
+									  offsetof (md5vert8_t, joint_indices), offsetof (md5vert8_t, joint_position_x), offsetof (md5vert8_t, joint_position_y),
+									  offsetof (md5vert8_t, joint_position_z), NUM_JOINT_INFLUENCES_8_WEIGHT}
+			  : (mdx_vertex_layout_t){sizeof (md5vert_t), offsetof (md5vert_t, xyz), offsetof (md5vert_t, norm), offsetof (md5vert_t, joint_weights),
+									  offsetof (md5vert_t, joint_indices), offsetof (md5vert_t, joint_position_x), offsetof (md5vert_t, joint_position_y),
+									  offsetof (md5vert_t, joint_position_z), NUM_JOINT_INFLUENCES_4_WEIGHT};
+	const size_t bytes = (size_t)hdr->numverts * layout.stride;
+	/* made in ordinary memory: the vertex buffer may be write-combined, slow to read back */
+	static THREAD_LOCAL byte  *scratch;
+	static THREAD_LOCAL size_t scratch_size;
+	if (scratch_size < bytes)
+	{
+		free (scratch);
+		scratch = (byte *)malloc (bytes);
+		scratch_size = scratch ? bytes : 0;
+		if (!scratch) return false;
+	}
+	memcpy (scratch, hdr->mdx_vertexes, bytes);
+	MDX_MorphSkinned (mdx, surface, weights, &layout, scratch, hdr->numverts, (const float (*)[12])first->skeleton->inverse_bind, first->skeleton->numjoints);
+	byte *out = R_VertexAllocate ((int)bytes, &morph_vertex_buffer, &morph_vertex_offset);
+	if (!out)
+	{
+		morph_vertex_buffer = VK_NULL_HANDLE;
+		return false;
+	}
+	memcpy (out, scratch, bytes);
+	return true;
 }
 
 static void GL_DrawAliasFrame (
@@ -389,6 +430,12 @@ static void GL_DrawAliasFrame (
 
 		VkBuffer	 vertex_buffers[1] = {paliashdr->vertex_buffer};
 		VkDeviceSize vertex_offsets[1] = {0};
+		if (morph_vertex_buffer != VK_NULL_HANDLE)
+		{
+			/* this entity's face: R_DrawAliasModel made it for this surface */
+			vertex_buffers[0] = morph_vertex_buffer;
+			vertex_offsets[0] = morph_vertex_offset;
+		}
 		vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, vertex_buffers, vertex_offsets);
 		vulkan_globals.vk_cmd_bind_index_buffer (cbx->cb, paliashdr->index_buffer, 0, VK_INDEX_TYPE_UINT16);
 
@@ -834,14 +881,32 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 	vec3_t shadevector, lightcolor;
 	R_SetupAliasLighting (e, &shadevector, &lightcolor);
 
+	/* an .mdx whose entity is talking: its face shapes at the weights of its line (snd_lipsync.c) */
+	float  morph_local[128];
+	float *morph_weights = NULL;
+	if (paliashdr->mdx && paliashdr->mdx->nummorphs > 0 && e >= cl.entities && e < cl.entities + cl.num_entities)
+	{
+		const int count = paliashdr->mdx->nummorphs;
+		float	 *weights = count <= 128 ? morph_local : (float *)calloc ((size_t)count, sizeof (float));
+		if (weights)
+		{
+			memset (weights, 0, sizeof (float) * (size_t)count);
+			if (Lipsync_MorphWeights ((int)(e - cl.entities), paliashdr->mdx, weights)) morph_weights = weights;
+			else if (weights != morph_local) free (weights);
+		}
+	}
+
 	// Draw each surface of the model independently. A surface whose texture
 	// only asks for alpha blending (a chain-link mask with anti-aliased edges,
 	// say) is drawn after the model's opaque surfaces, so that a later opaque
 	// surface of the same model does not paint over it: such a surface writes
 	// no depth of its own.
 	for (int pass = 0; pass < 2; ++pass)
+	{
+	int surface_index = -1;
 	for (aliashdr_t *hdr = paliashdr; hdr != NULL; hdr = hdr->nextsurface)
 	{
+		++surface_index;
 		//
 		// set up textures
 		//
@@ -896,11 +961,16 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 		//
 		// draw it
 		//
+		morph_vertex_buffer = VK_NULL_HANDLE;
+		if (morph_weights) R_MorphMDXSurface (paliashdr, hdr, surface_index, morph_weights);
 		GL_DrawAliasFrame (cbx, e, hdr, lerpdata, tx, fb, model_matrix, entalpha, alphatest, shadevector, lightcolor, false, NULL);
+		morph_vertex_buffer = VK_NULL_HANDLE;
 
 		// update polycounts
 		*aliaspolys += hdr->numtris;
 	} // e for each surface
+	}
+	if (morph_weights && morph_weights != morph_local) free (morph_weights);
 }
 
 /* Only the local ECS visual array uses this fast path. All entities in that

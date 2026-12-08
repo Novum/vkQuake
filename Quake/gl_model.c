@@ -6618,6 +6618,15 @@ static qboolean Mod_LoadQuiverMDXModel (qmodel_t *mod, const byte *buffer, size_
 
 		GLMesh_UploadBuffers (
 			mod, surf, poutindexes, (byte *)poutvertexes, NULL, skinning_joints, m == 0 ? skeleton_indexes : NULL, m == 0 ? num_skeleton_indexes : 0);
+		/* A surface that morphs keeps its vertices, for the face an entity's lip sync gives it as it is drawn */
+		surf->mdx_vertexes = NULL;
+		for (int d = 0; d < mdx->numdeltas; ++d)
+			if (mdx->deltas[d].surface == (uint32_t)m)
+			{
+				surf->mdx_vertexes = (byte *)Mem_Alloc (surf->numverts * vertex_size);
+				memcpy (surf->mdx_vertexes, poutvertexes, surf->numverts * vertex_size);
+				break;
+			}
 		TEMP_FREE (poutvertexes);
 		TEMP_FREE (poutindexes);
 	}

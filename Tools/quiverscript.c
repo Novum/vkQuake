@@ -295,7 +295,8 @@ static int emit(tokens_t *t,FILE *out) {
         "string(string name, string otherwise) persist_get_s = #0;\nvoid(string name, float value) persist_put_f = #0;\n"
         "void(string name, vector value) persist_put_v = #0;\nvoid(string name, string value) persist_put_s = #0;\n"
         "void(float component) persist_component = #0;\n"
-        "float(entity e, string names) character_tell = #0;\nstring(entity e) character_name = #0;\n");
+        "float(entity e, string names) character_tell = #0;\nstring(entity e) character_name = #0;\n"
+        "float(string sample) lipsync_length = #0;\n");
     if (!source_name || strpbrk(source_name, "()\r\n")) { error_at(1,"source filename contains unsupported characters"); return 0; }
     fprintf(out,"#pragma file(%s)\n#pragma line(1)\n",source_name);
     while(i<t->count) {
