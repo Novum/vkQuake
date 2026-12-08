@@ -3,11 +3,15 @@
 
     python3 -m quiver_lipsync bake sound/vo/ada_hello.wav            # transcript in ada_hello.txt beside it
     python3 -m quiver_lipsync bake line.wav --text "You're early." -o line.lipsync
+    python3 -m quiver_lipsync bake line.wav --speaker Ada --color "#ffd166" --caption "You're early."
+    python3 -m quiver_lipsync caption sound/vo/ada_hello.lipsync --speaker Ada       # captions of a line already baked
+    python3 -m quiver_lipsync caption sound/vo/narrator.wav --speaker Narrator       # captions only, no face
     python3 -m quiver_lipsync show sound/vo/ada_hello.lipsync
 """
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -49,6 +53,60 @@ def _pairs(text, kind):
     return out
 
 
+def _caption_fields(args):
+    """(caption, speaker, color) as asked for on the command line; None for what was not."""
+    color = sidecar.parse_color(args.color) if args.color else None
+    return args.caption, args.speaker, color
+
+
+def _duration(wav):
+    import wave
+    try:
+        with wave.open(str(wav), "rb") as w:
+            return w.getnframes() / w.getframerate(), w.getframerate()
+    except wave.Error:
+        x, rate = audio.load(wav)
+        return len(x) / rate, rate
+
+
+def caption(args):
+    """Words, speaker and colour for a line's captions, without baking it again: written into a .lipsync (its face
+    kept as it is), or into a new one beside a sound that has no face (a narrator)."""
+    target = Path(args.target)
+    log = (lambda *a: None) if args.quiet else (lambda *a: print(*a, file=sys.stderr))
+    existing = target if target.suffix == ".lipsync" else target.with_suffix(".lipsync")
+    out = Path(args.output) if args.output else existing
+    cap, speaker, color = _caption_fields(args)
+    if existing.exists():
+        ls = sidecar.read(existing.read_bytes())
+    else:
+        if target.suffix == ".lipsync":
+            raise SystemExit(f"{target}: no such file")
+        seconds, rate = _duration(target)
+        ls = sidecar.Lipsync(rate=60.0, frames=int(math.ceil(seconds * 60.0)) + 1, sample_rate=rate,
+                             sound=_sound_name(target, args.sound_name))
+        if cap is None:
+            try:
+                cap = " ".join(_transcript(target, None).split())
+            except SystemExit:
+                raise SystemExit(f"{target}: no words for it; give --caption or put {target.with_suffix('.txt').name} beside it")
+        ls.info = {"tool": f"quiver_lipsync {__version__}", "aligner": "none", "expressive": "none (captions only)"}
+    if cap is not None:
+        ls.caption = " ".join(cap.split())
+    if speaker is not None:
+        ls.speaker = speaker
+    if color is not None:
+        ls.color = color
+    if args.sound_name:
+        ls.sound = args.sound_name
+    ls.caption = ls.caption_text() or ""
+    out.write_bytes(sidecar.write(ls))
+    log(f"{out}: {ls.speaker + ': ' if ls.speaker else ''}{ls.caption!r}"
+        + (f", colour #{ls.color[0]:02x}{ls.color[1]:02x}{ls.color[2]:02x}" if ls.color else "")
+        + (f" ({len(ls.curves)} shapes kept)" if ls.curves else " (captions only)"))
+    return 0
+
+
 def expressive_layer(args, log):
     want = args.expressive
     model = args.a2f_model or os.environ.get("QUIVER_A2F_MODEL")
@@ -68,6 +126,9 @@ def bake(args):
     log = (lambda *a: None) if args.quiet else (lambda *a: print(*a, file=sys.stderr))
     if len(args.wav) > 1 and (args.text is not None or args.output):
         raise SystemExit("--text and -o are for one line; give several lines their .txt files and --out-dir")
+    if len(args.wav) > 1 and args.caption is not None:
+        raise SystemExit("--caption is for one line; several lines have their transcripts (--speaker and --color are for all)")
+    cap, speaker, color = _caption_fields(args)
     items = [(w, _transcript(w, args.text)) for w in args.wav]
     table = visemes.load_table(args.viseme_table) if args.viseme_table else None
     s = visemes.Settings(fps=args.fps, lead=args.lead, jaw=args.jaw, lip=args.lip, jali_range=args.jali_range)
@@ -96,7 +157,8 @@ def bake(args):
                              words=[(w, a, b) for w, a, b in al.words], phones=[(p, a, b) for p, a, b in al.phones],
                              info={"tool": f"quiver_lipsync {__version__}", "aligner": al.aligner,
                                    "expressive": (a2f.name + "+" if a2f else "") + ("procedural" if proc else "none"),
-                                   "transcript": " ".join(text.split())})
+                                   "transcript": " ".join(text.split())},
+                             caption=" ".join(cap.split()) if cap is not None else None, speaker=speaker or "", color=color)
         for name, v in final.items():
             keys = sidecar.reduce_curve(v, args.tolerance)
             if keys:
@@ -123,6 +185,10 @@ def show(args):
           f"baked from {ls.sample_rate} Hz")
     for k, v in ls.info.items():
         print(f"  {k}: {v}")
+    words = ls.caption_text()
+    if words is not None or ls.speaker:
+        print(f"  caption: {ls.speaker + ': ' if ls.speaker else ''}{words!r}"
+              + (f" #{ls.color[0]:02x}{ls.color[1]:02x}{ls.color[2]:02x}" if ls.color else ""))
     print(f"  {len(ls.curves)} shapes:")
     for name, keys in ls.curves.items():
         peak = max(v for _, v in keys)
@@ -158,9 +224,21 @@ def main(argv=None):
     b.add_argument("--seed", type=int, help="seed for blinks (default: from the sound)")
     b.add_argument("--viseme-table", help="JSON viseme table (the add-on's QAR_VisemeTable text)")
     b.add_argument("--tolerance", type=float, default=0.004, help="how far keys may stray from the dense curve")
+    b.add_argument("--speaker", help="who says it, shown before the words of its caption")
+    b.add_argument("--color", help="the speaker's caption colour: #rrggbb, or red green blue (default: one picked from the name)")
+    b.add_argument("--caption", help="the words of the caption, if not the transcript (empty: no caption)")
     b.add_argument("--dense-json", action="store_true", help="also write LINE.dense.json with every layer per frame")
     b.add_argument("-q", "--quiet", action="store_true")
     b.set_defaults(func=bake)
+    c = sub.add_parser("caption", help="set the caption of a .lipsync, or make captions for a sound without a face")
+    c.add_argument("target", help="a .lipsync to change, or a sound (its .lipsync beside it is changed, or made without a face)")
+    c.add_argument("--caption", "--text", help="the words (default: what it has, else the transcript beside the sound; empty: no caption)")
+    c.add_argument("--speaker", help="who says it")
+    c.add_argument("--color", help="the speaker's colour: #rrggbb, or red green blue")
+    c.add_argument("--sound-name", help="the sound as the game names it (default: its path under sound/)")
+    c.add_argument("-o", "--output", help="write here instead of over the file")
+    c.add_argument("-q", "--quiet", action="store_true")
+    c.set_defaults(func=caption)
     s = sub.add_parser("show", help="what is in a .lipsync")
     s.add_argument("file")
     s.add_argument("--at", type=float, help="also sample every curve at this time")

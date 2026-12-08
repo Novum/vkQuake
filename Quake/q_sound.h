@@ -210,4 +210,15 @@ qboolean Lipsync_MorphWeights (int entnum, const struct mdx_model_s *mdx, float 
 float	 Lipsync_Length (const char *sound);
 void	 PF_lipsync_length (void);
 
+const struct lipsync_s *Lipsync_Get (const char *sound);
+
+/* Closed captions (snd_caption.c, docs/captions.md): a sound that has words to show shows them while it is heard. The
+ * mixer tells of sounds started and stopped; the screen asks for them to be drawn. */
+struct cb_context_s;
+void Caption_Init (void);
+void Caption_SoundStarted (int entnum, int entchannel, const char *sound, float delay, float duration);
+void Caption_SoundStopped (int entnum, int entchannel);
+void Caption_StopAll (void);
+void Caption_Draw (struct cb_context_s *cbx);
+
 #endif /* __QUAKE_SOUND__ */

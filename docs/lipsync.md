@@ -14,6 +14,7 @@ plays it on the entity that plays the sound, on the face shapes of its
 | `Quake/lipsync.h`, `Quake/lipsync.c` | Reading a `.lipsync`, checking it, sampling its curves. No engine dependencies. |
 | `Quake/snd_lipsync.c` | Which entity is saying which line, and the weights it gives that entity's face now. |
 | `Quake/mdx_morph.h`, `Quake/mdx_morph.c` | An `.mdx` surface's vertices with morph targets added, for the GPU skinning to draw. |
+| `Quake/snd_caption.c`, `Quake/caption.c` | [Closed captions](captions.md): the words of a line, from its `.lipsync` or a captions file. |
 | `tests/lipsync_test.c` | The reader and the sampling, and files it must refuse. |
 | `tests/lipsync_tool_test.py` | A line baked: closures, F and V, and the engine reading the file back the same. |
 | `tests/mdx_morph_test.c` | Morphs on skinned vertices, at the bind pose and posed. |
@@ -41,6 +42,9 @@ is there:
 | ... when there is neither | Nothing: words and phonemes spread over the voiced part of the line by their usual lengths. Rough. | |
 | The face around the mouth | [NVIDIA Audio2Face-3D](https://github.com/NVIDIA/Audio2Face-3D-SDK) v2.3, run on the CPU with `onnxruntime`. A model folder downloaded from Hugging Face (`nvidia/Audio2Face-3D-v2.3-Mark`, `-Claire` or `-James`), given as `--a2f-model` or `QUIVER_A2F_MODEL`. | The SDK MIT; the models the NVIDIA Open Model License |
 | ... when there is no Audio2Face | Blinks, brows on the pitch, eyes and cheeks on emphasis, made up from the sound. | |
+
+`--speaker`, `--color` and `--caption` put the line's [closed caption](captions.md) in the file, and
+`python -m quiver_lipsync caption` does it for a line baked already, without baking it again.
 
 `--aligner mfa|mms|even` and `--expressive audio2face|procedural|none`
 choose one rather than the best there is. MFA is slow to start (about a
@@ -114,7 +118,9 @@ The face follows what is heard: the time into the line is counted from when
 the sound starts, plus how far the mixer was ahead of the speakers then.
 Each curve drives the morph target of the same name; one the model does not
 have is passed over. A line cut off, or another sound on its channel, lets
-the face go back to rest over a moment. It works with `-nosound` too.
+the face go back to rest over a moment. It needs the sound system to be running, as any sound does (with
+`-nosound`, or no sound device, no sound is played, and no face moves); a speaker is not needed: SDL's dummy audio
+driver (`SDL_AUDIODRIVER=dummy`) runs it with nothing to hear.
 
 The face is made on the CPU for the surfaces that have morphs, for each
 entity that is talking, each frame, and drawn by the GPU skinning as before;
@@ -159,6 +165,7 @@ UTF-8 strings, the first of them empty.
 | `INFO` | `count`, then pairs of names: key and value. What baked it, and how. Optional. |
 | `WORD` | `count`, then for each word its text, `f32` start and `f32` end in seconds. Optional. |
 | `PHON` | The same for each phoneme, ARPAbet without stress (`AA`, `B`, `SH`). Optional. |
+| `CAPT` | What the line says, who says it and their colour, for [closed captions](captions.md#the-capt-chunk). Optional. Files without it show the `INFO` transcript. |
 
 A curve's weight is a straight line between its keys, its first key's
 before it and its last key's after. A shape that never moves has no curve.

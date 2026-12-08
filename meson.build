@@ -607,6 +607,8 @@ srcs = [
     'Quake/lipsync.c',
     'Quake/mdx_morph.c',
     'Quake/snd_lipsync.c',
+    'Quake/caption.c',
+    'Quake/snd_caption.c',
     'Quake/character_tint.c',
     'Quake/sv_character.c',
     'Quake/model_editor.c',
@@ -1901,6 +1903,9 @@ lipsync_test = executable('lipsync_test', ['tests/lipsync_test.c', 'Quake/lipsyn
 test('Lip sync sidecars read, checked and sampled', lipsync_test)
 test('Lip sync baked from a line, closed for M, B and P and read back by the engine', python,
     args : [files('tests/lipsync_tool_test.py'), lipsync_test])
+caption_test = executable('caption_test', ['tests/caption_test.c', 'Quake/caption.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Closed captions, colours, tables, lines and fades', caption_test)
 mdx_morph_test = executable('mdx_morph_test', ['tests/mdx_morph_test.c', 'Quake/mdx_morph.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('MDX morphs on skinned vertices, at the bind pose and posed', mdx_morph_test)

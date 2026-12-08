@@ -7,6 +7,10 @@
  * frames of a fixed rate, straight lines between them. Tools/lipsync bakes it
  * from the sound and its transcript; docs/lipsync.md describes the layout.
  *
+ * A file may also say what the line says, for closed captions (the CAPT chunk: the words, who says them, and their
+ * colour), and Lipsync_Read gives it: the words of CAPT, or else the transcript the line was baked from, or else its
+ * words put together. A file with none of them has no caption. See docs/captions.md.
+ *
  * Lipsync_Read checks the whole file before anything uses it: chunks inside
  * the file, names inside the string table, keys in order, a rate above zero.
  * A file that fails is refused whole, with the reason.
@@ -39,6 +43,10 @@ typedef struct lipsync_s
 	char			 sound[LIPSYNC_SOUND];
 	int				 numcurves;
 	lipsync_curve_t *curves;
+	char			*caption;	  /* what is said, UTF-8; "" says it is to have no caption; NULL: nothing is known */
+	char			*speaker;	  /* who says it, or NULL */
+	float			 color[3];	  /* the speaker's colour, 0 to 1, when has_color */
+	int				 has_color;
 } lipsync_t;
 
 /* A lip sync from a file's bytes, or NULL with the reason in error. Free it with Lipsync_Free. */

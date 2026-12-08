@@ -1694,6 +1694,7 @@ static void SCR_DrawGUI (void *unused)
 			Sbar_Draw (cbx);
 		}
 		CL_Dialogue_Draw (cbx); // what is being said to the player, over the game and under the console
+		Caption_Draw (cbx);		// the words of voice lines being heard, unless a talk shows them already
 		SCR_DrawDevStats (cbx); // johnfitz
 		SCR_DrawSpeed (cbx);
 		SCR_DrawFPS (cbx); // johnfitz

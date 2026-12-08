@@ -33,10 +33,22 @@ class Lipsync:
     words: list = field(default_factory=list)    # [(word, start s, end s)]
     phones: list = field(default_factory=list)   # [(phone, start s, end s)]
     info: dict = field(default_factory=dict)
+    caption: str = None               # what the line says, for closed captions; "" for none; None to leave it to the transcript
+    speaker: str = ""                 # who says it, for the caption
+    color: tuple = None               # the speaker's colour as (red, green, blue), 0 to 255; None for the engine's pick
 
     @property
     def duration(self):
         return self.frames / self.rate if self.rate else 0.0
+
+    def caption_text(self):
+        """The words a caption shows, as the engine finds them: the caption, else the transcript the line was baked
+        from, else its words put together; None when there are none."""
+        if self.caption is not None:
+            return self.caption
+        if self.info.get("transcript"):
+            return self.info["transcript"]
+        return " ".join(w for w, _, _ in self.words) or None
 
     def sample(self, name, t):
         """The weight of a shape at t seconds, as the engine samples it."""
@@ -50,6 +62,27 @@ class Lipsync:
             if f <= f1:
                 return v0 + (v1 - v0) * (f - f0) / (f1 - f0)
         return keys[-1][1]
+
+
+def parse_color(text):
+    """(red, green, blue) from 0 to 255 for "#rrggbb", "#rgb" or three numbers ("1 0.8 0.4", or "255 204 102"
+    when any is above 1), as the engine reads a colour."""
+    t = text.strip()
+    try:
+        if t.startswith("#"):
+            h = t[1:]
+            if len(h) == 3:
+                return tuple(int(c, 16) * 17 for c in h)
+            if len(h) == 6:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        else:
+            v = [float(x) for x in t.replace(",", " ").split()]
+            if len(v) == 3 and all(x >= 0 for x in v):
+                k = 255.0 if max(v) > 1.0 else 1.0
+                return tuple(int(round(min(x / k, 1.0) * 255)) for x in v)
+    except ValueError:
+        pass
+    raise LipsyncError(f"{text!r} is not a colour: use #rrggbb or three numbers")
 
 
 def reduce_curve(values, tolerance=0.004):
@@ -155,6 +188,11 @@ def write(ls):
             for text, a, b in items:
                 p += struct.pack("<Iff", s.add(text), float(a), float(b))
             chunks.append((kind, p))
+    if ls.caption is not None or ls.speaker or ls.color:
+        text = ls.caption_text() or ""
+        r, g, b = ls.color if ls.color else (0, 0, 0)
+        chunks.append((b"CAPT", struct.pack("<IIBBBB", s.add(text), s.add(ls.speaker or ""), r, g, b,
+                                            1 if ls.color else 0)))
     chunks.insert(0, (b"STRS", bytes(s.data)))
     out = bytearray(MAGIC + struct.pack("<3I", VERSION, len(chunks), 0))
     for fourcc, payload in chunks:
@@ -171,6 +209,8 @@ def read(data):
     strings, pos = b"", 16
     head = names = curv = None
     info, words, phones = {}, [], []
+    caption = None
+    speaker, color = "", None
 
     def text(o):
         if o >= len(strings):
@@ -206,6 +246,12 @@ def read(data):
             for i in range(n):
                 k, v = struct.unpack_from("<II", body, 4 + 8 * i)
                 info[text(k)] = text(v)
+        elif fourcc == b"CAPT":
+            if len(body) < 12:
+                raise LipsyncError("CAPT is shorter than its 12 bytes")
+            t, sp, r, g, b, flags = struct.unpack_from("<IIBBBB", body)
+            caption, speaker = text(t), text(sp)
+            color = (r, g, b) if flags & 1 else None
         elif fourcc in (b"WORD", b"PHON"):
             (n,) = struct.unpack_from("<I", body)
             lst = words if fourcc == b"WORD" else phones
@@ -215,7 +261,7 @@ def read(data):
     if head is None or names is None or curv is None:
         raise LipsyncError("a HEAD, a SHAP and a CURV chunk are needed")
     ls = Lipsync(rate=head[0], frames=head[1], sample_rate=head[2], sound=text(head[4]), info=info,
-                 words=words, phones=phones)
+                 words=words, phones=phones, caption=caption, speaker=speaker, color=color)
     o = 0
     for n in names:
         if o + 4 > len(curv):

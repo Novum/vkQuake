@@ -52,7 +52,76 @@ void Lipsync_Free (lipsync_t *ls)
 		free (ls->curves[i].values);
 	}
 	free (ls->curves);
+	free (ls->caption);
+	free (ls->speaker);
 	free (ls);
+}
+
+static char *Copy (const char *s)
+{
+	const size_t n = strlen (s);
+	char		*c = (char *)malloc (n + 1);
+	if (c) memcpy (c, s, n + 1);
+	return c;
+}
+
+/* What the line says. CAPT (u32 text, u32 speaker, u8 red, green, blue, flags; flag 1: it has a colour) is checked like
+ * the rest. INFO's transcript and the WORDs are what the line was baked from, and are only used, never refused. */
+static int ParseCaption (lipsync_t *ls, const uint8_t *strs, uint32_t strs_size, const uint8_t *capt, uint32_t capt_size, const uint8_t *info, uint32_t info_size,
+	const uint8_t *word, uint32_t word_size, char *error, size_t error_size)
+{
+	if (capt)
+	{
+		if (capt_size < 12) return Fail (error, error_size, "CAPT is shorter than its 12 bytes");
+		const char *text = String (strs, strs_size, U32 (capt)), *speaker = String (strs, strs_size, U32 (capt + 4));
+		if (!text || !speaker) return Fail (error, error_size, "CAPT's text or speaker is not in the string table");
+		ls->caption = Copy (text);
+		ls->speaker = speaker[0] ? Copy (speaker) : NULL;
+		if (!ls->caption || (speaker[0] && !ls->speaker)) return Fail (error, error_size, "out of memory");
+		if (capt[11] & 1)
+		{
+			ls->has_color = 1;
+			for (int i = 0; i < 3; ++i)
+				ls->color[i] = (float)capt[8 + i] / 255.0f;
+		}
+		return 1;
+	}
+	if (info && info_size >= 4)
+	{
+		const uint32_t count = U32 (info);
+		for (uint32_t i = 0; i < count && i < (info_size - 4) / 8; ++i)
+		{
+			const char *key = String (strs, strs_size, U32 (info + 4 + 8 * i)), *value = String (strs, strs_size, U32 (info + 8 + 8 * i));
+			if (key && value && !strcmp (key, "transcript") && value[0])
+			{
+				ls->caption = Copy (value);
+				return 1;
+			}
+		}
+	}
+	if (word && word_size >= 4)
+	{
+		const uint32_t count = U32 (word);
+		size_t		   total = 1;
+		uint32_t	   n = count < (word_size - 4) / 12 ? count : (word_size - 4) / 12;
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			const char *w = String (strs, strs_size, U32 (word + 4 + 12 * i));
+			if (!w) return 1; /* damaged: no caption from it, and the line still plays */
+			total += strlen (w) + 1;
+		}
+		if (!n) return 1;
+		char *text = (char *)malloc (total);
+		if (!text) return 1;
+		text[0] = 0;
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			if (i) strcat (text, " ");
+			strcat (text, String (strs, strs_size, U32 (word + 4 + 12 * i)));
+		}
+		ls->caption = text;
+	}
+	return 1;
 }
 
 static int Parse (lipsync_t *ls, const uint8_t *data, size_t size, char *error, size_t error_size)
@@ -61,8 +130,8 @@ static int Parse (lipsync_t *ls, const uint8_t *data, size_t size, char *error, 
 	const uint32_t version = U32 (data + 4), count = U32 (data + 8);
 	if (version != LIPSYNC_VERSION) return Fail (error, error_size, "version %u; this engine reads %d", version, LIPSYNC_VERSION);
 
-	const uint8_t *strs = NULL, *head = NULL, *shap = NULL, *curv = NULL;
-	uint32_t	   strs_size = 0, head_size = 0, shap_size = 0, curv_size = 0;
+	const uint8_t *strs = NULL, *head = NULL, *shap = NULL, *curv = NULL, *capt = NULL, *info = NULL, *word = NULL;
+	uint32_t	   strs_size = 0, head_size = 0, shap_size = 0, curv_size = 0, capt_size = 0, info_size = 0, word_size = 0;
 	size_t		   at = 16;
 	for (uint32_t c = 0; c < count; ++c)
 	{
@@ -78,7 +147,10 @@ static int Parse (lipsync_t *ls, const uint8_t *data, size_t size, char *error, 
 		else if (!memcmp (kind, "HEAD", 4)) head = body, head_size = length;
 		else if (!memcmp (kind, "SHAP", 4)) shap = body, shap_size = length;
 		else if (!memcmp (kind, "CURV", 4)) curv = body, curv_size = length;
-		/* INFO, WORD, PHON and kinds to come are the tools' business */
+		else if (!memcmp (kind, "CAPT", 4)) capt = body, capt_size = length;
+		else if (!memcmp (kind, "INFO", 4)) info = body, info_size = length;
+		else if (!memcmp (kind, "WORD", 4)) word = body, word_size = length;
+		/* PHON and kinds to come are the tools' business */
 	}
 	if (!strs || !strs_size || strs[strs_size - 1]) return Fail (error, error_size, "no string table, or one not ended with a NUL");
 	if (!head || head_size < 20) return Fail (error, error_size, "no HEAD chunk");
@@ -131,7 +203,7 @@ static int Parse (lipsync_t *ls, const uint8_t *data, size_t size, char *error, 
 			cv->values[k] = U16 (curv + o + 2) / 65535.0f;
 		}
 	}
-	return 1;
+	return ParseCaption (ls, strs, strs_size, capt, capt_size, info, info_size, word, word_size, error, error_size);
 }
 
 lipsync_t *Lipsync_Read (const void *data, size_t size, char *error, size_t error_size)

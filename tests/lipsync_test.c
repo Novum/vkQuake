@@ -99,6 +99,14 @@ typedef struct
 	int		 short_curve;	/* CURV says more keys than it holds */
 	uint32_t name_offset;	/* added to the second shape's name */
 	int		 no_head;
+	const char *transcript;	  /* INFO's, as the bake tool writes it */
+	const char *capt_text;	  /* a CAPT chunk: its words ("" for none), */
+	const char *capt_speaker; /* who says them, */
+	int			capt_color;	  /* 0xRRGGBB when the high byte is 1, */
+	int			capt_extra;	  /* and bytes a later version may have put after it */
+	uint32_t	capt_offset;  /* added to its words' offset */
+	int			capt_short;	  /* cut short */
+	uint32_t	word_offset;  /* added to the first word's offset */
 } variant_t;
 
 /* Two shapes at 60 keys a second over a second: jawOpen up to 1 at frame 30 and back, mouthPucker held at a half. */
@@ -135,9 +143,29 @@ static buffer_t sidecar (variant_t v, uint32_t version)
 	u16 (&p, 10), u16 (&p, 32768);
 	chunk (&w, "CURV", &p);
 	p.size = 0;
-	u32 (&p, 1); /* a word, for subtitles: the engine passes over it */
-	u32 (&p, str (&w, "hello")), f32 (&p, 0.1f), f32 (&p, 0.6f);
+	u32 (&p, 2); /* words, for captions when nothing else says what is said */
+	u32 (&p, str (&w, "hello") + v.word_offset), f32 (&p, 0.1f), f32 (&p, 0.6f);
+	u32 (&p, str (&w, "there")), f32 (&p, 0.6f), f32 (&p, 0.9f);
 	chunk (&w, "WORD", &p);
+	if (v.transcript)
+	{
+		p.size = 0;
+		u32 (&p, 2);
+		u32 (&p, str (&w, "tool")), u32 (&p, str (&w, "test"));
+		u32 (&p, str (&w, "transcript")), u32 (&p, str (&w, v.transcript));
+		chunk (&w, "INFO", &p);
+	}
+	if (v.capt_text)
+	{
+		p.size = 0;
+		u32 (&p, str (&w, v.capt_text) + v.capt_offset);
+		u32 (&p, str (&w, v.capt_speaker ? v.capt_speaker : ""));
+		const unsigned char rgb[4] = {(v.capt_color >> 16) & 255, (v.capt_color >> 8) & 255, v.capt_color & 255, (v.capt_color >> 24) & 1};
+		bytes (&p, rgb, 4);
+		if (v.capt_extra) bytes (&p, "later!", 6);
+		if (v.capt_short) p.size = 11;
+		chunk (&w, "CAPT", &p);
+	}
 	free (p.data);
 	return finish (&w, version);
 }
@@ -191,6 +219,51 @@ static void test_passes_over_what_it_does_not_know (void)
 	assert (ls && ls->numcurves == 2 && near (Lipsync_Sample (ls, 0, 0.5f), 1.0f));
 	Lipsync_Free (ls);
 	free (b.data);
+}
+
+static void refused (variant_t v, uint32_t version, const char *expect);
+
+static void test_captions (void)
+{
+	char	   why[256] = "";
+	lipsync_t *ls;
+	buffer_t   b;
+#define READ(...)                                                              \
+	b = sidecar ((variant_t){__VA_ARGS__}, LIPSYNC_VERSION);                   \
+	ls = Lipsync_Read (b.data, b.size, why, sizeof (why));                     \
+	if (!ls) printf ("refused: %s\n", why);                                    \
+	assert (ls);                                                               \
+	free (b.data)
+	/* a file from before captions: its words put together */
+	READ (0);
+	assert (ls->caption && !strcmp (ls->caption, "hello there") && !ls->speaker && !ls->has_color);
+	Lipsync_Free (ls);
+	/* the transcript it was baked from is what it says, before its words */
+	READ (.transcript = "Hello, there.");
+	assert (!strcmp (ls->caption, "Hello, there.") && !ls->speaker);
+	Lipsync_Free (ls);
+	/* a CAPT is what it says, with who and in what colour; the curves are as they were */
+	READ (.transcript = "Hello, there.", .capt_text = "Well, hello there!", .capt_speaker = "Ada", .capt_color = 0x01ffd166);
+	assert (!strcmp (ls->caption, "Well, hello there!") && !strcmp (ls->speaker, "Ada") && ls->has_color);
+	assert (near (ls->color[0], 1.0f) && near (ls->color[1], 209.0f / 255.0f) && near (ls->color[2], 102.0f / 255.0f));
+	assert (ls->numcurves == 2 && near (Lipsync_Sample (ls, 0, 0.5f), 1.0f));
+	Lipsync_Free (ls);
+	/* no colour flag: no colour, whatever the bytes are; bytes after the twelve are for a later version */
+	READ (.capt_text = "Hi.", .capt_color = 0x00ffffff, .capt_extra = 1);
+	assert (!strcmp (ls->caption, "Hi.") && !ls->speaker && !ls->has_color);
+	Lipsync_Free (ls);
+	/* empty words: this line has no caption, though it has a transcript */
+	READ (.transcript = "Hello, there.", .capt_text = "");
+	assert (ls->caption && !ls->caption[0]);
+	Lipsync_Free (ls);
+	/* words with a name that is not in the string table: the line is refused, as for any chunk that does not hold */
+	refused ((variant_t){.capt_text = "Hi.", .capt_offset = 4000}, LIPSYNC_VERSION, "CAPT");
+	refused ((variant_t){.capt_text = "Hi.", .capt_short = 1}, LIPSYNC_VERSION, "CAPT");
+	/* words that are damaged are only no caption: the line still plays */
+	READ (.word_offset = 4000);
+	assert (!ls->caption && ls->numcurves == 2);
+	Lipsync_Free (ls);
+#undef READ
 }
 
 static void refused (variant_t v, uint32_t version, const char *expect)
@@ -273,6 +346,7 @@ static int describe (const char *path)
 		return 1;
 	}
 	printf ("%s: %s, %.2f s at %g keys a second, %d shapes\n", path, ls->sound, ls->duration, ls->rate, ls->numcurves);
+	if (ls->caption) printf ("  caption: %s|%s|%s\n", ls->speaker ? ls->speaker : "", ls->has_color ? "colour" : "-", ls->caption);
 	for (int c = 0; c < ls->numcurves; ++c)
 	{
 		float peak = 0;
@@ -289,6 +363,7 @@ int main (int argc, char **argv)
 	test_reads_and_samples ();
 	test_passes_over_what_it_does_not_know ();
 	test_refuses_broken_files ();
+	test_captions ();
 	for (int i = 1; i < argc; ++i)
 		if (describe (argv[i])) return 1;
 	printf ("lipsync_test: all passed\n");

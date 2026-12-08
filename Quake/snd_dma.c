@@ -525,6 +525,7 @@ void S_Init (void)
 
 	snd_mutex = SDL_CreateMutex ();
 	Lipsync_Init ();
+	Caption_Init ();
 
 	Cvar_RegisterVariable (&nosound);
 	Cvar_RegisterVariable (&sfxvolume);
@@ -831,11 +832,16 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 	sfxcache_t *sc;
 	int			ch_idx;
 	int			skip;
+	/* what the captions are told once the mixer is let go of (they read files): nothing, that the channel's sound is
+	 * gone, or that this one is heard, with its length */
+	enum { CAPTION_NOTHING, CAPTION_REPLACED, CAPTION_HEARD } caption = CAPTION_NOTHING;
+	float caption_length = 0.0f;
+	const float ahead = (sound_started && shm && paintedtime > soundtime) ? (float)(paintedtime - soundtime) / (float)shm->speed : 0.0f;
 
 	/* the face moves even when nothing is heard (no sound device, too far away): the mixer is ahead of the speakers by
 	 * what it has mixed and they have not played */
 	if (sfx && !nosound.value)
-		Lipsync_SoundStarted (entnum, entchannel, sfx->name, (sound_started && shm && paintedtime > soundtime) ? (float)(paintedtime - soundtime) / (float)shm->speed : 0.0f);
+		Lipsync_SoundStarted (entnum, entchannel, sfx->name, ahead);
 
 	SDL_LockMutex (snd_mutex);
 	if (!sound_started || !sfx || nosound.value)
@@ -845,6 +851,7 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 	target_chan = SND_PickChannel (entnum, entchannel);
 	if (!target_chan)
 		goto unlock_mutex;
+	caption = CAPTION_REPLACED;
 
 	// spatialize
 	memset (target_chan, 0, sizeof (*target_chan));
@@ -866,6 +873,8 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 		goto unlock_mutex; // couldn't load the sound's data
 	}
 
+	caption = CAPTION_HEARD;
+	caption_length = shm->speed > 0 ? (float)sc->length / (float)shm->speed : 0.0f;
 	target_chan->sfx = sfx;
 	target_chan->pos = 0.0;
 	target_chan->end = paintedtime + sc->length;
@@ -899,6 +908,8 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 
 unlock_mutex:
 	SDL_UnlockMutex (snd_mutex);
+	if (caption == CAPTION_HEARD) Caption_SoundStarted (entnum, entchannel, sfx->name, ahead, caption_length);
+	else if (caption == CAPTION_REPLACED) Caption_SoundStopped (entnum, entchannel);
 }
 
 void S_StopSound (int entnum, int entchannel)
@@ -906,6 +917,7 @@ void S_StopSound (int entnum, int entchannel)
 	int i;
 
 	Lipsync_SoundStopped (entnum, entchannel);
+	Caption_SoundStopped (entnum, entchannel);
 	SDL_LockMutex (snd_mutex);
 
 	for (i = 0; i < MAX_DYNAMIC_CHANNELS; i++)
@@ -927,6 +939,7 @@ void S_StopAllSounds (qboolean clear, qboolean keep_statics)
 	int i;
 
 	Lipsync_StopAll ();
+	Caption_StopAll ();
 	if (!snd_initialized)
 		return;
 

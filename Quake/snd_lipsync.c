@@ -12,7 +12,8 @@ it draws an .mdx: the curves are sampled by the names of the model's morphs.
 A line stopped, or a sound of another kind on the same channel, lets the
 face go back to rest over a moment rather than at once.
 
-No sound device is needed: with -nosound the face moves all the same.
+It needs the sound system to be running, as sounds do (S_PrecacheSound gives nothing back
+without it), but not a speaker to hear: SDL's dummy audio driver will do.
 See docs/lipsync.md.
 */
 #include "quakedef.h"
@@ -81,6 +82,12 @@ static lipsync_t *Lipsync_Load (const char *sound)
 	q_strlcpy (cache[cache_count].sound, sound, sizeof (cache[cache_count].sound));
 	cache[cache_count++].ls = ls;
 	return ls;
+}
+
+/* A sound's sidecar (read once, kept), or NULL: for the captions, which want what it says whether or not faces move. */
+const struct lipsync_s *Lipsync_Get (const char *sound)
+{
+	return Lipsync_Load (sound);
 }
 
 static voice_t *Lipsync_Voice (int entnum)
