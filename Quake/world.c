@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "box_world.h"
 #include "sv_box3d.h"
 #include "sv_stance.h"
+#include "world_cutout.h"
 
 // FTE-opimized world queries
 
@@ -1160,6 +1161,11 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	VectorSubtract (start, offset, start_l);
 	VectorSubtract (end, offset, end_l);
 
+	/* A brush model's cutouts are holes where the renderer cuts them (world_cutout.c). */
+	qmodel_t *brush = ent->v.solid == SOLID_BSP ? qcvm->GetModel (ent->v.modelindex) : NULL;
+	if (brush && brush->type != mod_brush) brush = NULL;
+	const qboolean point = brush && hull == &brush->hulls[0];
+
 	// trace a line through the apropriate clipping hull
 	if (ent->v.solid == SOLID_BSP && pr_checkextension.value && !IsAxisAlignedDeg (ent->v.angles) &&
 		qcvm->edicts != ent) // don't rotate the world entity's collisions (its not networked, and some maps are buggy, resulting in screwed collisions)
@@ -1175,6 +1181,8 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 		end_r[1] = DotProduct (end_l, axis[1]);
 		end_r[2] = DotProduct (end_l, axis[2]);
 		SV_RecursiveHullCheck (hull, start_r, end_r, &trace, hitcontents);
+		if (point && SV_CutoutPointTrace (brush, hull, start_r, end_r, hitcontents, &trace) && trace.fraction == 1)
+			VectorCopy (end, trace.endpos); /* through a hole to the end: as an untouched trace has it, the way's end */
 		VectorCopy (trace.endpos, tmp);
 		trace.endpos[0] = DotProductTranspose (tmp, axis, 0);
 		trace.endpos[1] = DotProductTranspose (tmp, axis, 1);
@@ -1187,6 +1195,8 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	else
 	{
 		SV_RecursiveHullCheck (hull, start_l, end_l, &trace, hitcontents);
+		if (point && SV_CutoutPointTrace (brush, hull, start_l, end_l, hitcontents, &trace) && trace.fraction == 1)
+			VectorCopy (end, trace.endpos); /* through a hole to the end: as an untouched trace has it, the way's end */
 		exact = sv_exact_box && ent->v.solid == SOLID_BSP;
 	}
 
@@ -1199,6 +1209,10 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 		qmodel_t *model = qcvm->GetModel (ent->v.modelindex);
 		if (model && model->type == mod_brush && hull >= model->hulls && hull < model->hulls + MAX_MAP_HULLS) SV_ClipExactBox (ent, model, hull, start, mins, maxs, end, &trace);
 	}
+
+	/* A box, against a brush model that is not turned. */
+	if (brush && !point && hull >= brush->hulls && hull < brush->hulls + MAX_MAP_HULLS && (qcvm->edicts == ent || IsAxisAlignedDeg (ent->v.angles) || !pr_checkextension.value))
+		SV_CutoutBoxTrace (ent, brush, start, mins, maxs, end, hitcontents, &trace);
 
 	// did we clip the move?
 	if (trace.fraction < 1 || trace.startsolid)

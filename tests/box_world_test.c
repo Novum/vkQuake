@@ -95,6 +95,95 @@ static float Random (float low, float high)
 	return low + (high - low) * (float)(rand () % 10001) / 10000.0f;
 }
 
+/* A filter for the fence test: says where a box is held, as told. */
+typedef struct
+{
+	int	  asked;  /* how many times it was asked */
+	float hold;	  /* past `from` by this much of the way, or never if negative; at once if 0 */
+	float normal[3];
+} fence_say_t;
+
+static float FenceHeld (void *user, uint32_t piece, const float start[3], const float end[3], const float mins[3], const float maxs[3], float from, float until, float normal[3])
+{
+	(void)piece, (void)start, (void)end, (void)mins, (void)maxs;
+	fence_say_t *say = user;
+	++say->asked;
+	if (say->hold < 0) return until + 1;
+	if (say->hold == 0) return from;
+	memcpy (normal, say->normal, sizeof (say->normal));
+	return from + say->hold;
+}
+
+/* A slab from x 0 to 4, a fence, and a wall at x 100: a filter has its say
+ * over the fence's piece, and none over the wall's. */
+static void FenceFilter (void)
+{
+	boxw_plane_t	   cuts[3] = {{{1, 0, 0}, 100}, {{1, 0, 0}, 4}, {{1, 0, 0}, 0}};
+	const boxw_node_t  tree[3] = {{0, {-2, 1}}, {1, {-1, 2}}, {2, {-2, -1}}};
+	boxw_t *w = BoxWorld_Build (tree, 3, cuts, 3, 0, 1u << 2, 4096);
+	assert (w && BoxWorld_Pieces (w) == 2);
+	const int32_t fence = BoxWorld_PieceOf (w, 2, 0), wall = BoxWorld_PieceOf (w, 0, 0);
+	assert (fence >= 0 && wall >= 0 && fence != wall);
+	assert (BoxWorld_PieceOf (w, 1, 0) == -1 && BoxWorld_PieceOf (w, 2, 1) == -1 && BoxWorld_PieceOf (w, 3, 0) == -1 && BoxWorld_PieceOf (NULL, 0, 0) == -1);
+	uint8_t		  asked[2] = {0, 0};
+	asked[fence] = 1;
+	fence_say_t	  say = {0, -1, {0, 1, 0}};
+	boxw_filter_t filter = {asked, 2, FenceHeld, &say};
+	const float	  mins[3] = {-8, -8, -8}, maxs[3] = {8, 8, 8}, a[3] = {-50, 0, 0}, b[3] = {150, 0, 0};
+	boxw_trace_t  plain, through;
+	/* Without the filter the fence stops the box a thirty-second off it. */
+	BoxWorld_Sweep (w, a, b, mins, maxs, &plain);
+	const float at_fence = (-8 - 0.03125f + 50) / 200, at_wall = (100 - 8 - 0.03125f + 50) / 200;
+	assert (fabsf (plain.fraction - at_fence) < 1e-4f && plain.normal[0] < -0.99f);
+	/* Never held: through the fence to the wall, which is not asked about. */
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, &filter, &through);
+	assert (fabsf (through.fraction - at_wall) < 1e-4f && through.normal[0] < -0.99f && say.asked == 1 && !through.startsolid);
+	/* Held at once: as without the filter. */
+	say.hold = 0;
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, &filter, &through);
+	assert (through.fraction == plain.fraction && through.normal[0] == plain.normal[0] && say.asked == 2);
+	/* Held once it is in: there, from the way the filter says. */
+	say.hold = 0.01f;
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, &filter, &through);
+	assert (fabsf (through.fraction - (at_fence + 0.01f)) < 1e-4f && through.normal[1] > 0.99f && !through.startsolid);
+	/* The plane is where the box's face that way then is: its -y face. */
+	assert (fabsf (through.dist - (0 - 8)) < 1e-3f);
+	/* A box that begins in the fence is stuck only if held where it is. */
+	const float inside[3] = {2, 0, 0}, out[3] = {50, 0, 0};
+	BoxWorld_Sweep (w, inside, out, mins, maxs, &plain);
+	assert (plain.startsolid);
+	say.hold = -1;
+	BoxWorld_SweepFiltered (w, inside, out, mins, maxs, &filter, &through);
+	assert (!through.startsolid && !through.allsolid && through.fraction == 1);
+	/* The box is out of the fence once its back is past x 4: a fifth of the way. Held before that, it stops there. */
+	say.hold = 0.1f;
+	BoxWorld_SweepFiltered (w, inside, out, mins, maxs, &filter, &through);
+	assert (!through.startsolid && fabsf (through.fraction - 0.1f) < 1e-4f);
+	/* Held only past where it leaves the fence: the fence no longer has a say. */
+	say.hold = 0.25f;
+	BoxWorld_SweepFiltered (w, inside, out, mins, maxs, &filter, &through);
+	assert (!through.startsolid && through.fraction == 1);
+	say.hold = 0;
+	BoxWorld_SweepFiltered (w, inside, out, mins, maxs, &filter, &through);
+	assert (through.startsolid);
+	/* Not moving, in the fence: stuck only if held. */
+	say.hold = -1;
+	BoxWorld_SweepFiltered (w, inside, inside, mins, maxs, &filter, &through);
+	assert (!through.startsolid && through.fraction == 1);
+	/* A filter that asks about no piece, or none at all, changes nothing. */
+	asked[fence] = 0;
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, &filter, &through);
+	assert (fabsf (through.fraction - at_fence) < 1e-4f);
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, NULL, &through);
+	assert (fabsf (through.fraction - at_fence) < 1e-4f);
+	filter.count = 0;
+	asked[fence] = 1;
+	BoxWorld_SweepFiltered (w, a, b, mins, maxs, &filter, &through);
+	assert (fabsf (through.fraction - at_fence) < 1e-4f);
+	printf ("a fence with a say over it: stopped at %.4f without, through to the wall at %.4f with\n", at_fence, at_wall);
+	BoxWorld_Free (w);
+}
+
 int main (void)
 {
 	const int32_t head = Tree (0);
@@ -337,6 +426,7 @@ int main (void)
 		assert (w && BoxWorld_Pieces (w) == 0);
 		BoxWorld_Free (w);
 	}
+	FenceFilter ();
 	puts ("PASS: boxes moved through a tree of planes");
 	return 0;
 }

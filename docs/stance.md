@@ -170,6 +170,68 @@ On a listen server the screen shows the lean the server has. A client of
 another machine's server reckons its own from what the mouse asked for and
 what the map has in the way.
 
+## Cutouts
+
+A fence, a grate or a foliage card is a brush whose texture has holes: a
+`{` texture, whose palette colour 255 is a hole, or a material with an
+opacity image ([OpenPBR](openpbr.md)). Up close the renderer blends the four
+texels around each pixel and throws the pixel away where the alpha comes out
+under 0.666. Collision asks the same of the same texels, so what you see is
+what you hit. It is the same for a fence of world brushes, a
+`func_detail_fence`, a `func_wall` or a door, and for the map editor's
+static and dynamic props. A `{` texture replaced by a picture file
+(`textures/<map>/<name>` or `textures/<name>`) is asked about that picture,
+the one that is drawn.
+
+Shots, `traceline` and anything moved as a point:
+
+- Through a hole, it goes on; at a strand, it stops on it.
+- A fence's faces are sheets, each drawn from the front only, as the
+  renderer draws them. Between them, inside the brush, is air. A shot from
+  behind a one-sided fence (the texture on one face, nodraw or `skip` on the
+  rest) goes through, hole or strand, because nothing is drawn there.
+- Solid that is not a cutout's still stops it. A shot down through a hole
+  stops on the floor, even where the floor runs on inside the fence.
+
+Boxes, players and monsters, as the hulls have them or as they are
+([Fitting under things](#fitting-under-things)):
+
+- A box goes through a hole it fits in, and is stopped wherever a kept
+  texel is inside its outline seen square on to any of the fence's faces.
+- That is from either side, and however thick the brush is.
+
+Testing the whole outline, and not only where the box's leading face meets
+the fence, keeps a player from squeezing through a mesh whose holes are
+smaller than they are, or through a strand thinner than a unit. It is also
+why a one-sided fence stops bodies from behind while shots go through it.
+Only the holes come and go: a box stopped by a strand is stopped where the
+hull would have stopped it.
+
+The work is done after the map's own trace, and only for a trace that met a
+cutout's solid. A map without cutouts, and every trace that meets none, is
+traced exactly as before. For each texture, what it keeps is worked out the
+first time something meets it, with a table of its kept texels so that a
+box's outline is answered without looking at each one. A picture larger
+than 512 texels a side is counted in blocks, so a box can be stopped up to a
+block from a strand there. For each model, which faces and leaves are a
+cutout's is worked out the first time it is traced. `developer 1` prints
+`<model>: <n> cutout faces in <m> leaves, for collision, in <t> ms`.
+
+What it does not do:
+
+- A brush entity turned by its angles has its holes for shots; a box is
+  moved against its hull, holes and all solid, as before.
+- Far away the renderer tests a smaller mip level, which keeps the share of
+  texels that pass but not where they are. Collision always asks the full
+  size.
+- A thick fence brush that the compiler cut into pieces, some of them with
+  none of its faces on them, stops a box in those pieces.
+- A clip brush just past a hole, met in the same tick, stops the box a tick
+  later.
+- Rigid bodies moved by Box3D (movable props, ragdolls) meet a fence as
+  solid all over. A movable prop of such a material is solid all over too,
+  to shots as well: it is traced as its Box3D body.
+
 ## Tests
 
 - `tests/stance_test.c`: the maths of wind, pace and lean.
@@ -181,6 +243,18 @@ what the map has in the way.
   closer than a thirty-second to a face, going across it and along it; and
   one sliding down a leaning wall past a cut inside it, which must not be
   given a floor there.
+- `tests/cutout_mask_test.c`: what a cutout keeps, against a plain copy of
+  the shader's sums, at the threshold and where the texture repeats; and a
+  box's outline, clear exactly where no point of it is kept, also along an
+  edge and at a corner, and for a picture counted in blocks.
+- `tests/smoke_cutout.py`: compiles a map with a grate texture on a
+  `func_detail_fence`, a world brush panel and a one-sided `func_wall`, and
+  on a dedicated server shoots at them and flies boxes at them. Shots through
+  holes go on and shots at strands stop, from in front and behind; one down
+  through a hole stops on the floor inside the fence; one that does not move,
+  inside the fence at a hole, is not in solid. Boxes go through holes they
+  fit, as they are and as the hulls have them, and stop at strands across
+  and along the fence, from in front, from behind and begun inside it.
 - `tests/smoke_exact_box.py`: compiles a small map and flies boxes at a
   lintel on a dedicated server. A box moved as it is goes under and stops
   at the far wall; one moved as the hull has it stops at the lintel; one is
@@ -194,3 +268,5 @@ python3 tests/smoke_exact_box.py --binary build/vkquake --basedir /path/to/quake
     --quiverscript build/quiverscript --qcc build/fteqcc --qc-source build/id1-quakec \
     --qbsp build/quiver-qbsp
 ```
+
+`tests/smoke_cutout.py` takes the same arguments.

@@ -158,6 +158,31 @@ static int CutoutMask_Runs (int64_t first, int64_t count, int size, int runs[2][
 	return 2;
 }
 
+/* Whether any texel from x0 to x1 and y0 to y1 (whole numbers, wrapped) is
+ * kept: false if there are none. */
+static bool CutoutMask_AnyKept (const cutout_mask_t *m, double x0, double y0, double x1, double y1)
+{
+	if (x1 < x0 || y1 < y0) return false;
+	const double  wide = x1 - x0 + 1, tall = y1 - y0 + 1;
+	const int64_t columns = wide >= m->width ? m->width : (int64_t)wide, rows = tall >= m->height ? m->height : (int64_t)tall;
+	int			  across[2][2], down[2][2];
+	const int	  nx = CutoutMask_Runs (columns >= m->width ? 0 : (int64_t)x0, columns, m->width, across);
+	const int	  ny = CutoutMask_Runs (rows >= m->height ? 0 : (int64_t)y0, rows, m->height, down);
+	for (int i = 0; i < nx; ++i)
+		for (int j = 0; j < ny; ++j)
+			if (CutoutMask_Count (m, across[i][0] >> m->shift_x, down[j][0] >> m->shift_y, across[i][1] >> m->shift_x, down[j][1] >> m->shift_y)) return true;
+	return false;
+}
+
+/* Whether the point at (x, y), where texel centres are whole numbers, is kept. */
+static bool CutoutMask_KeptAt (const cutout_mask_t *m, double x, double y)
+{
+	/* Brought into the first repeat, so that the float keeps its fraction. */
+	x -= floor (x / m->width) * m->width;
+	y -= floor (y / m->height) * m->height;
+	return CutoutMask_Alpha (m, (float)((x + 0.5) / m->width), (float)((y + 0.5) / m->height)) >= CUTOUT_MASK_KEEP;
+}
+
 bool CutoutMask_KeepsAny (const cutout_mask_t *m, float u0, float v0, float u1, float v1)
 {
 	if (!m) return true;
@@ -176,18 +201,30 @@ bool CutoutMask_KeepsAny (const cutout_mask_t *m, float u0, float v0, float u1, 
 		v0 = v1;
 		v1 = t;
 	}
-	/* A point is blended from the texel whose centre is at or before it and
-	 * the next one, so the texels that bear on the rectangle run from the
-	 * one before its first point to the one after its last. */
-	const double  x0 = floor ((double)u0 * m->width - 0.5), x1 = floor ((double)u1 * m->width - 0.5) + 1;
-	const double  y0 = floor ((double)v0 * m->height - 0.5), y1 = floor ((double)v1 * m->height - 0.5) + 1;
-	const double  wide = x1 - x0 + 1, tall = y1 - y0 + 1;
-	const int64_t columns = wide >= m->width ? m->width : (int64_t)wide, rows = tall >= m->height ? m->height : (int64_t)tall;
-	int			  across[2][2], down[2][2];
-	const int	  nx = CutoutMask_Runs (columns >= m->width ? 0 : (int64_t)x0, columns, m->width, across);
-	const int	  ny = CutoutMask_Runs (rows >= m->height ? 0 : (int64_t)y0, rows, m->height, down);
-	for (int i = 0; i < nx; ++i)
-		for (int j = 0; j < ny; ++j)
-			if (CutoutMask_Count (m, across[i][0] >> m->shift_x, down[j][0] >> m->shift_y, across[i][1] >> m->shift_x, down[j][1] >> m->shift_y)) return true;
+	/* Where texel centres are whole numbers. */
+	const double x0 = (double)u0 * m->width - 0.5, x1 = (double)u1 * m->width - 0.5;
+	const double y0 = (double)v0 * m->height - 0.5, y1 = (double)v1 * m->height - 0.5;
+	/* Between texel centres the blend is bilinear, so its most over the
+	 * rectangle is at a texel centre in it, or where a row or column of
+	 * centres crosses its edge, or at a corner. A kept texel whose centre is
+	 * in it is kept there. */
+	if (CutoutMask_AnyKept (m, ceil (x0), ceil (y0), floor (x1), floor (y1))) return true;
+	const double edge = (floor (x1) - ceil (x0) + 1) + (floor (y1) - ceil (y0) + 1);
+	if (m->shift_x || m->shift_y || edge > 4096)
+		/* Counted in blocks, or a long way round: whether anything bears on
+		 * it at all, the texel before its first point to the one after its
+		 * last. A texel further out than for a small picture, and small. */
+		return CutoutMask_AnyKept (m, floor (x0), floor (y0), floor (x1) + 1, floor (y1) + 1);
+	/* The rest along its edges. */
+	const double xs[2] = {x0, x1}, ys[2] = {y0, y1};
+	for (int k = 0; k < 2; ++k)
+	{
+		for (double y = ceil (y0); y <= y1; y += 1)
+			if (CutoutMask_KeptAt (m, xs[k], y)) return true;
+		for (double x = ceil (x0); x <= x1; x += 1)
+			if (CutoutMask_KeptAt (m, x, ys[k])) return true;
+		for (int j = 0; j < 2; ++j)
+			if (CutoutMask_KeptAt (m, xs[k], ys[j])) return true;
+	}
 	return false;
 }

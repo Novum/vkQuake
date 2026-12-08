@@ -127,6 +127,9 @@ typedef struct texture_s
 	qboolean			palette;
 	float				emission_scale; // how much of its material's light it gives, from the map's Q_TEXTURE_EMISSION lump; 0 or 1 for all of it
 	byte			   *material_pixels; // the picture made of a material file's colour and opacity pictures: its gltexture's source, freed with it
+	int					material_width, material_height; // material_pixels' size
+	struct cutout_mask_s *cutout_mask;	 // what a cutout's alpha test keeps, for collision (world_cutout.c): made when first wanted
+	qboolean			  cutout_mask_tried;
 } texture_t;
 
 /* The multiple of its material's light a texture gives: 1 for one the map gives none, or that was never loaded from a map. */
@@ -725,6 +728,9 @@ typedef struct qmodel_s
 	 * sizes the other hulls were not cut for: made when first wanted. */
 	struct boxw_s *box_world;
 	qboolean	   box_world_tried;
+	/* Its cutouts' faces and the solid they bound, for collision (world_cutout.c); NULL for none. */
+	struct cutout_world_s *cutout_world;
+	qboolean			   cutout_world_tried;
 
 	int			numtextures;
 	texture_t **textures;

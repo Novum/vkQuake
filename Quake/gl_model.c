@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "box_world.h"
+#include "world_cutout.h"
 #include "radiance_scene_alias.h"
 #include "bsp_vertex_weld.h"
 #include "texture_names.h"
@@ -485,6 +486,9 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 	BoxWorld_Free (mod->box_world);
 	mod->box_world = NULL;
 	mod->box_world_tried = false;
+	SV_CutoutWorldFree (mod->cutout_world);
+	mod->cutout_world = NULL;
+	mod->cutout_world_tried = false;
 	if (mod->name[0] != '*')
 	{
 		/* Compiled/editor-only aliases need not be in the network precache.
@@ -506,7 +510,10 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		for (int i = 0; i < mod->numtextures - 2; ++i)
 		{
 			if (mod->textures[i])
+			{
 				SAFE_FREE (mod->textures[i]->material_pixels);
+				SV_CutoutMaskFree (mod->textures[i]);
+			}
 			SAFE_FREE (mod->textures[i]);
 		}
 		for (int i = 0; i < mod->numsurfaces; ++i)
@@ -1169,6 +1176,8 @@ static qboolean Mod_LoadMaterialTexture (qmodel_t *mod, texture_t *tx, const cha
 	}
 	tx->material_pixels = (byte *)Mem_Alloc ((size_t)width * height * 4);
 	memcpy (tx->material_pixels, pixels, (size_t)width * height * 4);
+	tx->material_width = width;
+	tx->material_height = height;
 	Mem_Free (pixels);
 	tx->type = TEXTYPE_CUTOUT;
 	tx->gltexture = TexMgr_LoadImage (

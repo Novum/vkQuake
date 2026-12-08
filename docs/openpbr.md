@@ -66,7 +66,9 @@ pixels a side), because the lighting reads the holes from it. An opacity
 image that is opaque everywhere changes nothing. The map editor compiles a
 solid static prop with such a material as a `func_detail_fence`
 ([map editor](map-editor.md)), so it does not cut the floor away under its
-holes.
+holes. Collision follows the same holes as the renderer, `{` textures
+included: shots and bodies go through where the surface is cut away and are
+stopped where it is drawn ([cutouts](stance.md#cutouts)).
 
 Cutouts, these and `{` textures alike, keep the share of texels that pass the
 test in every mip level (coverage-preserving mipmaps), so thin wires stay
