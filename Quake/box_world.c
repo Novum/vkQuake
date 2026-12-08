@@ -417,13 +417,63 @@ int BoxWorld_PieceCorners (const boxw_t *w, uint32_t piece, const float mins[3],
 	return found;
 }
 
+int32_t BoxWorld_PieceOf (const boxw_t *w, int32_t node, int side)
+{
+	if (!w || node < 0 || node >= w->node_count || side < 0 || side > 1) return -1;
+	return w->piece_of[node * 2 + side];
+}
+
 typedef struct
 {
-	const boxw_t *world;
-	const float	 *start, *end, *mins, *maxs;
-	float		  reach[3]; /* how far the box goes from its place along each axis, at most */
-	boxw_trace_t *trace;
+	const boxw_t		*world;
+	const float			*start, *end, *mins, *maxs;
+	float				 reach[3]; /* how far the box goes from its place along each axis, at most */
+	boxw_trace_t		*trace;
+	const boxw_filter_t *filter;
 } boxw_sweep_t;
+
+/* A stop the filter put on the way, at `at`, held from `normal`: the
+ * plane is where the box's face that way is then. */
+static void BoxW_HeldAt (const boxw_sweep_t *s, float at, const float normal[3])
+{
+	float length = sqrtf (Dot (normal, normal)), n[3], place[3], corner[3];
+	if (!(length > 1e-6f))
+	{
+		/* Held from no way given: from the way it came. */
+		for (int k = 0; k < 3; ++k)
+			n[k] = s->start[k] - s->end[k];
+		length = sqrtf (Dot (n, n));
+		if (!(length > 1e-6f))
+		{
+			n[0] = n[1] = 0;
+			n[2] = length = 1;
+		}
+	}
+	else
+		memcpy (n, normal, sizeof (n));
+	for (int k = 0; k < 3; ++k)
+	{
+		n[k] /= length;
+		place[k] = s->start[k] + (s->end[k] - s->start[k]) * at;
+		corner[k] = n[k] < 0 ? s->maxs[k] : s->mins[k];
+	}
+	s->trace->fraction = at;
+	memcpy (s->trace->normal, n, sizeof (n));
+	s->trace->dist = Dot (n, place) + Dot (n, corner);
+}
+
+/* The filter's say over a piece the box begins in or meets at `from`:
+ * where on to `until` it holds the box, or more than `until`. */
+static float BoxW_Held (const boxw_sweep_t *s, uint32_t piece, float from, float until, float normal[3])
+{
+	normal[0] = normal[1] = normal[2] = 0;
+	return s->filter->held (s->filter->user, piece, s->start, s->end, s->mins, s->maxs, from, until, normal);
+}
+
+static bool BoxW_Asked (const boxw_sweep_t *s, uint32_t piece)
+{
+	return s->filter && s->filter->held && piece < s->filter->count && (!s->filter->asked || s->filter->asked[piece]);
+}
 
 /* The box against one piece: where on its way it first is inside all of
  * the piece's planes, each moved out by as far as the box reaches. */
@@ -469,6 +519,19 @@ static void BoxW_Meet (const boxw_sweep_t *s, uint32_t piece)
 	}
 	if (!starts_out)
 	{
+		if (BoxW_Asked (s, piece))
+		{
+			/* In a piece the filter has a say over: stuck only if held where it begins. */
+			const float until = leave < 1 ? leave : 1;
+			float		normal[3];
+			const float held = BoxW_Held (s, piece, 0, until, normal);
+			if (held > until) return;
+			if (held > 0)
+			{
+				if (held < s->trace->fraction) BoxW_HeldAt (s, held, normal);
+				return;
+			}
+		}
 		s->trace->startsolid = true;
 		if (!ends_out) s->trace->allsolid = true;
 		return;
@@ -481,7 +544,20 @@ static void BoxW_Meet (const boxw_sweep_t *s, uint32_t piece)
 	 * hung in the air against the wall. */
 	if (met && enter < leave && enter < s->trace->fraction)
 	{
-		s->trace->fraction = enter < 0 ? 0 : enter;
+		const float from = enter < 0 ? 0 : enter;
+		if (BoxW_Asked (s, piece))
+		{
+			const float until = leave < 1 ? leave : 1;
+			float		normal[3];
+			const float held = BoxW_Held (s, piece, from, until, normal);
+			if (held > until) return; /* through it */
+			if (held > from)
+			{
+				if (held < s->trace->fraction) BoxW_HeldAt (s, held, normal);
+				return;
+			}
+		}
+		s->trace->fraction = from;
 		memcpy (s->trace->normal, met->normal, sizeof (s->trace->normal));
 		s->trace->dist = met->dist;
 	}
@@ -556,13 +632,19 @@ static void BoxW_Sweep (const boxw_sweep_t *s, int32_t node, float from, float t
 
 void BoxWorld_Sweep (const boxw_t *w, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace)
 {
+	BoxWorld_SweepFiltered (w, start, end, mins, maxs, NULL, trace);
+}
+
+void BoxWorld_SweepFiltered (
+	const boxw_t *w, const float start[3], const float end[3], const float mins[3], const float maxs[3], const boxw_filter_t *filter, boxw_trace_t *trace)
+{
 	if (!trace) return;
 	memset (trace, 0, sizeof (*trace));
 	trace->fraction = 1;
 	if (!w || !start || !end || !mins || !maxs || w->head < 0) return;
 	for (int k = 0; k < 3; ++k)
 		if (!isfinite (start[k] + end[k] + mins[k] + maxs[k]) || mins[k] > maxs[k]) return;
-	boxw_sweep_t s = {w, start, end, mins, maxs, {0, 0, 0}, trace};
+	boxw_sweep_t s = {w, start, end, mins, maxs, {0, 0, 0}, trace, filter};
 	for (int k = 0; k < 3; ++k)
 		s.reach[k] = fabsf (mins[k]) > fabsf (maxs[k]) ? fabsf (mins[k]) : fabsf (maxs[k]);
 	BoxW_Sweep (&s, w->head, 0, 1, start, end);

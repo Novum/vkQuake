@@ -63,4 +63,32 @@ typedef struct
 /* Moves a box from `start` to `end`: `mins` and `maxs` are its corners from
  * the place that moves. */
 void BoxWorld_Sweep (const boxw_t *world, const float start[3], const float end[3], const float mins[3], const float maxs[3], boxw_trace_t *trace);
+
+/* The piece that is on side `side` of cut `node` (0 in front, 1 behind),
+ * where that side is solid: -1 if it is not, or it has no room in it. */
+int32_t BoxWorld_PieceOf (const boxw_t *world, int32_t node, int side);
+
+/* A say over some pieces, which need not stop a box wherever it meets
+ * them: a fence's, which a box may go through where the fence has a hole
+ * as large as the box. */
+typedef struct
+{
+	/* For each of the `count` pieces, nonzero if `held` is asked about it.
+	 * A piece past `count` is never asked about. */
+	const uint8_t *asked;
+	uint32_t	   count;
+	/* Where on the stretch of the way from `from` to `until` (fractions of
+	 * it) the box is first held by the piece: `from` if it is held there
+	 * already, and more than `until` if nowhere. A box that begins in the
+	 * piece is asked about from 0; one that meets it, from where it comes
+	 * to it. For a stop past `from`, `normal` is to be set to the way the
+	 * box is held from, facing it. */
+	float (*held) (void *user, uint32_t piece, const float start[3], const float end[3], const float mins[3], const float maxs[3], float from, float until, float normal[3]);
+	void *user;
+} boxw_filter_t;
+
+/* As BoxWorld_Sweep, with the filter's say over the pieces it asks about:
+ * a piece that does not hold the box is gone through as if not there. */
+void BoxWorld_SweepFiltered (
+	const boxw_t *world, const float start[3], const float end[3], const float mins[3], const float maxs[3], const boxw_filter_t *filter, boxw_trace_t *trace);
 #endif
