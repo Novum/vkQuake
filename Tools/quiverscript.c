@@ -298,7 +298,11 @@ static int emit(tokens_t *t,FILE *out) {
         "float(entity e, string names) character_tell = #0;\nstring(entity e) character_name = #0;\n"
         "float(string sample) lipsync_length = #0;\n"
         "float(entity e, string clip, float blend) anim_play = #0;\nvoid(entity e, float blend) anim_stop = #0;\n"
-        "float(entity e, string clip, string mask, float weight) anim_layer = #0;\nfloat(string clip) anim_length = #0;\n");
+        "float(entity e, string clip, string mask, float weight) anim_layer = #0;\nfloat(string clip) anim_length = #0;\n"
+        "float(entity e, string graph) animgraph_set = #0;\nfloat(entity e, string name, float value) animgraph_param = #0;\n"
+        "float(entity e, string name, vector value) animgraph_paramv = #0;\nfloat(entity e, string name, string id) animgraph_paramid = #0;\n"
+        "float(entity e, string name) animgraph_get = #0;\nstring(entity e, string machine) animgraph_state = #0;\n"
+        "vector(entity e) animgraph_rootmotion = #0;\n");
     if (!source_name || strpbrk(source_name, "()\r\n")) { error_at(1,"source filename contains unsupported characters"); return 0; }
     fprintf(out,"#pragma file(%s)\n#pragma line(1)\n",source_name);
     while(i<t->count) {

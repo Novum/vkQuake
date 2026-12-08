@@ -131,6 +131,9 @@ on door_opens {
 [lipsync.md](lipsync.md#in-the-game).
 `anim_play`, `anim_stop`, `anim_layer` and `anim_length`, animation clips on MDX models, are in
 [mdxanim.md](mdxanim.md#playing-a-clip).
+`animgraph_set`, `animgraph_param`, `animgraph_paramv`, `animgraph_paramid`, `animgraph_get`, `animgraph_state` and
+`animgraph_rootmotion`, animation graphs on MDX models, are in
+[animgraph.md](animgraph.md#phase-2-the-graph-runtime-as-built).
 
 ## Between levels
 

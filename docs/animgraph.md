@@ -179,6 +179,10 @@ velocity (root motion only checked against it, foot sliding minimised by sync an
 moves (a spin, a side-step into a doorway, a turn in place) the **root motion** moves him, the server taking the
 delta. Turn-in-place warps the turn clip's yaw to the exact angle needed. Which is used is a per-state option.
 
+**Decided (Eugene): a mix.** Root motion drives scripted sequences; navigation and gameplay move the character the
+rest of the time, the graph matching the clips' speed to the velocity. Each state says which: `root ignore`,
+`extract` or `drive` (built in Phase 2: below).
+
 ## Events
 
 Clip events pass through the graph with the weight of the branch they came from; a footstep from a clip blending
@@ -194,7 +198,7 @@ Parameters are the graph's only input. Quiverscript sets them by name on an enti
 C (the attention layer, navigation) sets them through the same function. Names are hashed at load time; builtins
 take strings for ease and cache the hash.
 
-| Builtin (planned) | What it does |
+| Builtin (as planned; see Phase 2 below for what was built) | What it does |
 | --- | --- |
 | `float anim_graph(entity e, string graph)` | Gives e a graph (a compiled `.mdxgraphc`), or none. 1 if it loaded. |
 | `void anim_set(entity e, string param, float v)` | A float or bool parameter. |
@@ -378,18 +382,119 @@ In the timeline, a conversation is a `conversation` track whose items are segmen
 Tracks of the same actor tied to a segment (its gestures, looks, a `distract` event between segments) move with it
 when it is delayed, replayed or skipped, so the body stays with the words.
 
+## Sequence state machines
+
+The animation graph answers *how a body moves now*. A scripted sequence answers *what happens next in the scene*:
+Henry waits by the door until the player is close, talks, breaks off when a shot is fired, goes back to the line he
+was on, and at the end walks off and lets navigation have him again. That second machine is **gameplay**, not
+animation, and is kept apart from the graph: a **sequence state machine** (SSM) per sequence, hierarchical, run on
+the server with the rest of game logic.
+
+**States are beats.** A beat is one of:
+
+- a **timeline** beat: a choreography scene (above) or part of one, played to its end or until left;
+- a **conversation segment** beat: one segment of a conversation (its line, captions, the tracks tied to it);
+- an **idle/wait** beat: no timeline; the actor idles under an **attention profile** (who he looks at, how
+  restless he is, whether he beckons), until a transition fires;
+- a **machine** beat: a nested SSM (a conversation is one), so a sequence is a tree of beats.
+
+**Transitions** fire on conditions and events, with the same semantics as the graph's (a condition, an optional
+minimum time in the state `after`, priority by order, `*` for "from any state"):
+
+| Source | Examples |
+| --- | --- |
+| the player | in range (with hysteresis: enter at 6 m, leave at 9 m), in sight, looking at the actor, out of sight for 2 s |
+| the beat | line finished, segment finished, timeline ended, a timeline `event` item fired |
+| interrupts | interrupted (by kind and priority: a shot cuts, a glance waits), interrupt cleared |
+| the world | a trigger touched, a door opened, a timer, a Quiverscript flag or variable, another sequence's state |
+
+**Behaviours** built on those:
+
+- an **interrupt and resume stack**: an interrupt pushes the beat that was playing (with where it was: its segment
+  and whether it was cut or ended) and enters a reaction beat; when the interrupt clears, the stack pops through a
+  bridge beat back to the saved beat (replayed from its start if it was cut, the next one if it ended). The
+  conversation system of the section above is one instance of this stack, not a separate system;
+- **branching**: transitions on flags and on what the player did choose the next beat (a shorter version of the
+  conversation after a long absence; a different line if the player already opened the lab);
+- a **hand-off**: an exit beat gives the actor back to gameplay (navigation, the attention layer's ambient mode)
+  with a target (follow the player, walk to a node), and the sequence ends or waits to be entered again.
+
+**Reuse.** The SSM is the graph's state machine at another level: the same state, transition and condition model
+(conditions are the same value expressions over the sequence's variables, compiled the same way; `after`, `*`,
+priorities), the same text-to-chunked-binary approach (a `.seq` source compiled at load by the shared C compiler into
+a definition with `STRS PARM MACH STAT TRAN` chunks plus beat tables), and the same editor concepts, so the
+faceposer's graph view can show and edit both. The SSM **never poses bones**: it drives the animation graph only
+through **parameters and events**, exactly as the timeline does (`talking`, `look`, `gesture`, `aside`, triggers),
+so animation and sequence logic stay separate and either can change without the other.
+
+**Saving.** Only the **current state ID at each level of the tree and the sequence's variables** (and the
+interrupt stack, as a list of state IDs) are saved; the machine is rebuilt from its definition on load and entered at
+the saved states without replaying their entry events, as the graph is rebuilt from its parameters (below).
+
+### Example: an interruptible conversation with the player leaving and rejoining
+
+The GTA-style pause/resume and the leave/rejoin flow of *Interruptible conversations* above, as one SSM:
+
+    sequence henry_lab_talk
+      var segment 0           # the segment the conversation is on
+      var cut false           # whether the last segment was cut off
+      var absent 0            # how long the player has been away
+
+      state wait_for_player   idle profile watch_door
+      state talk              machine conversation
+        state seg             segment lab_talk[segment]          # one recorded segment, with its tracks
+        state next            # chooses: more segments, or done
+        transition seg -> next when line_finished
+        transition next -> seg when segment < count(lab_talk) do segment += 1
+        start seg
+      state react             timeline reaction[interrupt]        # "-wait." / a flinch / a look at the noise
+      state bridge            line pool henry_bridges             # "...anyway, where was I"
+      state player_left       idle profile look_after_player      # optional "where are you going?" first
+      state rejoin            line pool henry_rejoin              # "as I was saying"
+      state summary           line lab_talk_summary               # after a long absence
+      state hand_off          exit follow player
+
+      transition wait_for_player -> talk when player_in_range(6) and player_in_sight
+      transition talk -> react   when interrupted(priority >= cut) do cut = true, push
+      transition talk -> react   when interrupted and line_finished do cut = false, push
+      transition react -> bridge when interrupt_cleared and line_finished
+      transition bridge -> pop   when line_finished                 # back to seg; replayed if cut, next if not
+      transition talk -> player_left when not player_in_range(9) or out_of_sight(2) do push
+      transition player_left -> rejoin  when player_in_range(6) and player_in_sight and absent < 60
+      transition player_left -> summary when player_in_range(6) and player_in_sight and absent >= 60
+      transition player_left -> hand_off after 180                  # abandoned: he gives up and follows
+      transition rejoin -> pop   when line_finished
+      transition summary -> pop  when line_finished
+      transition talk -> hand_off when done
+      start wait_for_player
+
+Walking through it: the player comes within 6 m in sight, `talk` starts segment 0. A gunshot (priority *cut*) cuts
+the segment with a 0.1 s fade, pushes `talk` (segment 2, cut) and plays the reaction; when it clears, a bridge line
+from Henry's pool plays and the stack pops back into `talk`, which replays segment 2 from its start. A glance
+(*wait*) waits for the segment to end, so the pop goes on to segment 3. If the player walks off past 9 m (or is out
+of sight for 2 s), the segment is paused at its boundary or cut by the same rule, `talk` is pushed and Henry idles
+watching the player go; coming back inside 6 m plays a rejoin line ("as I was saying") or, after a minute away,
+the summary line, and pops back to where he was, never to the start. After three minutes the conversation is
+abandoned and Henry is handed back to gameplay, following the player. Throughout, the SSM only sets graph
+parameters (`talking` while a line plays, `look` and `look_target` from the attention profile, `gesture`) and
+sends events, and a save in the middle stores `talk/seg`, `segment = 2`, `cut = true` and the stack
+`[talk]`; loading rebuilds the machine there and the graph snaps to the matching pose.
+
+The syntax above is a sketch; the SSM is design only in Phase 2 (planned for Phase 4 with conversations).
+
 ## File formats
 
 All binary formats follow `.mdx`, `.lipsync` and `.mdxanim`: a 16-byte header (magic, version, chunk count, flags),
 chunks of four letters, a length, padding to four bytes, unknown chunks skipped, strings in a `STRS` table. Text
-sources are compiled by a tool (Python, in `Tools/`, as the lip sync bake is) and by the engine when the source is
-newer, so editing a graph needs no separate step during development.
+sources are compiled by C code in the engine, shared with a command-line tool (`animgraphc`) and the tests: the
+engine compiles a `.mdxgraph` as it reads it, so editing a graph needs no separate step (Phase 2 decided this;
+see *Phase 2: the graph runtime as built*).
 
 | File | What | Magic | Chunks (planned) |
 | --- | --- | --- | --- |
 | `.mdxanim` | a clip (Phase 1, done) | `QMDA` | `STRS INFO CLIP TRCK KEYS CURV EVNT ROOT` |
 | `.mdxgraph` | a graph's text source | (text) | nodes, parameters, state machines, masks, by name |
-| `.mdxgraphc` | a compiled graph definition | `QMDG` | `STRS INFO SKEL PARM NODE SETS CLPS MASK SMCH` |
+| `.mdxgraphc` | a compiled graph definition (Phase 2, done) | `QMDG` | `STRS GRPH PARM VALU POSE KIDS TRIS CLPS MASK MACH STAT TRAN` |
 | `.mdxskel` (optional) | named bone masks, look-at chains, foot joints for a skeleton | `QMDS` | `STRS JNTS MASK CHAN FEET` |
 | `.choreo` | a scene's text source (the timeline) | (text) | actors, tracks, items |
 | `.mdxmm` (Phase 5) | a motion matching database | `QMDM` | `STRS CLPS FEAT NORM` |
@@ -397,7 +502,7 @@ newer, so editing a graph needs no separate step during development.
 These names are provisional: before each is fixed, check it for clashes as `.mdxanim` was (`.mda` and `MDXA` were
 rejected).
 
-A graph source, for flavour:
+A graph source as first sketched, for flavour (the language as built, close to this, is in the Phase 2 section):
 
     graph henry
     skeleton progs/henry.mdx
@@ -482,12 +587,211 @@ Eugene may get a Rokoko Smartsuit Pro II: an inertial suit, recorded in Rokoko S
 Gus is a bust with no legs: foot locking, locomotion and motion matching need a legged character (Henry) to be
 tested on.
 
+## Phase 2: the graph runtime as built
+
+What Phase 2 built, where it differs from the plan above, and how to use it. The sources are `Quake/animgraph.[ch]`
+(definition, instance, update, tasks), `Quake/animgraph_compile.c` (the text compiler), `Tools/animgraphc.c` (the
+command-line compiler) and `tests/animgraph_test.c`; the engine side is in `Quake/cl_anim.c`.
+
+### Compiled at load, by one C compiler
+
+Graphs are written as `.mdxgraph` text and compiled to the `QMDG` binary (`.mdxgraphc`). The compiler is **C, in
+the engine** (not Python in `Tools/` as planned above), and the engine **compiles a `.mdxgraph` as it reads it**;
+a `.mdxgraphc` is read as it is. The same compiler is built into the `animgraphc` tool (to check a graph, or to
+compile one to ship) and the tests. Why:
+
+- **one implementation**: the engine, the tool and the tests cannot disagree about the language;
+- **no Python at run time**, and nothing to forget to re-run: edit the text, `animgraph_reload`, and every instance
+  is rebuilt from the parameters game code set, snapped (no restart, no map reload);
+- **the binary is always exercised**: the compiler's output goes through the same `AnimGraph_Read` (with all its
+  checks) as a shipped `.mdxgraphc`, so every graph used in development tests the reader;
+- compiling is cheap (a graph is a few hundred lines at most: well under a millisecond).
+
+`animgraph_set` and the builtin take `progs/gus.mdxgraph`, `progs/gus.mdxgraphc` or `progs/gus` (the text if there
+is one, else the binary). A release can ship `.mdxgraphc` only.
+
+    animgraphc progs/gus.mdxgraph progs/gus.mdxgraphc    # compile
+    animgraphc -c progs/*.mdxgraph                         # check only: errors as "file: line N: ..."
+
+Graphs are **skeleton-agnostic**: they name clips and masks by joint names, which are resolved against the
+entity's `.mdx` when an instance is made (no skeleton hash in the file), so one graph runs on any rig whose clips
+it names. The walker demo below is such a rig.
+
+### The `.mdxgraph` language
+
+One statement per line; `#` or `//` comments; names are letters, digits and `_`; everything must be declared before
+it is used (so a graph is a tree read top to bottom, and the binary's nodes are in that order).
+
+    graph NAME
+    param NAME float|bool|id|vector|target [default]       # a default: a number, true/false, a "name", or x y z
+    mask NAME "spec"                                       # Phase 1's mask syntax: "spine1+", "* jaw+=0"
+    value NAME = EXPR
+    pose NAME = POSE
+    machine NAME {
+      state STATE POSE [root ignore|extract|drive]
+      transition FROM|* -> TO [when EXPR] [over SECONDS] [sync] [match] [smooth] [after SECONDS]
+      start STATE
+    }
+    output POSE
+
+**Values** (`EXPR`): numbers, `true`/`false`, `"names"` (an ID: the name's 24-bit hash, compared exactly),
+parameters and values by name, `vec.x` `.y` `.z`; `or and not !`, `== != < <= > >=`, `+ - * /`, unary `-`;
+functions `abs min max clamp(x, lo, hi) len(vec) yaw(vec)` (degrees). Bools are 0 and 1.
+
+**Poses** (`POSE`; a pose name, or one in brackets inline):
+
+| Pose | What |
+| --- | --- |
+| `clip "path" [loop\|once] [rate N\|EXPR]` | a `.mdxanim`; `once` holds the last frame even if the clip loops |
+| `blend1d EXPR { X POSE ... } [nosync]` | the two inputs either side of the value, by distance |
+| `blend2d EX EY { X Y POSE ... } [nosync]` | a 2D blendspace: triangulated (Delaunay) when compiled; barycentric weights inside a triangle, the nearest point on the hull outside |
+| `layer BASE LAYER [weight EXPR] [mask M] [additive]` | Phase 1's layer: blended under the mask, or added (an additive clip) |
+| `timescale POSE EXPR` | plays a subtree faster or slower |
+| `bind` | the model's bind pose |
+| `MACHINE` | a machine is a pose: its active state, or the blend of two during a transition |
+
+**Blends are synchronised** unless `nosync`: the input with the most weight leads, its time advances, and the others
+play at the same place on their sync tracks (the clips' `sync` events; a clip with none is one interval), so a walk
+and a run put their feet down together whatever their lengths. Weights are computed every frame; inputs with no
+weight are not updated or sampled.
+
+**Transitions**: checked in order, the first whose condition holds fires; `*` is any state; `over` is the blend
+time (default 0.2 s); `after` is the least time in the source state first (and with no `when`, a transition that
+fires when that time is up: a clip played `once` going back); `sync` starts the target at the source's place on
+its sync track and keeps it there while blending, `match` at the same fraction of its length; `smooth` eases in and
+out. A transition that fires during another one blends from the **cached pose** of the interrupted blend (frozen),
+so there is no pop. One transition fires per frame.
+
+**Root motion per state**: `root ignore` (default: the clips' root motion is dropped; gameplay moves the
+character and the graph matches the clips to its velocity), `root extract` (the root motion is given to game code,
+`animgraph_rootmotion`, which decides) or `root drive` (it moves the entity: scripted moves). During a transition
+both states' root motions are blended by weight and the target's mode is used. A graph with no machine gives
+`extract`.
+
+**Errors** name the line: `walker.mdxgraph:12: a blend2d needs at least 3 inputs`, `:4: sped is not a parameter
+or a value`, `:20: machine body has no state idel`.
+
+### The binary: `QMDG`
+
+As every Quiver binary: a 16-byte header (`QMDG`, version 1, chunk count, flags), chunks of four letters and a
+length, padded to four bytes, unknown chunks skipped, names in `STRS`. All records are 32-bit words:
+
+| Chunk | What |
+| --- | --- |
+| `STRS` | the names (parameters, nodes, states, clip paths, mask specs) |
+| `GRPH` | the graph's name and its output pose node |
+| `PARM` | parameters: name, type, default x y z |
+| `VALU` | value nodes: op, three inputs, a constant |
+| `POSE` | pose nodes: type, flags, inputs, clip, mask, values (weight, rate, blend axes), the machine, kids |
+| `KIDS` | blend inputs: pose node and position x y |
+| `TRIS` | blendspace triangles (three kid indices each) |
+| `CLPS` | clip paths |
+| `MASK` | masks: name and spec (built per skeleton when an instance is made) |
+| `MACH` | machines: name, first state and count, first transition and count, start state |
+| `STAT` | states: name, pose node, root mode |
+| `TRAN` | transitions: from (or any), to, condition, duration, after, flags |
+
+The reader refuses a file that is short, has a wrong magic or version, a chunk twice, an index out of range, or a
+node that uses one after it (so the update never loops), and the tests fuzz it with 20,000 random mutations.
+
+### Definition, instance, tasks
+
+As planned above: the **definition** is the read file, shared by every entity that plays the graph (one per path,
+cached); the **instance** is per entity and small: the parameter values, per pose node a clip time or a weight, per
+machine its state, transition and times, the cached pose of an interrupted transition. **Update** walks the tree
+from the output, active branches only, computes values once a frame, picks states, advances times (a node used in
+two places moves on once a frame) and emits **tasks** (`sample`, `blend`, `mask`, `add`, `root`, `cached`,
+`bind`); **execute** runs them over a static pool of pose buffers. Events (`foot`, `sound`, `id`) come from the
+clips that contribute at least half the pose; face curves from all of them, by weight.
+
+### Using it from Quiverscript and the console
+
+| Builtin | What |
+| --- | --- |
+| `float animgraph_set(entity e, string graph)` | plays a graph on e in place of its base clip (`""` takes it off); 1 if it plays |
+| `float animgraph_param(entity e, string name, float v)` | a float or bool parameter; 1 if the graph has it |
+| `float animgraph_paramv(entity e, string name, vector v)` | a vector or target parameter |
+| `float animgraph_paramid(entity e, string name, string id)` | an ID parameter, by name |
+| `float animgraph_get(entity e, string name)` | a parameter as it is now (navigation's too) |
+| `string animgraph_state(entity e, string machine)` | the state a machine is in (`""`: the first machine) |
+| `vector animgraph_rootmotion(entity e)` | root motion from `extract` states since last asked, in the world (x, y moved; z the turn in degrees) |
+
+`anim_play` takes a graph off and plays a clip; `anim_layer` still plays over a graph. Console: `animgraph_set
+<ent> <graph|none>`, `animgraph_param <ent> <name> <value> [y z]`, `animgraph_info [ent]` (states, weights, clip
+times, parameters, which game code set, tasks), `animgraph_reload`, and the cvar **`animgraph_debug 1`**: the same
+on screen, live, top left.
+
+The planned names (`anim_graph`, `anim_set`, `anim_setv`, `anim_target`, `anim_trigger`) were changed to the
+`animgraph_` prefix to keep them apart from Phase 1's clip builtins. Triggers (one-frame IDs) are not in yet: use
+a bool and clear it.
+
+### Navigation's parameters
+
+Every graph gets these from **how the entity moves as the client sees it** (whatever moved it: navigation, game
+code, physics, root motion), smoothed over about 0.12 s, teleports ignored, if the graph declares them and **game
+code has not set them** (setting one from Quiverscript takes it over for good):
+
+| Parameter | Type | What |
+| --- | --- | --- |
+| `speed` | float | units a second over the ground |
+| `move_x`, `move_y` | float | that velocity in the entity's frame: x ahead, y to its left |
+| `move` | vector | both, (x, y, 0): what a directional blendspace reads (`blend2d move.x move.y`) |
+| `move_dir` | float | degrees from ahead, + to the left (0 when still) |
+| `turn_rate` | float | degrees a second the entity turns, + to the left |
+
+So the graph **matches the clips to the velocity**: a blendspace placed at each clip's own speed gives the clip
+whose speed is the entity's, and past the fastest `timescale` plays it faster. Facing is the entity's yaw, apart
+from the direction it moves, so walking one way and facing another needs nothing more. (These replace the planned
+`move_velocity` and `move_speed` names.)
+
+### Root motion and the server
+
+A `drive` state's root motion is turned into the world by the entity's yaw and accumulated on the client; each server
+frame the server moves the entity by it (`SV_Move` against the world, so a step into a wall stops) and turns it. An
+`extract` state's is accumulated for `animgraph_rootmotion`. `ignore` drops it. The graph runs on the client, so
+this works in local games (Quiver's case), not over a network.
+
+### Saved games
+
+Instances are **not saved**. A save holds, per entity playing a graph, its graph and the parameters game code set
+(`ag.g` and `ag.p` lines); a load sets them again once the client is in the game, and the new instance's first
+update **snaps**: it fires transitions until the machines settle (up to eight) with no blend, so the character is
+in the state its parameters say at once, without a pop. Navigation's parameters come back by themselves from the
+movement. A clip time inside a state is not kept (a loop restarts; a `once` move replays): with the sequence state
+machines below, scripted moves are re-entered from their state, not mid-clip.
+
+### Demos and previews
+
+- **Gus** (`gus.mdxgraph`): an `idle` / `talking` machine (`talking` set while a line plays; in over 0.4 s, out
+  over 0.6 s after at least 0.5 s), talking adding a hand and shoulder gesture over the idle under an upper body
+  mask (`gesture` scales it), and a `look` parameter (-1 his right, 1 his left) adding a head and chest turn over
+  either state.
+- **The walker** (`walker.mdxgraph`): a 23-joint biped made by `walker/make_walker.py` (pelvis, a three-joint spine,
+  neck, head, arms to the hands, legs with feet and toes; no relation to Henry's skeleton), with idle, walk
+  forward, back, left, right, run and a step aside, with `foot` and `sync` events and root motion. A `blend2d` on
+  navigation's `move` picks among them as the test script drives it round a route (forward, back, run, strafes,
+  diagonals, backing while turning), `timescale` speeds the run past 150 u/s, and `aside` plays a step aside that
+  moves it by root motion (`drive`).
+- The test (`anim_graph_test.qs`) and recordings: `previews/phase2_*`.
+
+### Limits of Phase 2
+
+- The graph runs on the client: root `drive` and saves work in local games only (Quiver's case).
+- The task pool is static and the update is not thread-safe: graphs run one after another on the main thread.
+- No trigger (one-frame) parameters, no graph events (state entered or left) to Quiverscript yet, no model space
+  layers; clip events reach sound and the face as in Phase 1.
+- A transition interrupted by another blends from the interrupted blend's pose frozen at that moment.
+- No IK and no foot locking, so feet can slide where a clip's speed and the velocity differ; the walker's clips are
+  procedural and crude.
+- A load restarts clip times inside states (see *Saved games*).
+- Motion matching and the sequence state machines are design only.
+
 ## Phases
 
 | Phase | What | For Henry |
 | --- | --- | --- |
 | **1 (done)** | `.mdxanim` clips (pose and additive, events, sync, tags, root motion, face curves); reader, sampler, pose blend/add/mask utilities; clips and one masked layer on entities (`anim_play`, `anim_layer`); the add-on's clip export and import, BVH import and retarget; Gus's idle. | The clip data and the blend/mask maths everything else stands on. |
-| **2: graph runtime** | Definition and instance, value nodes, the task system, `Clip`, `Blend1D`, `Blendspace2D` (facing apart from movement), `StateMachine` and transitions with sync, `Layer` (overlay, additive, model space) with masks, `TimeScale`, root motion out; the `.mdxgraph` text compiled to `.mdxgraphc`; `anim_graph`, `anim_set`... builtins; graph debugging (`anim_graph_debug`: active states, weights, parameters on screen). | Walking ahead, strafing, backing up, side-steps and shimmies from a blendspace; gestures over walking. |
+| **2 (done): graph runtime** | Definition and instance, value nodes, the task system, `clip`, `blend1d`, `blend2d` (facing apart from movement), machines and transitions with sync, `layer` (blended or additive) with masks, `timescale`, root motion per state (ignore, extract, drive); the `.mdxgraph` text compiled to `QMDG` at load by C code shared with `animgraphc` and the tests; `animgraph_*` builtins; navigation's parameters; graphs in saved games (rebuilt from parameters); `animgraph_info` and the `animgraph_debug` overlay. Model space layers and triggers are left for later. | Walking ahead, strafing, backing up, side-steps from a blendspace; gestures over walking. Shown on a test biped (Henry has no rig yet). |
 | **3: look and attention, timeline v1** | `LookAtChain` (spread, limits, springs); turn-in-place and spin transitions with root motion warping; the attention layer (candidates, scheduler, interrupts, suppression, double-takes, the distraction beat, both modes); the Faceposer grown into the scene timeline (`line`, `face`, `gesture`, `look`, `attention`, `move`, `param`, `event` tracks), the Faceposer camera following the head joint. | Looking back over his shoulder, spinning round, scanning corners and doorways, losing the thread mid-sentence. |
 | **4: conversations, IK** | Interruptible conversations (segments, wait or cut, reactions, bridges, the player leaving and rejoining, summaries and timeouts) as a timeline track and builtins; `TwoBoneIK`, `FootLock`, `FollowBone`; ragdoll blending; the add-on's root smoothing and foot contact tools for mocap; clips and graph state in saved games. | Talking while the player does things; feet that stay put on stairs; mocap cleaned up. |
 | **5 (optional): motion matching** | The `.mdxmm` builder, the `MotionMatch` node inside the locomotion state, trajectory from gameplay, inertialization; a small hand-keyed or captured clip set. | Locomotion out of data where the blendspace looks mechanical. |
@@ -495,20 +799,28 @@ tested on.
 Network play (graph parameters sent to clients rather than poses) is not planned until Quiver needs it: Quiver is
 played locally.
 
+## Eugene's decisions
+
+- **Who moves Henry: a mix.** Root motion drives scripted sequences (a side-step into a doorway, a spin, a turn in
+  place); navigation and gameplay drive the rest, and the graph matches the clips' speed to the velocity. Root mode
+  per state: `ignore`, `extract` or `drive` (Phase 2, built).
+- **Save games: rebuilt from parameters.** No instance serialisation: a save holds the graph and the parameters game
+  code set; on load the graph snaps to the state they give, with no pop (Phase 2, built). Scripted sequences save
+  their state IDs and variables the same way (*Sequence state machines*).
+- **VO recording**: short segments with natural pauses left in, plus pools of bridge and rejoin lines (and "where are
+  you going") per character, for the distraction beat and interruptible conversations.
+- **Henry's skeleton**: a full skeleton later (legs, feet, fingers, a face rig like Gus's). Today's `hev.md5mesh` is a
+  static mesh with one joint (`origin`) in a T-pose: 22 meshes, 76,622 triangles, about 9.3 units tall, facing +X
+  (about 74 units at scale 8). Until it is rigged, Phase 2 and on are tested on a procedural biped (the walker).
+
 ## Open questions for Eugene
 
-- **Save games**: Phase 1's clips are client-side and not saved. Should graph instances be saved (they are plain
-  data and small), or rebuilt from parameters on load?
-- **Who moves Henry**: navigation moving the entity with clips following (sliding risk), or root motion moving him
-  (scripted moves only), or both by state, as proposed?
-- **Henry's skeleton**: legs, fingers (talking with his hands wants at least a three-joint thumb and a mitten or
-  two-joint fingers), and a facial rig like Gus's? Gus has no legs, so Phases 2-4 need Henry (or a test mannequin
-  on the same skeleton) to be built.
-- **Mocap rest pose**: what pose do the rigs' rests use (A-pose) and the suit's calibration pose? The retarget handles a difference, but a calibration frame in every take helps.
+- **Mocap rest pose**: what pose do the rigs' rests use (A-pose) and the suit's calibration pose? The retarget handles
+  a difference, but a calibration frame in every take helps.
 - **Mocap data**: own captures only, or bought packs (check the licence allows shipping)? LAFAN1 only for
   experiments.
 - **The characters system**: characters built from parts (docs/characters.md) play `.md5anim` frames by name.
   Should they move to clips and graphs (the `.poses` names becoming clip names), or stay as they are for simple
   NPCs?
-- **VO recording**: for the distraction beat and conversations, record lines as short segments with natural pauses
-  left in, plus pools of bridge, rejoin and "where are you going" lines per character.
+- **Henry's rig details**: how many finger joints (a three-joint thumb and two-joint fingers, or a mitten), and does
+  he get Gus's face shapes or his own?

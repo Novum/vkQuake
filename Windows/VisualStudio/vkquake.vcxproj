@@ -389,6 +389,8 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\anim_pose.c" />
     <ClCompile Include="..\..\Quake\mdxanim.c" />
     <ClCompile Include="..\..\Quake\cl_anim.c" />
+    <ClCompile Include="..\..\Quake\animgraph.c" />
+    <ClCompile Include="..\..\Quake\animgraph_compile.c" />
     <ClCompile Include="..\..\Quake\snd_caption.c" />
     <ClCompile Include="..\..\Quake\cl_dialogue.c" />
     <ClCompile Include="..\..\Quake\automap.c" />
@@ -1611,6 +1613,7 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClInclude Include="..\..\Quake\anim_pose.h" />
     <ClInclude Include="..\..\Quake\mdxanim.h" />
     <ClInclude Include="..\..\Quake\cl_anim.h" />
+    <ClInclude Include="..\..\Quake\animgraph.h" />
     <ClInclude Include="..\..\Quake\lipsync_edit.h" />
     <ClInclude Include="..\..\Quake\lipsync_mouth.h" />
     <ClInclude Include="..\..\Quake\mdx_morph.h" />

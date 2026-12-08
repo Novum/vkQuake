@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
+#include "cl_anim.h"
 
 #include "cfgfile.h"
 #include "editor_ui.h"
@@ -1708,6 +1709,7 @@ static void SCR_DrawGUI (void *unused)
 		SCR_DrawDevStats (cbx); // johnfitz
 		SCR_DrawSpeed (cbx);
 		SCR_DrawFPS (cbx); // johnfitz
+		CL_Anim_DrawDebug (cbx); // animation graphs' states and weights, with animgraph_debug 1
 		SCR_DrawSpeeds (cbx);
 		SCR_DrawClock (cbx); // johnfitz
 		SCR_DrawEdictInfo (cbx);

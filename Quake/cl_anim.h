@@ -26,4 +26,28 @@ void PF_anim_stop (void);
 void PF_anim_layer (void);
 void PF_anim_length (void);
 
+/* Animation graphs (docs/animgraph.md): float animgraph_set (entity e, string graph), float animgraph_param (entity e,
+ * string name, float value), float animgraph_paramv (entity e, string name, vector value), float animgraph_paramid
+ * (entity e, string name, string id), float animgraph_get (entity e, string name), string animgraph_state (entity e,
+ * string machine), vector animgraph_rootmotion (entity e). */
+void PF_animgraph_set (void);
+void PF_animgraph_param (void);
+void PF_animgraph_paramv (void);
+void PF_animgraph_paramid (void);
+void PF_animgraph_get (void);
+void PF_animgraph_state (void);
+void PF_animgraph_rootmotion (void);
+
+/* the states and weights of each graph, on screen with animgraph_debug 1 (gl_screen.c) */
+struct cb_context_s;
+void CL_Anim_DrawDebug (struct cb_context_s *cbx);
+
+/* Graphs and the parameters game code set, in a saved game: lines "ag.g <entity> <graph>" and "ag.p <entity> <name>
+ * <x> <y> <z>"; a load gives each back (the token, and the text after it), applied once the level is in. */
+void CL_Anim_WriteSave (void (*write) (void *context, const char *line), void *context);
+void CL_Anim_ReadSave (const char *token, const char *line);
+
+/* root motion in drive mode moves entities on the server (sv_phys.c, once a server frame) */
+void CL_Anim_DriveServer (void);
+
 #endif

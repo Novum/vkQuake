@@ -483,6 +483,12 @@
     <ClCompile Include="..\..\Quake\cl_anim.c">
       <Filter>Client</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\animgraph.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\animgraph_compile.c">
+      <Filter>Main</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\snd_caption.c">
       <Filter>Sound</Filter>
     </ClCompile>
@@ -1520,6 +1526,9 @@
     </ClInclude>
     <ClInclude Include="..\..\Quake\cl_anim.h">
       <Filter>Client</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\animgraph.h">
+      <Filter>Main</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\lipsync_edit.h">
       <Filter>Sound</Filter>

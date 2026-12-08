@@ -610,6 +610,8 @@ srcs = [
     'Quake/snd_lipsync.c',
     'Quake/anim_pose.c',
     'Quake/mdxanim.c',
+    'Quake/animgraph.c',
+    'Quake/animgraph_compile.c',
     'Quake/cl_anim.c',
     'Quake/caption.c',
     'Quake/snd_caption.c',
@@ -1912,6 +1914,13 @@ test('Lip sync sidecars read, checked and sampled', lipsync_test)
 anim_test = executable('anim_test', ['tests/anim_test.c', 'Quake/mdxanim.c', 'Quake/anim_pose.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Animation clips read, checked and sampled; poses blended, masked and added', anim_test)
+# Animation graphs: the compiler, state machines, blends, sync and the tasks a pose is made by. See docs/animgraph.md.
+animgraph_sources = ['Quake/animgraph.c', 'Quake/animgraph_compile.c', 'Quake/mdxanim.c', 'Quake/anim_pose.c']
+animgraph_test = executable('animgraph_test', ['tests/animgraph_test.c'] + animgraph_sources,
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Animation graphs compiled, read, checked and run: transitions, sync, blendspaces and tasks', animgraph_test)
+animgraphc_tool = executable('animgraphc', ['Tools/animgraphc.c'] + animgraph_sources, include_directories : 'Quake',
+    dependencies : cc.find_library('m', required : false), install : true)
 test('Lip sync baked from a line, closed for M, B and P and read back by the engine', python,
     args : [files('tests/lipsync_tool_test.py'), lipsync_test])
 caption_test = executable('caption_test', ['tests/caption_test.c', 'Quake/caption.c'],

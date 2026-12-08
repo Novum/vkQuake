@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "q_ctype.h"
 #include "sv_dialogue.h"
 #include "sv_carry.h"
+#include "cl_anim.h"
 #include "sv_character.h"
 #include "json.h"
 #include <sys/stat.h>
@@ -2237,6 +2238,8 @@ static void Host_Savegame_f (void)
 	SV_Carry_WriteSave (Host_SaveDataLine, &save_data.trailer);
 	/* And the animations characters are in the middle of. */
 	SV_Character_WriteSave (Host_SaveDataLine, &save_data.trailer);
+	/* And the animation graphs characters play, with the parameters game code gave them: a load makes them anew. */
+	CL_Anim_WriteSave (Host_SaveDataLine, &save_data.trailer);
 
 	cmd = Fog_GetFogCommand (true);
 	if (cmd)
@@ -2652,6 +2655,8 @@ static void Host_Loadgame_f (void)
 					SV_Carry_ReadSave (ext);
 				else if (!strcmp (com_token, "chr.m"))
 					SV_Character_ReadSave (ext);
+				else if (!strcmp (com_token, "ag.g") || !strcmp (com_token, "ag.p"))
+					CL_Anim_ReadSave (com_token, ext);
 				else if (!strcmp (com_token, "fog") && fastload)
 				{
 					float d, r, g, b;
