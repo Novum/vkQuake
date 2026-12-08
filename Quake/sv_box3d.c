@@ -42,6 +42,15 @@ typedef struct
  * there, and does not go through what is between. */
 #define SV_B3_TELEPORT 128.0f
 
+/* Box3D's step is a fixed length of time, and a long one breaks it: a
+ * ragdoll's joints go past their limits and a crate is left behind a lift.
+ * A tick much longer than those before it is a hitch, and is stepped in
+ * slices, at most this many and no shorter than this. One about as long as
+ * they are is one step, however slowly the server runs. */
+#define SV_B3_STEP		 0.03f /* the shortest slice, in seconds */
+#define SV_B3_HITCH		 1.5f  /* how much longer than usual a frame is a hitch */
+#define SV_B3_STEPS_MOST  8
+
 static struct
 {
 	physb3_t		  *world;
@@ -54,6 +63,7 @@ static struct
 	int				   held; /* bodies others keep in it: ragdolls */
 	int				   game_props; /* -1 not yet asked: whether the game's own code has prop_movable */
 	float			   gravity;
+	float			   usual; /* how long a tick has been lately: what a hitch is longer than */
 	uint64_t		   ticks;
 	double			   tick_ms, total_ms;
 } sv_b3 = {.map = -1, .game_props = -1};
@@ -257,6 +267,13 @@ void SV_Box3D_Tick (double frametime)
 		SV_Box3D_Take (e, ent);
 	}
 	if (!sv_b3.loose && !sv_b3.held) return;
+	/* The time this tick moves Box3D by: what a mover is told to cover, and
+	 * what is stepped, a slice at a time. */
+	const float seconds = (float)q_min (frametime, 0.1);
+	const float usual = sv_b3.usual > 0 ? sv_b3.usual : seconds;
+	const float slice = q_max (usual * SV_B3_HITCH, SV_B3_STEP);
+	const int	steps = CLAMP (1, (int)ceilf (seconds / slice), SV_B3_STEPS_MOST);
+	sv_b3.usual = usual + (seconds - usual) * 0.05f;
 	/* What pushes them and what they are stopped by. */
 	for (int e = 1; e < qcvm->num_edicts; ++e)
 	{
@@ -280,14 +297,15 @@ void SV_Box3D_Tick (double frametime)
 			if (of->kind == SV_B3_NONE) of->body = -1;
 		}
 		else if (of->kind == SV_B3_MOVER || of->kind == SV_B3_BOX)
-			SV_Box3D_Follow (e, ent, frametime);
+			SV_Box3D_Follow (e, ent, seconds);
 	}
 	if (sv_gravity.value != sv_b3.gravity)
 	{
 		sv_b3.gravity = sv_gravity.value;
 		PhysB3_SetGravity (sv_b3.world, sv_b3.gravity);
 	}
-	PhysB3_Step (sv_b3.world, (float)q_min (frametime, 0.1));
+	for (int i = 0; i < steps; ++i)
+		PhysB3_Step (sv_b3.world, seconds / (float)steps);
 	/* The props go where their bodies are. */
 	const float lowest = qcvm->worldmodel->mins[2] - 1024;
 	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)

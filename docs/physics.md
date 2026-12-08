@@ -262,6 +262,12 @@ Nothing is made until a map has a prop in it.
   each tick. A crate lands on one and rests on its head. A box pushes props
   only up and down: one walked into is pushed by the rule below, not shoved
   aside at full speed. A player in noclip is not in it.
+- **The step.** Box3D's step is a fixed length of time, and a long one breaks
+  it: a ragdoll's joints go past their limits and a crate is left behind a
+  lift. A tick about as long as those before it is one step, however slowly
+  the server runs; one much longer is a hitch, and is stepped in a few slices
+  no shorter than 30 ms. A mover is told to be where it is by the end of the
+  same time.
 
 ### What a prop stops
 
