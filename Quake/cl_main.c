@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "ecs.h"
 #include "sv_ragdoll.h"
+#include "cl_anim.h"
 #include "net_sys.h"
 #include "net_defs.h"
 
@@ -317,6 +318,7 @@ void CL_ClearState (void)
 	// wipe the entire cl structure
 	CL_FreeState ();
 	CL_Automap_Clear ();
+	CL_Anim_Clear ();
 	V_ResetMotion ();
 
 	SZ_Clear (&cls.message);
@@ -1512,6 +1514,7 @@ int CL_ReadFromServer (void)
 	CL_RelinkEntities ();
 	needs_relink = false;
 	CL_UpdateTEnts ();
+	CL_Anim_Frame (); /* the poses of entities playing clips, before they are drawn */
 
 	// johnfitz -- devstats
 

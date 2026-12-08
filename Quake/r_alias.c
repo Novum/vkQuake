@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "editor_model_preview.h"
 #include "radiance_receiver_model.h"
 #include "mdx_morph.h"
+#include "cl_anim.h"
 
 extern cvar_t r_viewmodel_minlight; // how much of Quake's floor under the weapon's light is kept: none by default
 extern cvar_t r_viewmodel_eye_light; // the weapon in the hand lit at the eye
@@ -411,6 +412,9 @@ static void GL_DrawAliasFrame (
 		 * of the animation: this frame's, with the way back from the bind
 		 * pose after them, as a model's own buffer has it. */
 		const jointpose_t *body = paliashdr->skeleton ? CL_RagdollPose (e, paliashdr->numjoints) : NULL;
+		/* An entity playing animation clips is skinned the same way, with the joints its clips put it in
+		 * (cl_anim.c): in the model's space, as a pose of an animation is. */
+		if (!body && paliashdr->skeleton) body = CL_AnimPose (e, paliashdr->numjoints);
 		if (body)
 		{
 			VkDescriptorSet set;
@@ -881,18 +885,29 @@ void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int *aliaspolys)
 	vec3_t shadevector, lightcolor;
 	R_SetupAliasLighting (e, &shadevector, &lightcolor);
 
-	/* an .mdx whose entity is talking: its face shapes at the weights of its line (snd_lipsync.c) */
-	float  morph_local[128];
+	/* an .mdx whose entity is talking or playing a clip with face curves: its face shapes at the weights of its
+	 * clips (cl_anim.c), and over them its line's (snd_lipsync.c): a shape the line moves is the line's, as far
+	 * as the line has the face, so a clip that blinks and breathes goes on under a line that talks */
+	float  morph_local[128], lip_local[128], cover_local[128];
 	float *morph_weights = NULL;
 	if (paliashdr->mdx && paliashdr->mdx->nummorphs > 0 && e >= cl.entities && e < cl.entities + cl.num_entities)
 	{
 		const int count = paliashdr->mdx->nummorphs;
-		float	 *weights = count <= 128 ? morph_local : (float *)calloc ((size_t)count, sizeof (float));
+		const qboolean small = count <= 128;
+		float		  *weights = small ? morph_local : (float *)calloc ((size_t)count * 3, sizeof (float));
 		if (weights)
 		{
+			float *lip = small ? lip_local : weights + count, *cover = small ? cover_local : weights + 2 * count;
 			memset (weights, 0, sizeof (float) * (size_t)count);
-			if (Lipsync_MorphWeights ((int)(e - cl.entities), paliashdr->mdx, weights)) morph_weights = weights;
-			else if (weights != morph_local) free (weights);
+			memset (lip, 0, sizeof (float) * (size_t)count);
+			memset (cover, 0, sizeof (float) * (size_t)count);
+			const qboolean clip = CL_AnimMorphWeights (e, paliashdr->mdx, weights);
+			const qboolean line = Lipsync_MorphLayer ((int)(e - cl.entities), paliashdr->mdx, lip, cover);
+			if (line)
+				for (int m = 0; m < count; ++m)
+					weights[m] = weights[m] * (1.0f - cover[m]) + lip[m];
+			if (clip || line) morph_weights = weights;
+			else if (!small) free (weights);
 		}
 	}
 

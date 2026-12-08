@@ -126,6 +126,11 @@ The face is made on the CPU for the surfaces that have morphs, for each
 entity that is talking, each frame, and drawn by the GPU skinning as before;
 an entity that is not talking costs nothing.
 
+An [animation clip](mdxanim.md) playing on the entity (an idle's breathing and blinks) goes on under the line: where
+the line has a shape, the clip's is faded out by how much the line has the face, and the face goes back to the clip
+as the line lingers or is cut. Morphs are applied before skinning, so the mouth follows the head however the clip
+turns it.
+
 `float lipsync_length (string sample)` gives how long a sound's lip sync
 lasts, or 0 when it has none, for game code that waits for a line to be
 said. QuiverScript has it as it is.

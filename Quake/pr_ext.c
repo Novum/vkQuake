@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sv_dialogue.h"
 #include "sv_carry.h"
 #include "sv_character.h"
+#include "cl_anim.h"
 
 extern void PF_bprint (void);
 extern void PF_sprint (void);
@@ -5550,6 +5551,10 @@ static struct
 	{"dialogue_active",				PF_dialogue_active,				PF_NoCSQC,						0,		D("float(entity player)", "Whether the player is in a talk.")},
 	{"dialogue_end",				PF_dialogue_end,				PF_NoCSQC,						0,		D("void(entity player)", "Ends the talk the player is in, if any.")},
 	{"lipsync_length",				PF_lipsync_length,				PF_NoCSQC,						0,		D("float(string sample)", "How long the lip sync baked for a sound lasts, in seconds (sound/vo/foo.lipsync beside sound/vo/foo.wav), or 0 if it has none. A sound with one moves the face of the entity it is played on, when that entity's model is an .mdx with face shapes; game code that waits for a line to be said can wait this long.")},
+	{"anim_play",					PF_anim_play,					PF_NoCSQC,						0,		D("float(entity e, string clip, float blend)", "Plays an animation clip (an .mdxanim, as progs/gus_idle.mdxanim) on an entity whose model is an .mdx, crossfaded over blend seconds from what it played; over and over if the clip was made to loop. Its face curves go under the lip sync of what it says. Returns the clip's length in seconds, 0 if it could not be read. For now only where the game is played on this machine. See docs/mdxanim.md.")},
+	{"anim_stop",					PF_anim_stop,					PF_NoCSQC,						0,		D("void(entity e, float blend)", "Stops an entity's animation clips, going back to its model's own pose over blend seconds.")},
+	{"anim_layer",					PF_anim_layer,					PF_NoCSQC,						0,		D("float(entity e, string clip, string mask, float weight)", "Plays a clip over an entity's base clip, on the joints of a bone mask only (\"neck=0.5 head+\": a joint, + for its children, =w for a weight) at a weight from 0 to 1. \"\" for clip takes the layer off. Returns 1 if it plays.")},
+	{"anim_length",					PF_anim_length,					PF_NoCSQC,						0,		D("float(string clip)", "How long an animation clip lasts, in seconds, or 0 if it could not be read.")},
 	{"persist_get_f",				PF_persist_get_f,				PF_NoCSQC,						0,		D("float(string name, float otherwise)", "A number game code kept from the level before under this name, or the second argument if it kept none. For game code to call as it is loaded; QuiverScript writes the call for a 'persist' variable.")},
 	{"persist_get_v",				PF_persist_get_v,				PF_NoCSQC,						0,		"vector(string name, vector otherwise)"},
 	{"persist_get_s",				PF_persist_get_s,				PF_NoCSQC,						0,		"string(string name, string otherwise)"},

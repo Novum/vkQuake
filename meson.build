@@ -608,6 +608,9 @@ srcs = [
     'Quake/lipsync.c',
     'Quake/mdx_morph.c',
     'Quake/snd_lipsync.c',
+    'Quake/anim_pose.c',
+    'Quake/mdxanim.c',
+    'Quake/cl_anim.c',
     'Quake/caption.c',
     'Quake/snd_caption.c',
     'Quake/character_tint.c',
@@ -1905,6 +1908,10 @@ test('MDX models read, checked and morphed', mdx_test)
 lipsync_test = executable('lipsync_test', ['tests/lipsync_test.c', 'Quake/lipsync.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Lip sync sidecars read, checked and sampled', lipsync_test)
+# Animation clips and the poses they are sampled into: see docs/mdxanim.md.
+anim_test = executable('anim_test', ['tests/anim_test.c', 'Quake/mdxanim.c', 'Quake/anim_pose.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Animation clips read, checked and sampled; poses blended, masked and added', anim_test)
 test('Lip sync baked from a line, closed for M, B and P and read back by the engine', python,
     args : [files('tests/lipsync_tool_test.py'), lipsync_test])
 caption_test = executable('caption_test', ['tests/caption_test.c', 'Quake/caption.c'],

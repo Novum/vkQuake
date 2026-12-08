@@ -37,6 +37,9 @@ static const entity_t *ragdoll_entity;
 static const jointpose_t *ragdoll_joints;
 const jointpose_t *CL_RagdollPose (const entity_t *e, int numjoints)
 { (void)numjoints; return e == ragdoll_entity ? ragdoll_joints : NULL; }
+/* No entity here plays an animation clip. */
+const jointpose_t *CL_AnimPose (const entity_t *e, int numjoints)
+{ (void)e; (void)numjoints; return NULL; }
 void R_RotateForEntityScale (float m[16], vec3_t origin, vec3_t angles, float scale)
 {
 	(void)angles;for(unsigned a=0;a<3;++a)m[a*5]*=scale;

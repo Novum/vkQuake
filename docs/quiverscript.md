@@ -129,6 +129,8 @@ on door_opens {
 [characters.md](characters.md#in-a-game).
 `lipsync_length`, how long the lip sync of a voice line lasts, is in
 [lipsync.md](lipsync.md#in-the-game).
+`anim_play`, `anim_stop`, `anim_layer` and `anim_length`, animation clips on MDX models, are in
+[mdxanim.md](mdxanim.md#playing-a-clip).
 
 ## Between levels
 

@@ -474,6 +474,15 @@
     <ClCompile Include="..\..\Quake\snd_lipsync.c">
       <Filter>Sound</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\anim_pose.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\mdxanim.c">
+      <Filter>Main</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_anim.c">
+      <Filter>Client</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\snd_caption.c">
       <Filter>Sound</Filter>
     </ClCompile>
@@ -1502,6 +1511,15 @@
     </ClInclude>
     <ClInclude Include="..\..\Quake\faceposer.h">
       <Filter>Sound</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\anim_pose.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\mdxanim.h">
+      <Filter>Main</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\cl_anim.h">
+      <Filter>Client</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\lipsync_edit.h">
       <Filter>Sound</Filter>

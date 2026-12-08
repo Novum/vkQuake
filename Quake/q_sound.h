@@ -215,6 +215,8 @@ void	 Lipsync_SoundStopped (int entnum, int entchannel);
 void	 Lipsync_StopAll (void);
 void	 Lipsync_Frame (void);
 qboolean Lipsync_MorphWeights (int entnum, const struct mdx_model_s *mdx, float *weights);
+/* the same, and how far the line has each shape it moves (0 to 1), for an animation clip's face under it */
+qboolean Lipsync_MorphLayer (int entnum, const struct mdx_model_s *mdx, float *weights, float *cover);
 float	 Lipsync_Length (const char *sound);
 void	 PF_lipsync_length (void);
 
