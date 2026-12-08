@@ -139,6 +139,8 @@ said. QuiverScript has it as it is.
 | `lipsync_info` | Who is talking, and which sounds have lip sync. |
 | `lipsync_reload` | Reads the `.lipsync` files again, for lines baked again. |
 
+To edit a line's phonemes, words and curves on the face in the game, see docs/faceposer.md (`faceposer`).
+
 ## The file
 
 Little-endian, laid out as an [`.mdx`](mdx.md#the-file) is: sixteen bytes

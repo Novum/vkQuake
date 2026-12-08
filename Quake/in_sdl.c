@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "in_sdl.h"
 #include "editor_ui.h"
 #include "model_editor.h"
+#include "faceposer.h"
 
 static qboolean textmode;
 
@@ -432,7 +433,8 @@ extern cvar_t scr_fov;
 void IN_MouseMotion (float dx, float dy)
 {
 	/* The mouse does not turn the view while the editor has it, or while someone is talking to the player. */
-	if (EditorUI_IsActive () || ModelEditor_IsActive () || CL_Dialogue_Showing () || cls.state != ca_connected || cls.signon != SIGNONS || key_dest != key_game || CL_AngleLocked ())
+	if (EditorUI_IsActive () || ModelEditor_IsActive () || Faceposer_IsActive () || CL_Dialogue_Showing () || cls.state != ca_connected ||
+		cls.signon != SIGNONS || key_dest != key_game || CL_AngleLocked ())
 	{
 		total_dx = 0;
 		total_dy = 0;
@@ -973,8 +975,8 @@ void IN_UpdateInputMode (void)
 {
 	/* The editor has a free mouse while the game has the keys, and so does a talk: its replies can be pointed at. */
 	static qboolean editor_cursor = false;
-	const qboolean	talking = !EditorUI_IsActive () && !ModelEditor_IsActive () && CL_Dialogue_Showing ();
-	qboolean		want_editor_cursor = (EditorUI_IsActive () || ModelEditor_IsActive () || talking) && key_dest == key_game;
+	const qboolean	talking = !EditorUI_IsActive () && !ModelEditor_IsActive () && !Faceposer_IsActive () && CL_Dialogue_Showing ();
+	qboolean		want_editor_cursor = (EditorUI_IsActive () || ModelEditor_IsActive () || Faceposer_IsActive () || talking) && key_dest == key_game;
 	if (want_editor_cursor != editor_cursor)
 	{
 		editor_cursor = want_editor_cursor;

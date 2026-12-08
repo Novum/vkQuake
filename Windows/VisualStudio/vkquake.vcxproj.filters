@@ -480,6 +480,15 @@
     <ClCompile Include="..\..\Quake\caption.c">
       <Filter>Sound</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\faceposer.c">
+      <Filter>Sound</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\lipsync_edit.c">
+      <Filter>Sound</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\lipsync_mouth.c">
+      <Filter>Sound</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\cl_dialogue.c">
       <Filter>Server</Filter>
     </ClCompile>
@@ -1489,6 +1498,15 @@
       <Filter>Sound</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\caption.h">
+      <Filter>Sound</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\faceposer.h">
+      <Filter>Sound</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\lipsync_edit.h">
+      <Filter>Sound</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\lipsync_mouth.h">
       <Filter>Sound</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\mdx_morph.h">

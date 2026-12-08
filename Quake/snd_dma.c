@@ -912,6 +912,43 @@ unlock_mutex:
 	else if (caption == CAPTION_REPLACED) Caption_SoundStopped (entnum, entchannel);
 }
 
+float S_StartSoundAt (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation, float offset)
+{
+	float latency = 0.0f;
+	SDL_LockMutex (snd_mutex);
+	if (!sound_started || !sfx || nosound.value || !shm)
+		goto unlock_mutex;
+	latency = paintedtime > soundtime ? (float)(paintedtime - soundtime) / (float)shm->speed : 0.0f;
+	channel_t *target_chan = SND_PickChannel (entnum, entchannel);
+	if (!target_chan)
+		goto unlock_mutex;
+	memset (target_chan, 0, sizeof (*target_chan));
+	VectorCopy (origin, target_chan->origin);
+	target_chan->dist_mult = attenuation / sound_nominal_clip_dist;
+	target_chan->master_vol = (int)(fvol * 255);
+	target_chan->entnum = entnum;
+	target_chan->entchannel = entchannel;
+	SND_Spatialize (target_chan);
+	sfxcache_t *sc = S_LoadSound (sfx);
+	if (!sc)
+	{
+		target_chan->sfx = NULL;
+		goto unlock_mutex;
+	}
+	int skip = (int)(offset * (float)sc->speed);
+	if (skip < 0)
+		skip = 0;
+	if (skip >= sc->length)
+		skip = sc->length - 1;
+	target_chan->sfx = sfx;
+	target_chan->pos = skip;
+	target_chan->end = paintedtime + sc->length - skip;
+	snd_channel_began[target_chan - snd_channels] = 1;
+unlock_mutex:
+	SDL_UnlockMutex (snd_mutex);
+	return latency;
+}
+
 void S_StopSound (int entnum, int entchannel)
 {
 	int i;

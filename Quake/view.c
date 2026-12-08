@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sv_stance.h"
 #include "editor_ui.h"
 #include "model_editor.h"
+#include "faceposer.h"
 #include "view_motion.h"
 #include "view_spring.h"
 
@@ -1137,6 +1138,7 @@ void V_SetupFrame (void)
 			V_CalcIntermissionRefdef ();
 		else if (!cl.paused /* && (cl.maxclients > 1 || key_dest == key_game) */)
 			V_CalcRefdef ();
+		Faceposer_View ();
 	}
 }
 

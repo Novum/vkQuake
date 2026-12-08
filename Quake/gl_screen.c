@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cfgfile.h"
 #include "editor_ui.h"
 #include "model_editor.h"
+#include "faceposer.h"
 #include "sv_dialogue.h"
 
 #include <setjmp.h>
@@ -1639,6 +1640,15 @@ static void SCR_DrawGUI (void *unused)
 	if (ModelEditor_IsActive ())
 	{
 		ModelEditor_Draw (cbx);
+		if (key_dest == key_console)
+			SCR_DrawConsole (cbx);
+		if (key_dest == key_menu)
+			M_Draw (cbx);
+	}
+	else if (Faceposer_IsActive ())
+	{
+		/* over the world, which is drawn as ever: no status bar, crosshair or pause */
+		Faceposer_Draw (cbx);
 		if (key_dest == key_console)
 			SCR_DrawConsole (cbx);
 		if (key_dest == key_menu)

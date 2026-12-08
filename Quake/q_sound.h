@@ -94,6 +94,14 @@ void S_Startup (void);
 void S_Shutdown (void);
 void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation);
 void S_StaticSound (sfx_t *sfx, vec3_t origin, int vol, float attenuation);
+/* A sound started that far into it, for the Faceposer's playback: it tells no one (no lip sync, no captions). Returns
+ * how far ahead of the speakers the mixer was, in seconds: what is heard starts that much later. */
+float S_StartSoundAt (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation, float offset);
+/* The Faceposer's face (snd_lipsync.c): an entity's face from a lip sync at a time, over whatever it is saying; entnum
+ * 0 lets go. And the last line an entity said, or NULL. */
+struct lipsync_s;
+void		Lipsync_Preview (int entnum, const struct lipsync_s *ls, float seconds);
+const char *Lipsync_LastLine (int entnum);
 void S_StopSound (int entnum, int entchannel);
 void S_StopAllSounds (qboolean clear, qboolean keep_statics);
 void S_ClearBuffer (void);

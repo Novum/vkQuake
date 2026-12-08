@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "arch_def.h"
 #include "editor_ui.h"
 #include "model_editor.h"
+#include "faceposer.h"
 #include "editor_controls.h"
 #include "editor.h"
 
@@ -1113,6 +1114,18 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	if (key == K_F9 && key_dest == key_game && Editor_ToggleKey (down && !repeat))
 		return;
 
+	/* The Faceposer has the keys while it is up, over the game: all but those it gives back. */
+	if (Faceposer_IsActive () && key_dest == key_game)
+	{
+		if (!down && keybindings[key] && keybindings[key][0] == '+')
+		{
+			q_snprintf (cmd, sizeof (cmd), "-%s %i\n", keybindings[key] + 1, key);
+			Cbuf_AddText (cmd);
+		}
+		if (Faceposer_KeyEvent (key, down))
+			return;
+	}
+
 	/* The model editor is a screen of its own, and has the keys while it is up: all but those it gives back. */
 	if (ModelEditor_IsActive () && key_dest == key_game)
 	{
@@ -1282,6 +1295,15 @@ Called by the backend when the user has input a character.
 */
 void Char_Event (int key)
 {
+	if (Faceposer_IsActive () && key_dest == key_game)
+	{
+		if (key >= 32 && key <= 126 && Faceposer_WantsText ())
+		{
+			char text[2] = {(char)key, 0};
+			Faceposer_TextInput (text);
+		}
+		return;
+	}
 	if (ModelEditor_IsActive () && key_dest == key_game)
 	{
 		if (key >= 32 && key <= 126 && ModelEditor_WantsText ())
@@ -1352,6 +1374,8 @@ qboolean Key_TextEntry (void)
 	// cause SDL_StartTextInput.
 	if (m_is_quitting)
 		return false;
+	if (Faceposer_IsActive () && key_dest == key_game)
+		return Faceposer_WantsText ();
 	if (ModelEditor_IsActive () && key_dest == key_game)
 		return ModelEditor_WantsText ();
 	if (EditorUI_IsActive () && key_dest == key_game)
@@ -1403,7 +1427,7 @@ void Key_UpdateForDest (void)
 
 	if (cls.state == ca_dedicated)
 		return;
-	if ((EditorUI_IsActive () || ModelEditor_IsActive ()) && key_dest == key_game)
+	if ((EditorUI_IsActive () || ModelEditor_IsActive () || Faceposer_IsActive ()) && key_dest == key_game)
 	{
 		forced = false;
 		return;

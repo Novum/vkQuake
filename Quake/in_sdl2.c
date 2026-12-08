@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "in_sdl.h"
 #include "editor_ui.h"
 #include "model_editor.h"
+#include "faceposer.h"
 #include "editor_controls.h"
 
 #ifndef USE_SDL3
@@ -183,6 +184,12 @@ void IN_SendKeyEvents (void)
 			// SDL2 uses the local keyboard layout and handles modifiers
 			// (shift for uppercase, etc.) for us.
 			{
+				if (Faceposer_IsActive () && key_dest == key_game)
+				{
+					if (Faceposer_WantsText ())
+						Faceposer_TextInput (event.text.text);
+					break;
+				}
 				if (ModelEditor_IsActive () && key_dest == key_game)
 				{
 					if (ModelEditor_WantsText ()) ModelEditor_TextInput (event.text.text);
@@ -229,6 +236,12 @@ void IN_SendKeyEvents (void)
 				IN_ScaleMouseCoords ((float)event.button.x, (float)event.button.y, &x, &y);
 				Con_Mousemove (x, y);
 			}
+			if (Faceposer_IsActive () && key_dest == key_game)
+			{
+				int x, y;
+				IN_ScaleMouseCoords ((float)event.button.x, (float)event.button.y, &x, &y);
+				Faceposer_MouseAt (x, y);
+			}
 			Key_Event (buttonremap[event.button.button - 1], event.button.state == SDL_PRESSED);
 			break;
 
@@ -249,6 +262,12 @@ void IN_SendKeyEvents (void)
 		case SDL_MOUSEMOTION:
 			IN_SetGamepadInputActive (false);
 			IN_MouseMotion (event.motion.xrel, event.motion.yrel);
+			if (Faceposer_IsActive () && key_dest == key_game)
+			{
+				int x, y;
+				IN_ScaleMouseCoords ((float)event.motion.x, (float)event.motion.y, &x, &y);
+				Faceposer_MouseAt (x, y);
+			}
 			break;
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)

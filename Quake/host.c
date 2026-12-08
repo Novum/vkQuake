@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "tasks.h"
 #include "editor.h"
 #include "model_editor.h"
+#include "faceposer.h"
 #include "static_models_engine.h"
 #include "model_reload.h"
 #include <setjmp.h>
@@ -1269,6 +1270,7 @@ static void _Host_Frame (double time)
 	{
 		Editor_Frame ();
 		ModelEditor_Frame ();
+		Faceposer_Frame ();
 	}
 	if (host_framecount == 0)
 		SCR_EndStartupLoadingPlaque ();
@@ -1499,6 +1501,7 @@ void Host_Init (void)
 		CL_Init ();
 		Editor_Init ();
 		ModelEditor_Init ();
+		Faceposer_Init ();
 		Tests_Init ();
 	}
 

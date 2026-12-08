@@ -22,9 +22,12 @@ import numpy as np
 from . import __version__, align, audio, expressive, sidecar, visemes
 
 
-def _transcript(wav, text):
+def _transcript(wav, text, phones_from=None):
     if text is not None:
         return text
+    if phones_from:
+        given = sidecar.read(Path(phones_from).read_bytes())
+        return given.info.get("transcript") or " ".join(w for w, _, _ in given.words)
     for ext in (".txt", ".lab"):
         p = Path(wav).with_suffix(ext)
         if p.exists():
@@ -129,11 +132,22 @@ def bake(args):
     if len(args.wav) > 1 and args.caption is not None:
         raise SystemExit("--caption is for one line; several lines have their transcripts (--speaker and --color are for all)")
     cap, speaker, color = _caption_fields(args)
-    items = [(w, _transcript(w, args.text)) for w in args.wav]
+    items = [(w, _transcript(w, args.text, args.phones_from)) for w in args.wav]
     table = visemes.load_table(args.viseme_table) if args.viseme_table else None
     s = visemes.Settings(fps=args.fps, lead=args.lead, jaw=args.jaw, lip=args.lip, jali_range=args.jali_range)
     t0 = time.time()
-    alignments = align.align(items, args.aligner, log=log)
+    if args.phones_from:
+        # the words and phonemes of a .lipsync (the Faceposer's, edited), as they are: no aligning
+        if len(items) > 1:
+            raise SystemExit("--phones-from is for one line")
+        given = sidecar.read(Path(args.phones_from).read_bytes())
+        alignments = [align.Alignment(words=list(given.words), phones=list(given.phones), aligner="file")]
+        # and its caption, unless asked for another
+        cap = given.caption if cap is None else cap
+        speaker = given.speaker if speaker is None else speaker
+        color = given.color if color is None else color
+    else:
+        alignments = align.align(items, args.aligner, log=log)
     log(f"aligned {len(items)} line(s) with {alignments[0].aligner} in {time.time() - t0:.1f} s")
     a2f = expressive_layer(args, log) if args.expressive != "none" else None
     proc = expressive.Procedural(strength=args.procedural_strength, seed=args.seed) if args.expressive != "none" else None
@@ -157,8 +171,15 @@ def bake(args):
                              words=[(w, a, b) for w, a, b in al.words], phones=[(p, a, b) for p, a, b in al.phones],
                              info={"tool": f"quiver_lipsync {__version__}", "aligner": al.aligner,
                                    "expressive": (a2f.name + "+" if a2f else "") + ("procedural" if proc else "none"),
-                                   "transcript": " ".join(text.split())},
+                                   "transcript": " ".join(text.split()),
+                                   # how the mouth was made, so that the Faceposer makes it again the same way
+                                   "lead": f"{s.lead:g}", "pause": f"{s.pause:g}", "jaw": f"{s.jaw:g}", "lip": f"{s.lip:g}",
+                                   "jali_range": f"{s.jali_range:g}"},
                              caption=" ".join(cap.split()) if cap is not None else None, speaker=speaker or "", color=color)
+        if args.emotion:
+            ls.info["emotion"] = args.emotion
+        if args.viseme_table:
+            ls.info["viseme_table"] = Path(args.viseme_table).name
         for name, v in final.items():
             keys = sidecar.reduce_curve(v, args.tolerance)
             if keys:
@@ -228,6 +249,7 @@ def main(argv=None):
     b.add_argument("--color", help="the speaker's caption colour: #rrggbb, or red green blue (default: one picked from the name)")
     b.add_argument("--caption", help="the words of the caption, if not the transcript (empty: no caption)")
     b.add_argument("--dense-json", action="store_true", help="also write LINE.dense.json with every layer per frame")
+    b.add_argument("--phones-from", help="take the words and phonemes of this .lipsync rather than aligning (a line edited in the Faceposer)")
     b.add_argument("-q", "--quiet", action="store_true")
     b.set_defaults(func=bake)
     c = sub.add_parser("caption", help="set the caption of a .lipsync, or make captions for a sound without a face")

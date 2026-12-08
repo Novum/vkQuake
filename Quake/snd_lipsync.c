@@ -45,6 +45,50 @@ typedef struct
 } voice_t;
 static voice_t voices[LIPSYNC_VOICES];
 
+/* The Faceposer's face, over whatever the entity is saying (faceposer.c). */
+static struct
+{
+	int				 entnum;
+	const lipsync_t *ls;
+	float			 seconds;
+} preview;
+
+/* The last line each entity started, for `faceposer` with no sound given. */
+#define LIPSYNC_LAST 64
+static struct
+{
+	int	 entnum;
+	char sound[MAX_QPATH];
+} last_lines[LIPSYNC_LAST];
+static int last_next;
+
+void Lipsync_Preview (int entnum, const struct lipsync_s *ls, float seconds)
+{
+	preview.entnum = ls ? entnum : 0;
+	preview.ls = ls;
+	preview.seconds = seconds;
+}
+
+const char *Lipsync_LastLine (int entnum)
+{
+	for (int i = 0; i < LIPSYNC_LAST; ++i)
+		if (last_lines[i].entnum == entnum && last_lines[i].sound[0])
+			return last_lines[i].sound;
+	return NULL;
+}
+
+static void Lipsync_NoteLine (int entnum, const char *sound)
+{
+	int at = -1;
+	for (int i = 0; i < LIPSYNC_LAST && at < 0; ++i)
+		if (last_lines[i].entnum == entnum)
+			at = i;
+	if (at < 0)
+		at = last_next, last_next = (last_next + 1) % LIPSYNC_LAST;
+	last_lines[at].entnum = entnum;
+	q_strlcpy (last_lines[at].sound, sound, sizeof (last_lines[at].sound));
+}
+
 static lipsync_t *Lipsync_Load (const char *sound)
 {
 	for (int i = 0; i < cache_count; ++i)
@@ -110,6 +154,7 @@ void Lipsync_SoundStarted (int entnum, int entchannel, const char *sound, float 
 		if (v && entchannel != 0 && v->entchannel == entchannel && !v->stop) v->stop = realtime;
 		return;
 	}
+	Lipsync_NoteLine (entnum, sound);
 	if (!v)
 	{
 		double oldest = DBL_MAX;
@@ -155,7 +200,23 @@ static void Lipsync_Reload_f (void)
  * entity is not talking. */
 qboolean Lipsync_MorphWeights (int entnum, const mdx_model_t *mdx, float *weights)
 {
-	if (!r_lipsync.value || !mdx || !mdx->nummorphs) return false;
+	if (!mdx || !mdx->nummorphs)
+		return false;
+	if (preview.ls && preview.entnum == entnum)
+	{
+		int	 local[256];
+		int *map = preview.ls->numcurves <= 256 ? local : (int *)malloc (sizeof (int) * (size_t)preview.ls->numcurves);
+		if (!map)
+			return false;
+		const int bound = Lipsync_Bind (preview.ls, (const char (*)[LIPSYNC_NAME])mdx->morph_names, mdx->nummorphs, map);
+		if (bound)
+			Lipsync_AddWeights (preview.ls, map, preview.seconds, 1.0f, weights);
+		if (map != local)
+			free (map);
+		return bound > 0;
+	}
+	if (!r_lipsync.value)
+		return false;
 	const voice_t *v = Lipsync_Voice (entnum);
 	if (!v) return false;
 	const double t = realtime - v->start + r_lipsync_offset.value;
