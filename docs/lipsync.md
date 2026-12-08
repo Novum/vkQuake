@@ -138,7 +138,7 @@ said. QuiverScript has it as it is.
 | Console | What |
 | --- | --- |
 | `r_lipsync 0` | No lip sync (1 by default). |
-| `r_lipsync_scale` | Every weight times this (1). |
+| `r_lipsync_scale` | Every weight times this (1), not clamped; the Faceposer's face too. |
 | `r_lipsync_offset` | Seconds the face is ahead of the sound (0); for a sound device that is late. |
 | `lipsync_play 12 vo/ada_hello.wav` | Plays a sound from entity 12 on its voice channel, to see its face. |
 | `lipsync_info` | Who is talking, and which sounds have lip sync. |

@@ -108,6 +108,11 @@ newer bake lose nothing. `python -m quiver_lipsync show` reads it.
 | `fp_panel` | how much of the screen the panel has (0.5) |
 | `fp_camera`, `fp_cam_dist` | the view on the face when opened (1), how far (40) |
 | `fp_python`, `fp_tools`, `fp_bake_args` | for re-baking, above |
+| `r_lipsync_scale` | multiplies the face's weights, in the Faceposer as in the game (1) |
+
+The face in the view is drawn with the line's weights times `r_lipsync_scale`, as a line played in the game is
+(docs/lipsync.md); there is no clamping of the scale in either. The lanes show the curves as the file has them, and
+saving writes them unscaled, so the scale is never baked into a `.lipsync`.
 
 ## Not there yet
 
