@@ -1,6 +1,7 @@
 /* Source-map editor with perspective and orthographic viewports. */
 #include "quakedef.h"
 #include "editor_ui.h"
+#include "editor_node_inspector.h"
 #include "editor_controls.h"
 #include "editor_actions.h"
 #include "editor_dialogs.h"
@@ -2567,6 +2568,7 @@ void EditorUI_GetInfo (char *out, size_t size)
 void EditorUI_Draw (cb_context_t *cbx)
 {
 	if (!ui.active) return;
+	EditorNodeInspector_Draw ();
 	EditorUI_RefreshShownSelection ();
 	EditorUI_PreparePortalEdges ();
 	if (ui.perspective) { Editor3D_Draw (cbx); EditorUI_DrawGizmo (cbx); EditorControls_Draw (cbx); return; }

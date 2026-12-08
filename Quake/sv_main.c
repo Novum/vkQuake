@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sv_carry.h"
 #include "sv_character.h"
 #include "sv_stance.h"
+#include "sv_node_loader.h"
 
 server_t		sv;
 server_static_t svs;
@@ -3945,6 +3946,7 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	SV_Carry_LevelBegins (restoring);
 	SV_ECS_ProgsLoaded ();
 	ED_LoadFromFile (qcvm->worldmodel->entities);
+	if (!restoring) SV_NodeLoader_TryLoadMap ();
 	if (SV_ECSStressMap ())
 	{
 		ED_ECSReconcile ();
