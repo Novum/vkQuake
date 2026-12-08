@@ -620,6 +620,31 @@ class ExportIntegrationTests(unittest.TestCase):
         links.new(noise.outputs["Color"], shader.inputs["Base Color"])
         self.assert_cancelled("procedural")
 
+    def test_principled_subsurface_exports_its_colour_and_radius(self):
+        """Subsurface Weight brings the base colour and the radius with it:
+        the longest path is the radius and the rest are shares of it, so red
+        comes out furthest when the artist says so."""
+        material = bpy.data.materials.new("Skin")
+        material.use_nodes = True
+        shader = material.node_tree.nodes.get("Principled BSDF")
+        shader.inputs["Subsurface Weight"].default_value = .8
+        shader.inputs["Base Color"].default_value = (.9, .4, .3, 1)
+        shader.inputs["Subsurface Radius"].default_value = (1.0, .25, .1)
+        shader.inputs["Subsurface Scale"].default_value = .5
+        shader.inputs["Subsurface Anisotropy"].default_value = .4
+        obj = create_mesh("Skin block", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)], material)
+        select_only(obj)
+
+        path, (_, surfaces) = self.export("skin")
+        stem = PurePosixPath(surfaces[0]["shader"]).name
+        lines = [line for line in (self.directory / f"{stem}_00_00.openpbr").read_text().splitlines()
+                 if not line.startswith("//")]
+        self.assertIn("subsurface_weight 0.8", lines)
+        self.assertIn("subsurface_color 0.9 0.4 0.3", lines)
+        self.assertIn("subsurface_radius 0.5", lines)
+        self.assertIn("subsurface_radius_scale 1 0.25 0.1", lines)
+        self.assertIn("subsurface_scatter_anisotropy 0.4", lines)
+
     def test_emission_image_takes_a_colour_factor_and_a_strength(self):
         """An emission image times a constant colour, at a constant strength, is
         written as the glow without baking; what is brighter than white is cut off."""

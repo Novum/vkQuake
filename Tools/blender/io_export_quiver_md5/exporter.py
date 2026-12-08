@@ -411,6 +411,7 @@ _OPENPBR_DEFAULTS = {
     'coat_weight': 0.0, 'coat_roughness': 0.0, 'coat_ior': 1.6, 'coat_color': (1.0, 1.0, 1.0),
     'fuzz_weight': 0.0, 'fuzz_roughness': 0.5, 'fuzz_color': (1.0, 1.0, 1.0),
     'subsurface_weight': 0.0, 'transmission_weight': 0.0, 'normal_scale': 1.0,
+    'subsurface_radius': 1.0, 'subsurface_radius_scale': (1.0, 0.5, 0.25), 'subsurface_scatter_anisotropy': 0.0,
 }
 
 
@@ -456,6 +457,14 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
         return float(socket.default_value)
 
     def color(name):
+        socket = shader.inputs.get(name)
+        if socket is None or not hasattr(socket.default_value, '__len__'):
+            return None
+        if socket.is_linked:
+            ignored.append(name)
+        return tuple(float(v) for v in socket.default_value[:3])
+
+    def vector(name):
         socket = shader.inputs.get(name)
         if socket is None or not hasattr(socket.default_value, '__len__'):
             return None
@@ -509,6 +518,20 @@ def _material_openpbr(material, uv_name, uv, shader_stem, warnings, maps=True):
         params += [('thin_film_weight', 1.0), ('thin_film_thickness', thickness / 1000.0)]
         emit('thin_film_ior', scalar('Thin Film IOR'))
     emit('subsurface_weight', scalar('Subsurface Weight'))
+    if scalar('Subsurface Weight', 0.0) > 0:
+        # Light scattered below the surface takes the base colour and travels
+        # the radius its scale gives it. Blender's radius is a distance per
+        # colour in metres; the longest is the radius and the rest are its
+        # share of it, so red comes out furthest when the artist says so.
+        emit('subsurface_color', color('Base Color'))
+        radius, scale = vector('Subsurface Radius'), scalar('Subsurface Scale', 0.1)
+        if radius and scale is not None:
+            lengths = [max(v * scale, 0.0) for v in radius]
+            longest = max(lengths)
+            if longest > 0:
+                emit('subsurface_radius', longest)
+                emit('subsurface_radius_scale', tuple(v / longest for v in lengths))
+        emit('subsurface_scatter_anisotropy', scalar('Subsurface Anisotropy'))
     emit('transmission_weight', scalar('Transmission Weight'))
     if not material.quiver_md5.casts_shadow:
         lines.append('casts_shadow 0')

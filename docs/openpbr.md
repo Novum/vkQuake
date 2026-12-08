@@ -184,7 +184,7 @@ normal map, and roughness and metalness packed into an `orm_map`.
 | Fuzz | Zeltner sheen lobe |
 | Thin film | Belcour-Barla Airy reflectance on the base specular lobes |
 | Emission | Added unshadowed, attenuated by the coat |
-| Subsurface | Replaced by a diffuse lobe of `subsurface_color` |
+| Subsurface, `subsurface_weight`, `subsurface_color`, `subsurface_radius` and its scale, `subsurface_scatter_anisotropy` | Diffuse light that scatters below the surface: it bleeds past the terminator, and half of it leaves the far side; see below |
 | Transmission, `transmission_weight`, `transmission_color` and `transmission_scatter_anisotropy` | A thin sheet that scatters what enters it; see below |
 | Parallax occlusion and self-shadowing | Height in the packed ORM alpha, `height_scale` and `r_openpbr_parallax_steps`; the same field shadows each direct light |
 | Dispersion, transmission depth and `transmission_scatter`, `geometry_opacity`, `geometry_thin_walled` | Parsed, not rendered |
@@ -193,6 +193,48 @@ Layers combine by albedo scaling at the view direction, as in the MaterialX
 reference graph. `tests/openpbr_furnace_gpu_test.c` integrates the lobes over
 the hemisphere: white materials return what they receive within a few percent,
 and no tested material returns more.
+
+### Subsurface
+
+`subsurface_weight` is the share of a surface's dielectric base whose diffuse
+light goes below the surface, scatters there and comes out again. It is drawn
+as two things:
+
+- **A softened terminator.** That share of the diffuse takes a cosine widened
+  by the scatter, so its light fades out past the geometric terminator instead
+  of ending at it. The widened lobe reflects exactly its albedo over the lit
+  hemisphere, so the softening costs no energy and an ordinary surface is
+  unchanged.
+- **Light out of the far side.** Half of what scatters crosses and leaves the
+  far side, and the front gives that share up colour by colour. Light from
+  behind a thin model therefore comes out of the near side: a hand in front of
+  a lamp glows along its edge. The share is also what light crosses in the
+  receivers' shadows, so a backlit hand lays warm light on the wall. The
+  surface's own texture colours the glow, as it colours what crosses a sheet:
+  a flat colour laid over the picture washed it out. The share the front gives
+  up is scaled by how much of the far side light can cross — most at a grazing
+  angle, where the path through a solid is short — so a solid surface glows at
+  its rim and keeps its texture in the middle rather than lifting evenly. Only
+  a `geometry_thin_walled` surface is lit on both sides by the receivers; a
+  solid shell lit on both sides would simply be lit twice, so its glow comes
+  from the ambient fill alone.
+
+`subsurface_color` is the colour of what scatters, `subsurface_radius` scales
+how far it travels, and `subsurface_radius_scale` is that distance per colour.
+The defaults, `1` and `1 0.5 0.25`, give red the longest path and blue the
+shortest, as skin has: backlit skin glows red at its edges.
+`subsurface_scatter_anisotropy` (default `0`) makes the scatter forward-peaked,
+which softens the terminator further: `1` is the softest, `-1` the hardest.
+
+What is approximate:
+
+- There is no volume: a surface is a sheet whatever the object's thickness, so
+  a thick limb glows across as readily as a thin one.
+- The radius gives the glow its colour and the terminator its width; it is not
+  yet a distance that light is attenuated over, and nothing is diffused across
+  the surface from one point to another.
+- Like transmission, the far side's ambient light is taken to equal the near
+  side's.
 
 ### Transmission
 
@@ -247,8 +289,9 @@ What is approximate:
   counted there by how bright `transmission_color` is, not by its colour.
 - A blended surface keeps the legacy shading.
 
-Changing whether a material transmits at all (from or to weight 0) rebuilds the
-lighting scene, a short hitch; changing its amount or colour does not.
+Changing whether a material transmits at all (from or to weight 0, or its
+subsurface weight from or to 0) rebuilds the lighting scene, a short hitch;
+changing its amount or colour does not.
 
 ### Lighting approximations
 

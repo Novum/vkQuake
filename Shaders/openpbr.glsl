@@ -16,8 +16,14 @@
  * OpenPBRSurface.transmission, the response to light arriving there.
  * transmission_scatter_anisotropy moves the split: 1 for all of it across,
  * -1 for all of it back. Nothing is refracted and nothing behind the surface
- * shows through it. Not modelled: dispersion and volume absorption;
- * subsurface is replaced by a diffuse lobe of subsurface_color.
+ * shows through it.
+ *
+ * Subsurface: subsurface_weight is the share of the dielectric base whose
+ * diffuse light scatters below the surface. Part of it bleeds past the
+ * terminator, by sss_wrap; half of it crosses and leaves the far side, where
+ * it is OpenPBRSurface.subsurface, tinted by subsurface_color and its radius.
+ * Not modelled: dispersion, volume absorption and the paths light takes
+ * inside a solid; a surface is a sheet whatever its thickness.
  */
 #ifndef QUIVER_OPENPBR_GLSL
 #define QUIVER_OPENPBR_GLSL
@@ -41,6 +47,8 @@ struct OpenPBRParams
 	float specular_weight; vec3 specular_color;
 	float specular_roughness, specular_ior, specular_roughness_anisotropy;
 	float subsurface_weight; vec3 subsurface_color;
+	float subsurface_radius; vec3 subsurface_radius_scale; float subsurface_scatter_anisotropy;
+	float geometry_thin_walled;
 	float transmission_weight; vec3 transmission_color; float transmission_scatter_anisotropy;
 	float coat_weight; vec3 coat_color;
 	float coat_roughness, coat_roughness_anisotropy, coat_ior, coat_darkening;
@@ -57,6 +65,7 @@ struct OpenPBRSurface
 	float NdotV, NcdotV;
 	vec3 diffuse_color;       /* albedo of the dielectric's base: what is opaque of it, and what a sheet scatters back */
 	float diffuse_roughness;
+	float sss_wrap;           /* the share of the diffuse that scatters below the surface, and how far it bleeds past the terminator */
 	float metalness;
 	vec3 metal_f0, metal_f82; float metal_weight;
 	float eta;                /* dielectric IOR after specular_weight and coat */
@@ -75,6 +84,7 @@ struct OpenPBRSurface
 	vec3 ambient_diffuse, ambient_specular;
 	/* Response to light arriving on the far side, as irradiance / PI. */
 	vec3 transmission;
+	vec3 subsurface;          /* the same for light that scattered below the surface and came out its far side */
 };
 
 float OPBR_Sqr (float x) { return x * x; }
@@ -297,6 +307,27 @@ OpenPBRSurface OpenPBR_Prepare (OpenPBRParams p, vec3 N, vec3 Nc, vec3 T, vec3 V
 	float crossing = transmitted * (0.5 + 0.5 * clamp (p.transmission_scatter_anisotropy, -1.0, 1.0));
 	s.diffuse_color = mix (base, clamp (p.subsurface_color, 0.0, 1.0), clamp (p.subsurface_weight, 0.0, 1.0)) * (1.0 - transmitted) +
 		clamp (p.transmission_color, 0.0, 1.0) * (transmitted - crossing);
+	/* Subsurface scattering: part of the base's diffuse light goes below the
+	 * surface, scatters there and comes out again, softened, and part of it
+	 * out of the far side. The radius and its colour say how far each colour
+	 * travels: a long red path and a short blue one, as skin has, bleeds red
+	 * through. Half of what scatters crosses and half comes back, as a sheet's
+	 * does, and the front gives up what crosses so the two sides still add up
+	 * to what arrived. The anisotropy says how forward it scatters, which
+	 * widens the bleed past the terminator. */
+	float sss = clamp (p.subsurface_weight, 0.0, 1.0) * (1.0 - transmitted) * (1.0 - metal);
+	vec3  sss_tint = clamp (p.subsurface_color, 0.0, 1.0) * clamp (clamp (p.subsurface_radius_scale, 0.0, 1.0) * max (p.subsurface_radius, 0.0), 0.0, 1.0);
+	/* Light that crossed a solid comes out mostly near its silhouette, where
+	 * the path through it is short; a thin-walled sheet has no such path and
+	 * glows evenly. Both sides take the same share, so what the front gives up
+	 * is what the far side returns, and a solid's middle keeps its albedo
+	 * instead of going grey for a glow it never gets. */
+	const float thin = clamp (p.geometry_thin_walled, 0.0, 1.0);
+	const float edge = mix (1.0 - s.NdotV, 1.0, thin);
+	/* What crosses is taken off the front, colour by colour, so the two sides
+	 * add back up to the material's albedo. */
+	s.diffuse_color = max (s.diffuse_color - 0.5 * sss * sss_tint * edge, 0.0);
+	s.sss_wrap = sss * mix (0.35, 0.9, 0.5 + 0.5 * clamp (p.subsurface_scatter_anisotropy, -1.0, 1.0));
 	s.diffuse_roughness = clamp (p.base_diffuse_roughness, 0.0, 1.0);
 	s.metal_f0 = base; s.metal_f82 = clamp (p.specular_color, 0.0, 1.0);
 	s.metal_weight = clamp (p.specular_weight, 0.0, 1.0);
@@ -360,6 +391,7 @@ OpenPBRSurface OpenPBR_Prepare (OpenPBRParams p, vec3 N, vec3 Nc, vec3 T, vec3 V
 		vec3 (coat * coatAlbedo) * s.under_fuzz + s.fuzz;
 	/* What the specular lobe, the coat and the fuzz let in also comes out. */
 	s.transmission = clamp (p.transmission_color, 0.0, 1.0) * crossing * s.under_specular * (1.0 - metal) * below;
+	s.subsurface = sss_tint * (0.5 * sss) * s.under_specular * (1.0 - metal) * below * edge;
 
 	vec3 emission = max (p.emission_color, vec3 (0.0)) * max (p.emission_luminance, 0.0);
 	float grazing = OPBR_Pow5 (1.0 - s.NcdotV);
@@ -376,15 +408,21 @@ void OpenPBR_EvaluateLight (OpenPBRSurface s, vec3 L, bool lambertCosine, out ve
 	diffuse = vec3 (0.0); specular = vec3 (0.0);
 	float NdotL = dot (s.N, L);
 	vec3 below = s.under_coat * s.under_fuzz;
-	if (NdotL > 0.0)
+	/* A subsurface material's light bleeds a little past the terminator: that
+	 * share of the diffuse takes a cosine widened by the scatter, normalised
+	 * so the lit hemisphere still reflects exactly the albedo. */
+	float wrapCos = s.sss_wrap > 0.0 ? max ((NdotL + s.sss_wrap) / (1.0 + 2.0 * s.sss_wrap), 0.0) : 0.0;
+	float diffuseCos = lambertCosine ? mix (max (NdotL, 0.0), wrapCos, s.sss_wrap) : 1.0;
+	if (s.metalness < 1.0 && diffuseCos > 0.0)
 	{
 		float LdotV = dot (L, s.V);
-		if (s.metalness < 1.0)
-		{
-			vec3 d = OPBR_Diffuse (s.NdotV, NdotL, LdotV, s.diffuse_roughness, s.diffuse_color,
-				s.diffuse_roughness > 0.0 ? OPBR_FujiiAlbedo (s.NdotV, s.diffuse_roughness) : 1.0);
-			diffuse = d * s.under_specular * below * ((1.0 - s.metalness) * (lambertCosine ? NdotL : 1.0));
-		}
+		vec3 d = OPBR_Diffuse (s.NdotV, max (NdotL, 1e-4), LdotV, s.diffuse_roughness, s.diffuse_color,
+			s.diffuse_roughness > 0.0 ? OPBR_FujiiAlbedo (s.NdotV, s.diffuse_roughness) : 1.0);
+		vec3 brdf = mix (d, s.diffuse_color, s.sss_wrap);
+		diffuse = brdf * s.under_specular * below * ((1.0 - s.metalness) * diffuseCos);
+	}
+	if (NdotL > 0.0)
+	{
 		vec3 H = normalize (L + s.V);
 		float VdotH = clamp (dot (s.V, H), 0.0, 1.0);
 		vec3 Ht = vec3 (dot (H, s.T), dot (H, s.B), dot (H, s.N));

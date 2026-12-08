@@ -162,8 +162,13 @@ vec3 OpenPBR_HeightNormal (vec2 uv)
 	const float dv = (textureGrad (openpbr_orm_map, uv + vec2 (0.0, stepUV), dx, dy).a - h) / stepUV;
 	return normalize (vec3 (-du * scale * openpbr.shading.y, -dv * scale * openpbr.shading.y, 1.0));
 }
-/* The material's receivers are lit on both sides. */
-bool OpenPBR_Transmissive () { return OpenPBR_Enabled () && openpbr.transmission.a > 0.0; }
+/* The material's receivers are lit on both sides: a sheet lets light through,
+ * and so does a surface that scatters it below itself if it is thin walled. A
+ * solid shell lit on both sides would simply be lit twice. */
+bool OpenPBR_Transmissive ()
+{
+	return OpenPBR_Enabled () && (openpbr.transmission.a > 0.0 || (openpbr.subsurface.a > 0.0 && openpbr.reserved[2].y > 0.5));
+}
 
 /* Mirrors RC_EvaluateOneLight without its visibility rays; keep them in step.
  * radiance: colour * intensity * attenuation * gain, without any cosine.
@@ -276,7 +281,12 @@ vec3 OpenPBR_ShadeAtRecord (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec
 	p.specular_weight = openpbr.base_specular.z; p.specular_roughness = openpbr.base_specular.w;
 	p.specular_color = openpbr.specular_color_ior.rgb; p.specular_ior = openpbr.specular_color_ior.a;
 	p.specular_roughness_anisotropy = openpbr.shading.x;
-	p.subsurface_color = openpbr.subsurface.rgb; p.subsurface_weight = openpbr.subsurface.a;
+	/* As the sheet's does, the texture colours what scatters below the
+	 * surface: a flat colour would lay the glow over the picture and wash it
+	 * out, brightest where the surface should be its own colour. */
+	p.subsurface_color = texel * openpbr.subsurface.rgb; p.subsurface_weight = openpbr.subsurface.a;
+	p.subsurface_radius = openpbr.reserved[1].x; p.subsurface_radius_scale = openpbr.reserved[1].yzw;
+	p.subsurface_scatter_anisotropy = openpbr.reserved[2].x; p.geometry_thin_walled = openpbr.reserved[2].y;
 	/* The texture colours what crosses the surface as it colours what it reflects. */
 	p.transmission_color = texel * openpbr.transmission.rgb; p.transmission_weight = openpbr.transmission.a;
 	p.transmission_scatter_anisotropy = openpbr.transmission_scatter.x;
@@ -419,7 +429,7 @@ vec3 OpenPBR_ShadeAtRecord (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec
 	 * visibility the receivers found for it. */
 	vec3 lambertKnown = vec3 (0.0), heightKnown = vec3 (0.0), diffuseKnown = vec3 (0.0), behindKnown = vec3 (0.0);
 	vec3 receiverSpecularKnown = vec3 (0.0);
-	twoSided = twoSided && p.transmission_weight > 0.0;
+	twoSided = twoSided && (p.transmission_weight > 0.0 || (p.subsurface_weight > 0.0 && openpbr.reserved[2].y > 0.5));
 	vec3 cellFloat = floor ((lit_at - rcLighting.grid_origin.xyz) * rcLighting.grid_inv_cell_size.xyz);
 	bool useGrid = (rcLighting.counts.w & 1u) != 0u && all (greaterThanEqual (cellFloat, vec3 (0.0))) &&
 		all (lessThan (cellFloat, vec3 (rcLighting.grid_dimensions.xyz)));
@@ -622,7 +632,7 @@ vec3 OpenPBR_ShadeAtRecord (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec
 	specular *= heightVisibility;
 	receiverSpecular *= heightVisibility;
 	vec3 color = front * response + (specular + receiverSpecular * visibility) * specular_gain +
-		max (back, vec3 (0.0)) * s.transmission;
+		max (back, vec3 (0.0)) * (s.transmission + s.subsurface);
 	/* The far side's ambient light is taken to equal this side's. */
 	/* Ambient specular looks along the reflection direction into the
 	 * radiance probes rather than at the diffuse irradiance: a lamp's light
@@ -658,7 +668,7 @@ vec3 OpenPBR_ShadeAtRecord (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec
 	 * where the direct light is most occluded, and scales with the material's
 	 * ambient response so it does not add light to a black surface. */
 	const float radianceFill = 1.0 + heightShadow * max (openpbr.reserved[0][3], 0.0);
-	color += occlusion * radianceFill * (max (ambient, vec3 (0.0)) * (s.ambient_diffuse + s.transmission) +
+	color += occlusion * radianceFill * (max (ambient, vec3 (0.0)) * (s.ambient_diffuse + s.transmission + s.subsurface) +
 		(reflected + ray_reflection) * s.ambient_specular * max (openpbr.shading.w, 0.0) * (reflection_gain > 0.0 ? reflection_gain : 1.0) * specular_gain);
 	return max (color, vec3 (0.0)) + s.emission;
 }

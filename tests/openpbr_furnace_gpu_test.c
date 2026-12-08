@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #define OK(x) assert ((x) == VK_SUCCESS)
-enum { CASES = 15, VIEWS = 3, BYTES = 2 * CASES * VIEWS * 16 }; /* lobes, then what crosses the surface */
+/* lobes, then what crosses the surface, then light past the terminator, then
+ * the painted model: PIC_W by PIC_H pixels */
+enum { CASES = 17, VIEWS = 3, PIC_W = 128, PIC_H = 96, BYTES = (3 * CASES * VIEWS + PIC_W * PIC_H) * 16 };
 static void check (bool condition, const char *what, int material, int view, bool *passed)
 {
 	if (condition) return;
@@ -107,7 +109,8 @@ int main (int argc, char **argv)
 	float (*v)[4];
 	OK (vkMapMemory (dev, mem, 0, BYTES, 0, (void **)&v));
 	static const char *const names[CASES] = {"lambert", "plastic", "metal", "rough diffuse", "coated plastic", "fuzz", "dielectric specular",
-		"thin-film metal", "anisotropic specular", "all layers", "half transmissive", "transmissive", "transmissive metal", "sheet, all across", "sheet, all back"};
+		"thin-film metal", "anisotropic specular", "all layers", "half transmissive", "transmissive", "transmissive metal", "sheet, all across", "sheet, all back",
+		"subsurface skin", "subsurface white"};
 	bool passed = true;
 	puts ("material              cos  diffuse specular    total | ambient diffuse specular");
 	for (int c = 0; c < CASES; ++c)
@@ -132,7 +135,7 @@ int main (int argc, char **argv)
 			 * the share, what crosses is half unless the material says otherwise,
 			 * and the rest is reflected still: a sheet lit from in front is not black. */
 			const float *through = v[(CASES + c) * VIEWS + view], *plastic = v[1 * VIEWS + view], *metal = v[2 * VIEWS + view];
-			check (through[0] == through[1] && through[1] == through[2] && through[0] >= 0, "white transmission is grey", c, view, &passed);
+			if (c != 15 && c != 16) check (through[0] == through[1] && through[1] == through[2] && through[0] >= 0, "white transmission is grey", c, view, &passed);
 			if (c < 10 || c == 12 || c == 14) check (through[1] == 0, "opaque materials let nothing through", c, view, &passed);
 			if (c == 10 || c == 11 || c == 13 || c == 14)
 			{
@@ -143,7 +146,41 @@ int main (int argc, char **argv)
 				if (c == 11) check (diffuse > 0.4f * plastic[0], "a sheet that is lit from in front gives half of it back", c, view, &passed);
 			}
 			if (c == 12) check (fabsf (total - (metal[0] + metal[1])) < 1e-4f, "a transmissive metal is the metal", c, view, &passed);
+			if (c == 15 || c == 16)
+			{
+				/* A subsurface surface lets half of what it scatters out the far
+				 * side, in its radius's colour, and the front gives that share
+				 * up: the two add back up to the material's albedo. */
+				const float albedo = c == 16 ? 1.0f : 0.4f;
+				check (through[1] > 0.02f && through[1] <= 1.0f, "a subsurface surface lets some light through", c, view, &passed);
+				check (fabsf (total + through[1] - albedo) < 0.02f, "the light it scatters adds up to the opaque material", c, view, &passed);
+			}
+			if (c == 15) check (through[0] > through[1] && through[1] > through[2], "the longest-travelling colour comes out most", c, view, &passed);
+			/* Light just past the terminator: only a surface that scatters below
+			 * itself returns any, and it is what makes the edge soft. */
+			const float *past = v[(2 * CASES + c) * VIEWS + view];
+			check (past[0] >= 0.0f && past[0] <= 1.0f, "past the terminator is bounded", c, view, &passed);
+			if (c == 15 || c == 16) check (past[0] > 0.02f, "a subsurface surface is lit past the terminator", c, view, &passed);
+			else check (past[0] < 1e-5f, "a surface that does not scatter is dark past the terminator", c, view, &passed);
 		}
+	/* The painted model, for a person to look at: the name of a PPM file. */
+	if (getenv ("OPENPBR_PICTURE"))
+	{
+		FILE *f = fopen (getenv ("OPENPBR_PICTURE"), "wb");
+		if (f)
+		{
+			const float(*pic)[4] = &v[3 * CASES * VIEWS];
+			fprintf (f, "P6\n%d %d\n255\n", PIC_W, PIC_H);
+			for (int i = 0; i < PIC_W * PIC_H; ++i)
+				for (int k = 0; k < 3; ++k)
+				{
+					float value = pic[i][k];
+					value = value < 0 ? 0 : value > 1 ? 1 : value;
+					fputc ((int)(value * 255 + 0.5f), f);
+				}
+			fclose (f);
+		}
+	}
 	vkUnmapMemory (dev, mem);
 	vkDestroyCommandPool (dev, cp, NULL);
 	vkDestroyPipeline (dev, pipe, NULL);

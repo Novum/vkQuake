@@ -5,13 +5,14 @@
 #include "openpbr.glsl"
 layout(local_size_x = 1) in;
 layout(std430,binding=0) buffer Output { vec4 result[]; };
-const int CASES = 15, VIEWS = 3;
+const int CASES = 17, VIEWS = 3;
 OpenPBRParams material(int index)
 {
  OpenPBRParams p;
  p.base_color=vec3(1); p.base_weight=1; p.base_diffuse_roughness=0; p.base_metalness=0;
  p.specular_weight=0; p.specular_color=vec3(1); p.specular_roughness=0.5; p.specular_ior=1.5; p.specular_roughness_anisotropy=0;
  p.subsurface_weight=0; p.subsurface_color=vec3(0.8);
+ p.subsurface_radius=1; p.subsurface_radius_scale=vec3(1,0.5,0.25); p.subsurface_scatter_anisotropy=0;
  p.transmission_weight=0; p.transmission_color=vec3(1); p.transmission_scatter_anisotropy=0;
  p.coat_weight=0; p.coat_color=vec3(1); p.coat_roughness=0.3; p.coat_roughness_anisotropy=0; p.coat_ior=1.6; p.coat_darkening=1;
  p.fuzz_weight=0; p.fuzz_color=vec3(1); p.fuzz_roughness=0.5;
@@ -31,6 +32,8 @@ OpenPBRParams material(int index)
  if(index==13) { p.specular_weight=1; p.transmission_weight=1; p.transmission_scatter_anisotropy=1; }  /* a sheet that sends all of it across */
  if(index==14) { p.specular_weight=1; p.transmission_weight=1; p.transmission_scatter_anisotropy=-1; } /* and one that sends all of it back */
  if(index==12) { p.specular_weight=1; p.base_metalness=1; p.transmission_weight=1; } /* a metal lets nothing through */
+ if(index==15) { p.subsurface_weight=1; p.subsurface_color=vec3(0.9,0.4,0.3); p.geometry_thin_walled=1; } /* skin: red travels furthest */
+ if(index==16) { p.subsurface_weight=1; p.subsurface_color=vec3(1); p.geometry_thin_walled=1; } /* white, so what it scatters is grey */
  return p;
 }
 void main() {
@@ -49,7 +52,43 @@ void main() {
   /* Each sample covers 2 PI / (NZ * NPHI) steradians and the lobes are PI * f * cos. */
   float weight=2.0/float(NZ*NPHI);
   result[c*VIEWS+v]=vec4(diffuse.g*weight,specular.g*weight,s.ambient_diffuse.g,s.ambient_specular.g);
-  /* What crosses the surface, after the reflected lobes. */
-  result[(CASES+c)*VIEWS+v]=vec4(s.transmission,0);
+  /* What crosses the surface, after the reflected lobes: a sheet's and a
+   * subsurface material's. */
+  result[(CASES+c)*VIEWS+v]=vec4(s.transmission+s.subsurface,0);
+  /* Light just past the terminator, at a normal incidence view, where a
+   * surface that does not scatter below itself returns nothing. */
+  {
+   vec3 L=normalize(vec3(0.3,0.0,-0.1)), d, sp;
+   OpenPBR_EvaluateLight(OpenPBR_Prepare(material(c),vec3(0,0,1),vec3(0,0,1),vec3(1,0,0),vec3(0,0,1)),L,true,d,sp);
+   result[(2*CASES+c)*VIEWS+v]=vec4(d.g,sp.g,0,0);
+  }
+ }
+ /* The model drawn: a checker-textured sphere, lit from the front and from
+  * behind, once as an opaque surface (left) and once scattering below itself
+  * (right). Kept for a picture of what the lobes do, not checked. */
+ const int PIC_W=128, PIC_H=96, HALF=PIC_W/2;
+ for(int y=0;y<PIC_H;++y) for(int x=0;x<PIC_W;++x) {
+  float px=float(x%HALF)+0.5, py=float(y)+0.5;
+  vec2 p=vec2(px/float(HALF),py/float(PIC_H))*2.0-1.0;
+  p.y=-p.y;
+  float r2=dot(p,p);
+  vec3 col=vec3(0.02,0.02,0.03);
+  if(r2<1.0) {
+   vec3 N=vec3(p,sqrt(1.0-r2)), V=vec3(0,0,1);
+   vec2 uv=N.xy*0.5+0.5;
+   vec3 albedo=mix(vec3(0.16,0.42,0.18),vec3(0.92,0.86,0.62),mod(floor(uv.x*8.0)+floor(uv.y*8.0),2.0));
+   OpenPBRParams pr=material(16);
+   pr.base_color=albedo; pr.subsurface_color=albedo;
+   pr.subsurface_weight=(x>=HALF)?1.0:0.0;
+   pr.specular_ior=1.4; pr.geometry_thin_walled=0.0; /* a solid: it glows at its rim */
+   OpenPBRSurface s=OpenPBR_Prepare(pr,N,N,vec3(1,0,0),V);
+   vec3 alpha=normalize(vec3(-0.4,0.6,0.7)), behind=normalize(vec3(0.3,-0.2,-0.9));
+   vec3 d1,sp1,d2,sp2;
+   OpenPBR_EvaluateLight(s,alpha,true,d1,sp1);
+   OpenPBR_EvaluateLight(s,behind,true,d2,sp2);
+   col=d1+sp1+s.subsurface*0.8+0.3*s.ambient_diffuse;
+  }
+  col=pow(max(col,vec3(0.0)),vec3(1.0/2.2));
+  result[3*CASES*VIEWS+y*PIC_W+x]=vec4(col,1.0);
  }
 }

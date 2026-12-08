@@ -232,6 +232,14 @@ void OpenPBR_Pack (const openpbr_params_t *p, uint32_t flags, float ambient_spec
 	out->shading[2] = p->occlusion_strength;
 	out->shading[3] = isfinite (ambient_specular) && ambient_specular > 0 ? ambient_specular : 0;
 	out->transmission_scatter[0] = p->transmission_scatter_anisotropy;
+	/* The subsurface radius, its per-colour scale and the scatter's anisotropy. */
+	out->reserved[1][0] = p->subsurface_radius;
+	out->reserved[1][1] = p->subsurface_radius_scale[0];
+	out->reserved[1][2] = p->subsurface_radius_scale[1];
+	out->reserved[1][3] = p->subsurface_radius_scale[2];
+	out->reserved[2][0] = p->subsurface_scatter_anisotropy;
+	/* A solid shell of a surface lit on both sides would be lit twice. */
+	out->reserved[2][1] = p->geometry_thin_walled;
 	out->reserved[0][0] = p->height_scale;
 	out->reserved[0][1] = isfinite (parallax_steps) && parallax_steps > 0 ? (parallax_steps > 64 ? 64 : parallax_steps) : 0;
 	out->reserved[0][3] = isfinite (parallax_shadow_radiance) ? (parallax_shadow_radiance < 0 ? 0 : parallax_shadow_radiance > 2 ? 2 : parallax_shadow_radiance) : 0;
@@ -241,30 +249,52 @@ void OpenPBR_Pack (const openpbr_params_t *p, uint32_t flags, float ambient_spec
 
 uint32_t OpenPBR_TransmissionWord (const openpbr_params_t *p, bool metal_map)
 {
-	if (!p || !(p->transmission_weight > 0)) return 0;
-	const float weight = p->transmission_weight < 1 ? p->transmission_weight : 1;
+	if (!p || !(p->transmission_weight > 0 || p->subsurface_weight > 0)) return 0;
 	const float metal = metal_map ? 0 : (p->base_metalness < 1 ? p->base_metalness : 1);
-	/* The specular lobe's share at normal incidence never enters the surface. */
-	const float root = (p->specular_ior - 1) / (p->specular_ior + 1);
-	float reflected = root * root * p->specular_weight;
-	if (!(reflected >= 0)) reflected = 0;
-	if (reflected > 1) reflected = 1;
-	/* Of what the sheet scatters, this share crosses and the rest comes back out of the side it went in at. */
-	float crossing = 0.5f + 0.5f * p->transmission_scatter_anisotropy;
-	if (!(crossing >= 0)) crossing = 0;
-	if (crossing > 1) crossing = 1;
-	const float through = (1 - metal) * (1 - reflected) * weight * crossing;
-	/* What comes back is in the sheet's colour; here a material has one share for all colours. */
-	float mean = (p->transmission_color[0] + p->transmission_color[1] + p->transmission_color[2]) / 3;
-	if (!(mean >= 0)) mean = 0;
-	if (mean > 1) mean = 1;
-	const float given_up = weight * (1 - (1 - crossing) * mean);
-	uint32_t word = (uint32_t)(given_up * 255.0f + 0.5f) << 24;
+	float through[3] = {0, 0, 0}, given_up = 0;
+	if (p->transmission_weight > 0)
+	{
+		const float weight = p->transmission_weight < 1 ? p->transmission_weight : 1;
+		/* The specular lobe's share at normal incidence never enters the surface. */
+		const float root = (p->specular_ior - 1) / (p->specular_ior + 1);
+		float reflected = root * root * p->specular_weight;
+		if (!(reflected >= 0)) reflected = 0;
+		if (reflected > 1) reflected = 1;
+		/* Of what the sheet scatters, this share crosses and the rest comes back out of the side it went in at. */
+		float crossing = 0.5f + 0.5f * p->transmission_scatter_anisotropy;
+		if (!(crossing >= 0)) crossing = 0;
+		if (crossing > 1) crossing = 1;
+		const float share = (1 - metal) * (1 - reflected) * weight * crossing;
+		/* What comes back is in the sheet's colour; here a material has one share for all colours. */
+		float mean = (p->transmission_color[0] + p->transmission_color[1] + p->transmission_color[2]) / 3;
+		if (!(mean >= 0)) mean = 0;
+		if (mean > 1) mean = 1;
+		for (int c = 0; c < 3; ++c) through[c] = share * p->transmission_color[c];
+		given_up = weight * (1 - (1 - crossing) * mean);
+	}
+	if (p->subsurface_weight > 0)
+	{
+		/* Half of what a subsurface surface scatters leaves its far side, in
+		 * subsurface_color and its radius's scale. Light crosses it as a
+		 * sheet's does, so a backlit hand lays warm light on the floor. */
+		float sss = p->subsurface_weight < 1 ? p->subsurface_weight : 1;
+		if (p->transmission_weight > 0) sss *= 1 - (p->transmission_weight < 1 ? p->transmission_weight : 1);
+		sss *= 1 - metal;
+		float mean = 0;
+		for (int c = 0; c < 3; ++c)
+		{
+			const float scale = (p->subsurface_radius_scale[c] > 0 ? p->subsurface_radius_scale[c] : 0) * (p->subsurface_radius > 0 ? p->subsurface_radius : 0);
+			const float tint = (p->subsurface_color[c] > 0 ? p->subsurface_color[c] : 0) * (scale < 1 ? scale : 1);
+			through[c] += 0.5f * sss * tint;
+			mean += tint;
+		}
+		given_up += 0.5f * sss * mean / 3;
+	}
+	uint32_t word = (uint32_t)((given_up > 1 ? 1 : given_up) * 255.0f + 0.5f) << 24;
 	for (int c = 0; c < 3; ++c)
 	{
-		float value = through * p->transmission_color[c];
+		float value = through[c] > 1 ? 1 : through[c];
 		if (!(value > 0)) value = 0;
-		if (value > 1) value = 1;
 		word |= (uint32_t)(value * 255.0f + 0.5f) << (8 * c);
 	}
 	return word;
