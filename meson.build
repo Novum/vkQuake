@@ -586,6 +586,7 @@ srcs = [
     'Quake/strlcat.c',
     'Quake/strlcpy.c',
     'Quake/sv_ecs.c',
+    'Quake/sv_grab.c',
     'Quake/sv_nav.c',
     'Quake/nav_tile.c',
     'Quake/nav_graph.c',
