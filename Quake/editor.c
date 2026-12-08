@@ -597,14 +597,20 @@ static qboolean Editor_CreateModel (void *ctx, const char *path, const vec3_t or
 {
 	(void)ctx;
 	if (!editor.has_map || !EditorMap_ValidModelPath (path))
-	{ Editor_Status ("Model needs a game-relative .mdl, .md3 or .md5mesh path"); return false; }
+	{ Editor_Status ("Model needs a game-relative .mdl, .md3, .md5mesh or .mdx path"); return false; }
 	double point[3];for(unsigned i=0;i<3;++i)point[i]=origin[i];
 	editor_sector_map_t sectors;editor_map_t map,*points;size_t index;
 	if (!Editor_ClonePointDocument (&sectors,&map,&points)) return false;
 	if (!EditorMap_AddModel (points,path,point,&index) || index>INT_MAX)
 	{ Editor_FreePointDocument (&sectors,&map);Editor_Status ("Could not create model instance");return false; }
 	Editor_CommitPointDocument (&sectors,&map);editor.selected=-1;editor.selected_point=(int)index;
-	Editor_Status ("Static model placed; edit its transform in Properties");return true;
+	/* A model whose surfaces have no skin draws nothing but its bounds: say so
+	 * here, where the placement was just made, rather than leaving an empty box. */
+	qmodel_t *drawn=Mod_ForName(path,false);
+	if (!drawn || drawn->type!=mod_alias || !Mod_Extradata_Exact(drawn,0))
+		Editor_Status ("Static model placed, but it has no skin to draw; its pictures go beside it as <name>_0_0.png");
+	else Editor_Status ("Static model placed; edit its transform in Properties");
+	return true;
 }
 static qboolean Editor_PointModel (void *ctx, int index, editor_map_model_t *model)
 { (void)ctx;return index>=0 && EditorMap_GetModel (Editor_PointMap (),(size_t)index,model); }

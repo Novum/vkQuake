@@ -14,7 +14,7 @@ static uint32_t get32 (const uint8_t *p)
 
 int main(void)
 {
-	const char *valid[]={"progs/sponza.md5mesh","progs/props/crate.MD3","progs/a b.mdl"};
+	const char *valid[]={"progs/sponza.md5mesh","progs/props/crate.MD3","progs/a b.mdl","progs/scientist.mdx","progs/Scientist.MDX"};
 	const char *invalid[]={"","/x.mdl","../x.mdl","progs/../x.mdl","progs//x.mdl","./x.mdl",
 		"C:/x.mdl","progs\\x.mdl","progs/x.txt","progs/x.mdl/","progs/x\n.mdl","progs/\"x.mdl"};
 	for(unsigned i=0;i<sizeof(valid)/sizeof(*valid);++i) assert(QSM_ValidModelPath(valid[i]));

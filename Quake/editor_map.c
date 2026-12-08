@@ -363,7 +363,7 @@ bool EditorMap_ValidModelPath (const char *path)
 	char lower[10]; size_t n = strlen (extension);
 	if (n >= sizeof (lower)) return false;
 	for (size_t i = 0; i <= n; ++i) lower[i] = (char)tolower ((unsigned char)extension[i]);
-	return !strcmp (lower, ".mdl") || !strcmp (lower, ".md3") || !strcmp (lower, ".md5mesh");
+	return !strcmp (lower, ".mdl") || !strcmp (lower, ".md3") || !strcmp (lower, ".md5mesh") || !strcmp (lower, ".mdx");
 }
 
 bool EditorMap_IsModel (const editor_map_t *map, size_t index)

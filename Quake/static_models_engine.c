@@ -42,10 +42,20 @@ bool EditorStaticModels_Prepare (editor_map_t *build, uint8_t **lump, size_t *le
 		aliashdr_t *header=Mod_Extradata_Exact(model,source.skin);
 		uint32_t triangles=0;
 		for (aliashdr_t *surface=header;surface;surface=surface->nextsurface) {
-			if (!surface->radiance_mesh || surface->numframes!=1 || surface->numposes!=1 ||
-				surface->numindexes<=0 || surface->numindexes%3 || source.skin>=surface->numskins ||
-				(uint32_t)(surface->numindexes/3)>QSM_MAX_TRIANGLES-triangles) {
-				QSM_EngineError(error,error_size,"Static model %s must have one retained frame and a valid skin on every surface",source.model);goto done;
+			/* Say which of the things a placement needs is missing: a model
+			 * with an animation and one without skins failed with the same
+			 * sentence, and both are common on a first export. */
+			if (!surface->radiance_mesh || surface->numindexes<=0 || surface->numindexes%3) {
+				QSM_EngineError(error,error_size,"Static model %s has a surface with no triangles",source.model);goto done;
+			}
+			if (surface->numframes!=1 || surface->numposes!=1) {
+				QSM_EngineError(error,error_size,"Static model %s is animated; a placement needs one frame",source.model);goto done;
+			}
+			if (source.skin>=surface->numskins) {
+				QSM_EngineError(error,error_size,"Static model %s has no skin %u on a surface",source.model,source.skin);goto done;
+			}
+			if ((uint32_t)(surface->numindexes/3)>QSM_MAX_TRIANGLES-triangles) {
+				QSM_EngineError(error,error_size,"Static model %s has more triangles than a map can hold",source.model);goto done;
 			}
 			triangles+=(uint32_t)(surface->numindexes/3);
 		}

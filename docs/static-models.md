@@ -2,8 +2,8 @@
 
 Put the model and its textures in the active game's asset directory, for example
 `quiver_ripple/progs/sponza.md5mesh`. MD5 exports also need their companion
-single-frame `.md5anim`. The compiler accepts single-frame MDL, MD3 and MD5
-models with retained geometry; animated models are rejected.
+single-frame `.md5anim`. The compiler accepts single-frame MDL, MD3, MD5 and
+[MDX](mdx.md) models with retained geometry; animated models are rejected.
 
 In the map editor, open the Properties inspector with **I**, enter the
 game-relative asset path under **Place static model**, then choose

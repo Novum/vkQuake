@@ -44,8 +44,8 @@ bool QSM_ValidModelPath (const char *path)
 	}
 	const char *ext=strrchr(path,'.');
 	if (!ext) return false;
-	static const char *const supported[]={".mdl",".md3",".md5mesh"};
-	for (unsigned i=0;i<3;++i) {
+	static const char *const supported[]={".mdl",".md3",".md5mesh",".mdx"};
+	for (unsigned i=0;i<sizeof(supported)/sizeof(*supported);++i) {
 		const char *a=ext,*b=supported[i];
 		while (*a && *b && QSM_Lower((unsigned char)*a)==*b) {++a;++b;}
 		if (!*a && !*b) return true;

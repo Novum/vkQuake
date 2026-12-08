@@ -137,6 +137,7 @@ static void model_entities(void)
     const double origin[3]={24,-32,96},offset[3]={32,0,16};size_t index,duplicate;
     assert(EditorMap_Init(&map));
     assert(EditorMap_ValidModelPath("progs/sponza.md5mesh")&&EditorMap_ValidModelPath("models/props/pillar.MD3"));
+    assert(EditorMap_ValidModelPath("progs/scientist.mdx")&&EditorMap_ValidModelPath("progs/Scientist.MDX"));
     const char *invalid[]={"","/tmp/a.mdl","../a.mdl","progs/../a.mdl","progs//a.mdl","progs/a.md5anim","progs/a.bsp","progs/a.mdl;quit"};
     for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);++i)assert(!EditorMap_ValidModelPath(invalid[i]));
     assert(EditorMap_AddModel(&map,"progs/sponza.md5mesh",origin,&index));

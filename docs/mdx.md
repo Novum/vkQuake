@@ -20,7 +20,11 @@ An `.mdx` is a model like any other: `setmodel (self, "progs/scientist.mdx")`, a
 precache, a static model. It is drawn by the MD5 path (GPU skinning, 4 or 8
 weights a vertex), so what works for an MD5 model works for it: skins by the
 MD5 names, materials (`.openpbr`, `.mtlx`) beside its skins, radiance, ragdolls
-on its skeleton.
+on its skeleton. The map editor places one as it places an MD5: the inspector's
+**Place static model** path and **Add model ahead of view**, or
+`editor_model progs/scientist.mdx`, and playtesting compiles it and its
+collision triangles into the map ([the map editor](map-editor.md),
+[compiled static models](static-models.md)).
 
 Its animation is an `.md5anim` beside it with the same name
 (`progs/scientist.md5anim`); with none, it has one frame, its bind pose. The
