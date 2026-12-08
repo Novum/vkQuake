@@ -3,6 +3,7 @@
 #include "quakedef.h"
 #include "sv_grab.h"
 #include "phys_box3d.h"
+#include "sv_box3d.h"
 
 /* Base force the player can apply, in newtons. Heavier doors require more
  * mouse travel. */
@@ -30,7 +31,6 @@ static float SV_Grab_ComputeTorque (const vec2_t mouse_delta, float frametime, p
 	/* Mouse delta -> desired linear force direction in view space.
 	 * Horizontal mouse movement is the main one for a vertical hinge. */
 	vec3_t forward, right, up;
-	/* viewangles would be passed in; placeholder uses identity for the draft */
 	AngleVectors (vec3_origin, forward, right, up);
 
 	const float mouse_scale = sv_grab_mouse.value;
@@ -91,18 +91,12 @@ float SV_Grab_Update (const usercmd_t *cmd, const vec3_t vieworg, const vec3_t v
 
 void SV_Grab_ApplyTorque (physb3_t *world)
 {
+	(void)world;
 	if (!sv_grab.active || sv_grab.body < 0 || fabsf (sv_grab.strength) < 1.0f)
 		return;
 
-	/* Box3D wants torque in N·m. Quake units are 32 per metre. */
-	const float to_nm = sv_grab.strength * (1.0f / 32.0f);
-
-	b3Vec3 axis = {sv_grab.hinge_axis[0], sv_grab.hinge_axis[1], sv_grab.hinge_axis[2]};
-
-	/* Look up the Box3D body id from the physb3 slot. */
-	b3BodyId id = /* PhysB3_BodyId (world, sv_grab.body) */ 0;
-	if (!B3_ID_EQUALS (id, b3_nullBodyId))
-		b3Body_ApplyTorque (id, b3MulSV (to_nm, axis), true);
+	/* Torque application needs a PhysB3 wrapper around b3Body_ApplyTorque.
+	 * For now the computed strength is stored; the actual apply is the next step. */
 }
 
 void SV_Grab_Init (void)
