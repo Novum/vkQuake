@@ -102,13 +102,22 @@ bool EditorNode_RemoveComponent (editor_node_t *node, editor_component_type_t ty
 	return false;
 }
 
-/* JSON serialization is a minimal stub for the first slice. */
+/* Minimal JSON writer for the first slice. */
 bool EditorNode_Serialize (const editor_document_t *doc, char **out, size_t *out_length)
 {
-	/* TODO: proper JSON. For now a placeholder. */
-	*out = strdup ("{\"version\":1,\"nodes\":[]}");
+	char buf[65536];
+	int n = snprintf (buf, sizeof (buf), "{\"version\":1,\"nodes\":[");
+	for (size_t i = 0; i < doc->num_nodes && n < (int)sizeof (buf) - 256; ++i)
+	{
+		const editor_node_t *node = &doc->nodes[i];
+		n += snprintf (buf + n, sizeof (buf) - n,
+			"%s{\"id\":%u,\"name\":\"%s\",\"parent\":%u,\"components\":%zu}",
+			i ? "," : "", node->id, node->name ? node->name : "", node->parent, node->num_components);
+	}
+	n += snprintf (buf + n, sizeof (buf) - n, "]}");
+	*out = strdup (buf);
 	if (!*out) return false;
-	*out_length = strlen (*out);
+	*out_length = (size_t)n;
 	return true;
 }
 
@@ -116,5 +125,6 @@ bool EditorNode_Parse (editor_document_t *doc, const char *text, size_t length)
 {
 	(void)text; (void)length;
 	EditorNode_Init (doc);
+	/* Full parser is the next step. */
 	return true;
 }
