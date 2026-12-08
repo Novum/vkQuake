@@ -11,6 +11,8 @@ enum { RC_RECEIVER_LIGHT_INDIRECT, RC_RECEIVER_LIGHT_DIRECT, RC_RECEIVER_LIGHT_M
 typedef struct rc_receiver_light_s {
 	VkDevice device;
 	rc_receiver_image_t images[RC_RECEIVER_LIGHT_COUNT];
+	/* Each pixel's light record (Shaders/radiance_light_record.glsl). */
+	rc_receiver_image_t record;
 	VkBuffer misses;
 	VkDeviceMemory misses_memory;
 	VkDescriptorSetLayout layout;
@@ -23,7 +25,8 @@ typedef struct rc_receiver_light_s {
 } rc_receiver_light_t;
 /* targets and descriptors must outlive this object. forward_layout is the
  * receiver forward set layout; the forward set keeps its ABI with the three
- * field bindings pointing at these images. On failure out is untouched. */
+ * field bindings and the record binding pointing at these images. On failure
+ * out is untouched. */
 bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,VkDevice device,
 	const VkPhysicalDeviceMemoryProperties *memory,const rc_receiver_targets_t *targets,VkDescriptorSetLayout forward_layout,
 	VkSampler nearest,VkBuffer viewport_buffer,VkDeviceSize viewport_offset,VkDeviceSize viewport_range,

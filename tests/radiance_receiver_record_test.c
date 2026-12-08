@@ -28,12 +28,15 @@ VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(VkCommandBuffer c,VkPipelineStag
 	uint32_t ni,const VkImageMemoryBarrier *images)
 {
 	(void)c;(void)dep;(void)nb;(void)b;
-	if(barriers==0) { assert(src==VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT && dst==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && ni==6);
+	/* Six half-resolution fields and the light record. */
+	if(barriers==0) { assert(src==VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT && dst==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && ni==7);
+		assert(images[6].image==(VkImage)(uintptr_t)(RC_RECEIVER_HALF_RECORD+1));
 		for(unsigned i=0;i<ni;++i) assert(images[i].oldLayout==VK_IMAGE_LAYOUT_UNDEFINED && images[i].newLayout==VK_IMAGE_LAYOUT_GENERAL); }
 	if(barriers==1) { assert(src==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && dst==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && ni==3);
 		assert(images[0].newLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && images[2].newLayout==VK_IMAGE_LAYOUT_GENERAL); }
-    if(barriers==2) { assert(src==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && dst==(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) && ni==6);
-		for(unsigned i=0;i<ni;++i) assert(images[i].oldLayout==(i<4?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) && images[i].newLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); }
+    if(barriers==2) { assert(src==VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && dst==(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) && ni==7);
+		assert(images[6].image==(VkImage)(uintptr_t)(RC_RECEIVER_HALF_RECORD+1));
+		for(unsigned i=0;i<ni;++i) assert(images[i].oldLayout==(i<4 || i==6?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) && images[i].newLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); }
 	++barriers;
 }
 VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer c,VkPipelineBindPoint point,VkPipeline p)

@@ -256,13 +256,32 @@ Radiance hands the forward pass shadowed direct irradiance summed over all
 lights, and indirect irradiance from the probes. Neither keeps directions, so:
 
 - The material shader repeats the light loop of the receiver's light-grid cell
-  without shadow rays. The ratio of the shadowed sum to its own unshadowed
-  Lambert sum is used as the visibility of every highlight. With one dominant
-  light this is exact; a light that is hidden while others are visible still
-  contributes a dimmed highlight. The ratio is one number for all three
-  colours: taken per colour, lights of different colours gave each colour
-  its own share, and a shaded side turned red or yellow under a highlight
-  raised by `r_openpbr_emissive_reflection` and `r_openpbr_specular_gain`.
+  without shadow rays, and weighs each light's direction, its diffuse response
+  and its highlight by its share of that sum. The receivers hand it a light
+  record (`Shaders/radiance_light_record.glsl`): up to six lights and how much
+  of each gets through, and one visibility for the lights it does not name. A
+  light the record names counts with its own visibility, every other light
+  with that one. Before records every light got the ratio of the shadowed sum
+  to the unshadowed one, and a light behind a wall still steered the response:
+  in hld_e1m1 ceiling panels in the next room, about 45 times as bright as the
+  lamp lighting a corrugated wall, took nearly all of the weight below their
+  own plane and none above it, and the wall changed in one line there. One
+  shared visibility is right only when the lights it covers are all lit or all
+  blocked, so a receiver names the lights that leave the rest that way, as far
+  as six can: in the same room, naming the six brightest left the lamp among
+  more panels wherever six panels outshone it, and the edge of its pool turned
+  into a line. The shared visibility is the receivers' own, not what the
+  shadowed sum leaves once the named lights have taken theirs: the material
+  evaluates lights at the pixel and the receivers a little away, so past the
+  edge of the spot's cone the pixel found no spot while the sum still held
+  some of its light, and given to the unnamed lights that let the panels steer
+  a band along the edge. Without a record, or where the receivers had no
+  unnamed light, it is that leftover share. A light the record does not name
+  and that is hidden while others are visible still contributes a dimmed
+  highlight. The shared visibility is one number for all three colours: taken
+  per colour, lights of different colours gave each colour its own share, and
+  a shaded side turned red or yellow under a highlight raised by
+  `r_openpbr_emissive_reflection` and `r_openpbr_specular_gain`.
 - The diffuse lobe rescales the shadowed sum, so soft shadows, reduced
   resolution and the receiver filter apply to it as before.
 - Indirect light has no reflection data. The specular lobes respond to it as

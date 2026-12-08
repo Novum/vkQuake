@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 /* Receivers lie on visible front faces: skip PVS-hidden lights' rays. */
 #define RC_LIGHT_GRID_HIDDEN 1
 #ifdef RC_HARDWARE_RAY_QUERY
@@ -14,6 +15,8 @@
 #define RC_LIGHT_SET 1
 #define RC_LIGHT_BINDING_BASE 14
 #define RC_RECEIVER_READONLY 1
+/* A missed pixel records its own most shadowed lights (radiance_light_record.glsl). */
+#define RC_LIGHT_RECORD_EXPORT 1
 #include "radiance_cascades.glsl"
 #include "radiance_lookup.glsl"
 #include "radiance_scene_trace.glsl"
@@ -39,5 +42,6 @@ void main() {
         bool valid=RC_LightFinite(direct) && RC_LightFinite(minimum);
         imageStore(lightDirect,pixel,vec4(valid?direct:vec3(0),2));
         imageStore(lightMinimum,pixel,vec4(valid?minimum:vec3(0),2));
+        imageStore(lightRecord,pixel,valid?RC_LightRecordPack():uvec4(0));
     }
 }

@@ -284,6 +284,9 @@ bool RC_ReceiverDirect(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, out ve
     return !(any(isnan(direct)) || any(isinf(direct)) || any(isnan(minimum)) || any(isinf(minimum)));
 }
 #if RC_RECEIVER_FULL_LIGHT
+/* The pixel's light record (radiance_light_record.glsl), from the gather or miss pass. */
+layout(set = RC_RECEIVER_SET, binding = 9) uniform usampler2D rcFullLightRecord;
+uvec4 RC_ReceiverFullRecord(ivec2 pixel) { return texelFetch(rcFullLightRecord,pixel,0); }
 /* The gather and miss passes already resolved this pixel. Alpha 2 marks a miss. */
 void RC_ReceiverFullLight(ivec2 pixel,out vec3 indirect,out vec3 direct,out vec3 minimum)
 {
@@ -331,6 +334,9 @@ void RC_ReceiverLighting(ivec2 pixel,uvec2 id,vec3 position,vec3 normal,bool wan
         if(RC_CheckerFetch(p,0u,d) && (!minimumLights || RC_CheckerFetch(p,2u,m)) && RC_ReceiverFinite(d) && RC_ReceiverFinite(m) &&
             !any(greaterThan(abs(d),vec3(65504.0))) && !any(greaterThan(abs(m),vec3(65504.0)))) {
             direct+=weight*d; minimum+=weight*m; directTotal+=weight;
+#ifdef RC_RECEIVER_DIRECT_TAP
+            RC_RECEIVER_DIRECT_TAP(p,weight);
+#endif
         }
     }
     if(directTotal>0.0) {

@@ -76,10 +76,11 @@ int main(void)
 	VkPhysicalDeviceMemoryProperties mem={.memoryTypeCount=1,.memoryTypes={{.propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT}}};
 	rc_receiver_targets_t target={0};
 	assert(RCReceiverTargets_Create(&target,p,d,&mem,1279,719,VK_SAMPLE_COUNT_1_BIT));
-	assert(operation==50 && extent_count==RC_RECEIVER_TARGET_COUNT && extents[0].width==1279 && extents[2].height==719 &&
+	/* Four steps per image (create, allocate, bind, view), then the pass and framebuffer. */
+	assert(operation==4*RC_RECEIVER_TARGET_COUNT+2 && extent_count==RC_RECEIVER_TARGET_COUNT && extents[0].width==1279 && extents[2].height==719 &&
 		extents[3].width==1279 && extents[RC_RECEIVER_TARGET_COUNT-1].height==719);
 	VkFramebuffer original=target.framebuffer;
-	for(unsigned i=1;i<=50;++i) {
+	for(unsigned i=1;i<=4*RC_RECEIVER_TARGET_COUNT+2;++i) {
 		operation=0; fail_at=i;
 		assert(!RCReceiverTargets_Create(&target,p,d,&mem,1279,719,VK_SAMPLE_COUNT_1_BIT));
 		assert(target.framebuffer==original && images==RC_RECEIVER_TARGET_COUNT && allocations==RC_RECEIVER_TARGET_COUNT && views==RC_RECEIVER_TARGET_COUNT && passes==1 && framebuffers==1);

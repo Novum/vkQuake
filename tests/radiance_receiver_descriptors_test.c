@@ -6,10 +6,11 @@
 static unsigned call, fail, destroyed_layout, destroyed_pool, updates;
 static bool omit_reverse;
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorSetLayout(VkDevice d,const VkDescriptorSetLayoutCreateInfo *i,const VkAllocationCallbacks *a,VkDescriptorSetLayout *out)
-{ (void)d;(void)a; ++call; if(call==fail)return VK_ERROR_OUT_OF_HOST_MEMORY; static const uint32_t counts[4]={6,6,9,10}; assert(call<=4 && i->bindingCount==counts[call-1]);
+{ (void)d;(void)a; ++call; if(call==fail)return VK_ERROR_OUT_OF_HOST_MEMORY; static const uint32_t counts[4]={6,7,10,10}; assert(call<=4 && i->bindingCount==counts[call-1]);
 	for(unsigned b=0;b<i->bindingCount;++b) {
 		const VkDescriptorSetLayoutBinding *binding=&i->pBindings[b];
 		assert(binding->binding==b && binding->descriptorCount==1);
+		/* The direct set ends with the light record (storage), the forward set with its reader. */
 		VkDescriptorType type=call==3?(b==7?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER):
 			b<(call==1?3:call==2?2:7)?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 		assert(binding->descriptorType==type && binding->stageFlags==(call==3?VK_SHADER_STAGE_FRAGMENT_BIT:call==1?VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_COMPUTE_BIT));
@@ -19,8 +20,8 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorSetLayout(VkDevice d,VkDescriptorS
 { (void)d;(void)l;(void)a; ++destroyed_layout; }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDescriptorPool(VkDevice d,const VkDescriptorPoolCreateInfo *i,const VkAllocationCallbacks *a,VkDescriptorPool *out)
 { (void)d;(void)a; ++call; if(call==fail)return VK_ERROR_OUT_OF_HOST_MEMORY; assert(i->maxSets==6 && i->poolSizeCount==3);
-	assert(i->pPoolSizes[0].type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && i->pPoolSizes[0].descriptorCount==35);
-	assert(i->pPoolSizes[1].type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && i->pPoolSizes[1].descriptorCount==13);
+	assert(i->pPoolSizes[0].type==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && i->pPoolSizes[0].descriptorCount==37);
+	assert(i->pPoolSizes[1].type==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && i->pPoolSizes[1].descriptorCount==14);
 	assert(i->pPoolSizes[2].type==VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && i->pPoolSizes[2].descriptorCount==2);
 	*out=H(VkDescriptorPool,call); return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice d,VkDescriptorPool p,const VkAllocationCallbacks *a)
@@ -33,7 +34,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateDescriptorSets(VkDevice d,const VkDescr
 	return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice d,uint32_t n,const VkWriteDescriptorSet *w,uint32_t copies,const VkCopyDescriptorSet *c)
 {
-	(void)d;(void)c; assert(n==50 && copies==0);
+	(void)d;(void)c; assert(n==53 && copies==0);
 	const unsigned targets[46]={RC_RECEIVER_DEPTH,RC_RECEIVER_NORMAL,RC_RECEIVER_ID,RC_RECEIVER_HALF_POSITION,RC_RECEIVER_HALF_NORMAL,RC_RECEIVER_HALF_STATUS,
 		RC_RECEIVER_HALF_POSITION,RC_RECEIVER_HALF_NORMAL,RC_RECEIVER_HALF_STATUS,RC_RECEIVER_HALF_INDIRECT,RC_RECEIVER_HALF_DIRECT,RC_RECEIVER_HALF_MINIMUM,
 		RC_RECEIVER_HALF_INDIRECT,RC_RECEIVER_HALF_DIRECT,RC_RECEIVER_HALF_STATUS,RC_RECEIVER_ID,RC_RECEIVER_HALF_NORMAL,RC_RECEIVER_HALF_POSITION,RC_RECEIVER_HALF_MINIMUM,
@@ -58,6 +59,14 @@ VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice d,uint32_t n,const Vk
 		assert(w[k].descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
 		assert(w[k].pImageInfo->imageView==H(VkImageView,RC_RECEIVER_DEPTH+1));
 		assert(w[k].pImageInfo->sampler==H(VkSampler,1) && w[k].pImageInfo->imageLayout==VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+	}
+	/* The light record: written by the direct pass, read by both forward sets. */
+	assert(w[50].dstSet==H(VkDescriptorSet,2) && w[50].dstBinding==6 && w[50].descriptorType==VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+	assert(w[50].pImageInfo->imageView==H(VkImageView,RC_RECEIVER_HALF_RECORD+1) && w[50].pImageInfo->imageLayout==VK_IMAGE_LAYOUT_GENERAL);
+	for(unsigned k=51;k<53;++k) {
+		assert(w[k].dstSet==H(VkDescriptorSet,k-48) && w[k].dstBinding==9 && w[k].descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+		assert(w[k].pImageInfo->imageView==H(VkImageView,RC_RECEIVER_HALF_RECORD+1) && w[k].pImageInfo->sampler==H(VkSampler,1) &&
+			w[k].pImageInfo->imageLayout==VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	}
 	++updates;
 }

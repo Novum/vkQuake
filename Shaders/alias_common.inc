@@ -55,6 +55,8 @@ vec4 AliasFragmentColor ()
 		const vec3 lit_at = at_eye ? rcLighting.gi_camera_fade.xyz : in_world_position;
 		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (lit_at);
 		vec3 direct, minimum;
+		/* Which lights the receivers found shadowed (radiance_light_record.glsl). */
+		uvec4 pbr_record = uvec4 (0u);
 		if (at_eye)
 		{
 			if (bounce_gain > 0.0)
@@ -65,6 +67,9 @@ vec4 AliasFragmentColor ()
 		{
 #if RC_RECEIVER_FULL_LIGHT
 		RC_ReceiverFullLight (ivec2(gl_FragCoord.xy), indirect, direct, minimum);
+#if RC_OPENPBR
+		pbr_record = RC_ReceiverFullRecord (ivec2(gl_FragCoord.xy));
+#endif
 #else
 #if RC_RECEIVER_REUSE
 		bool reused_indirect, reused_direct;
@@ -109,7 +114,8 @@ vec4 AliasFragmentColor ()
 				pbr_uv = OpenPBR_ParallaxUV (pbr_uv, in_world_position, normal);
 				result.rgb = texture (diffuse_tex, pbr_uv).rgb;
 			}
-			vec3 linear = OpenPBR_ShadeAt (OPBR_SRGBToLinear (result.rgb), pbr_uv, in_world_position, lit_at, normal, direct, light - direct, two_sided);
+			vec3 linear = OpenPBR_ShadeAtRecord (OPBR_SRGBToLinear (result.rgb), pbr_uv, in_world_position, lit_at, normal, direct, light - direct,
+				two_sided, pbr_record);
 			result.rgb = OPBR_LinearToSRGB (linear);
 		}
 		else

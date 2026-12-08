@@ -388,7 +388,7 @@ foreach job : shader_jobs
     # compiler depfile, so header-only edits also rebuild an existing target.
     filter_dependencies = name == 'radiance_receiver_filter.comp' ? files('Shaders/radiance_receiver_filter_axis.glsl') : []
     if source.contains('radiance') or name.contains('radiance') or name.contains('receiver')
-        filter_dependencies += files('Shaders/radiance_light_query_free.glsl')
+        filter_dependencies += files('Shaders/radiance_light_query_free.glsl', 'Shaders/radiance_light_record.glsl')
     endif
     if source in ['Shaders/radiance_receiver_half.comp', 'Shaders/radiance_receiver_reconstruct.comp', 'Shaders/radiance_receiver_light.comp',
                   'Shaders/radiance_receiver_direct.comp',
@@ -1452,6 +1452,13 @@ emissive_cosine_spv = custom_target('emissive_cosine_spv',
     build_by_default : true)
 test('Radiance emissive cosine GPU', receiver_reconstruct_equivalence_test,
     args : [emissive_cosine_spv, '--gated'], timeout : 240)
+light_record_spv = custom_target('light_record_spv',
+    input : 'tests/radiance_light_record_test.comp', output : 'light_record.spv',
+    command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],
+    depend_files : files('Shaders/radiance_light_record.glsl'),
+    build_by_default : true)
+test('Radiance light record GPU', receiver_reconstruct_equivalence_test,
+    args : [light_record_spv, '--gated'], timeout : 240)
 receiver_all_light_filter_spv = custom_target('receiver_all_light_filter_spv',
     input : 'tests/radiance_receiver_all_light_filter_test.comp', output : 'receiver_all_light_filter.spv',
     command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],

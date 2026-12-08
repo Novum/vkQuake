@@ -2,9 +2,12 @@
 #include "../Shaders/shaders.h"
 #include <stdlib.h>
 #include <string.h>
-#define RC_LIGHT_BINDINGS 13
+#define RC_LIGHT_BINDINGS 15
 #define RC_LIGHT_SAMPLED 9
 #define RC_LIGHT_LIST_BINDING 12
+/* The receivers' light records in, the pixels' out. */
+#define RC_LIGHT_HALF_RECORD_BINDING 13
+#define RC_LIGHT_RECORD_BINDING 14
 /* Dispatch arguments and the miss count, then one packed pixel per miss. */
 #define RC_LIGHT_LIST_HEADER 16u
 typedef struct { float inverse_view_projection[16]; int32_t viewport[4]; float ndc_transform[4]; float threshold[4]; } rc_light_push_t;
@@ -18,10 +21,11 @@ void RCReceiverLight_Destroy(rc_receiver_light_t *l)
 	if(l->pipeline_layout)vkDestroyPipelineLayout(l->device,l->pipeline_layout,NULL);
 	if(l->pool)vkDestroyDescriptorPool(l->device,l->pool,NULL);
 	if(l->layout)vkDestroyDescriptorSetLayout(l->device,l->layout,NULL);
-	for(unsigned i=0;i<RC_RECEIVER_LIGHT_COUNT;++i) {
-		if(l->images[i].view)vkDestroyImageView(l->device,l->images[i].view,NULL);
-		if(l->images[i].image)vkDestroyImage(l->device,l->images[i].image,NULL);
-		if(l->images[i].memory)vkFreeMemory(l->device,l->images[i].memory,NULL);
+	for(unsigned i=0;i<=RC_RECEIVER_LIGHT_COUNT;++i) {
+		rc_receiver_image_t *image=i<RC_RECEIVER_LIGHT_COUNT?&l->images[i]:&l->record;
+		if(image->view)vkDestroyImageView(l->device,image->view,NULL);
+		if(image->image)vkDestroyImage(l->device,image->image,NULL);
+		if(image->memory)vkFreeMemory(l->device,image->memory,NULL);
 	}
 	if(l->misses)vkDestroyBuffer(l->device,l->misses,NULL);
 	if(l->misses_memory)vkFreeMemory(l->device,l->misses_memory,NULL);
@@ -64,7 +68,7 @@ static bool write_sets(rc_receiver_light_t *l,const rc_receiver_targets_t *t,VkS
 	VkBuffer viewport_buffer,VkDeviceSize viewport_offset,VkDeviceSize viewport_range)
 {
 	VkDescriptorImageInfo images[2*(RC_LIGHT_BINDINGS-1)+9]={0};
-	VkWriteDescriptorSet writes[2*RC_LIGHT_BINDINGS+9]={0};
+	VkWriteDescriptorSet writes[2*RC_LIGHT_BINDINGS+10]={0};
 	unsigned image=0,write=0;
 	VkDescriptorBufferInfo list={l->misses,0,VK_WHOLE_SIZE};
 	for(unsigned set=0;set<2;++set) {
@@ -84,6 +88,13 @@ static bool write_sets(rc_receiver_light_t *l,const rc_receiver_targets_t *t,VkS
 		}
 		writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->gather[set],.dstBinding=RC_LIGHT_LIST_BINDING,
 			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.pBufferInfo=&list};
+		/* Records are never filtered: both sets read the receivers' own. */
+		images[image]=(VkDescriptorImageInfo){nearest,t->images[RC_RECEIVER_HALF_RECORD].view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->gather[set],.dstBinding=RC_LIGHT_HALF_RECORD_BINDING,
+			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&images[image++]};
+		images[image]=(VkDescriptorImageInfo){VK_NULL_HANDLE,l->record.view,VK_IMAGE_LAYOUT_GENERAL};
+		writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->gather[set],.dstBinding=RC_LIGHT_RECORD_BINDING,
+			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,.pImageInfo=&images[image++]};
 	}
 	/* Same ABI as the ordinary forward sets; only the field bindings differ. */
 	const VkImageView forward[8]={l->images[RC_RECEIVER_LIGHT_INDIRECT].view,l->images[RC_RECEIVER_LIGHT_DIRECT].view,
@@ -94,6 +105,9 @@ static bool write_sets(rc_receiver_light_t *l,const rc_receiver_targets_t *t,VkS
 		writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->forward,.dstBinding=i==7?8:i,
 			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&images[image++]};
 	}
+	images[image]=(VkDescriptorImageInfo){nearest,l->record.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->forward,.dstBinding=9,
+		.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&images[image++]};
 	VkDescriptorBufferInfo viewport={viewport_buffer,viewport_offset,viewport_range};
 	writes[write++]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=l->forward,.dstBinding=7,
 		.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,.pBufferInfo=&viewport};
@@ -112,14 +126,17 @@ bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,V
 		if(!RCReceiverTargets_Image(&scratch,physical,memory,&l.images[i],VK_FORMAT_R16G16B16A16_SFLOAT,
 			VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT,VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
 			VK_IMAGE_ASPECT_COLOR_BIT,t->width,t->height,VK_SAMPLE_COUNT_1_BIT))goto fail;
+	if(!RCReceiverTargets_Image(&scratch,physical,memory,&l.record,VK_FORMAT_R32G32B32A32_UINT,
+		VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT,VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+		VK_IMAGE_ASPECT_COLOR_BIT,t->width,t->height,VK_SAMPLE_COUNT_1_BIT))goto fail;
 	if(!create_list(&l,memory,RC_LIGHT_LIST_HEADER+(VkDeviceSize)t->width*t->height*sizeof(uint32_t)))goto fail;
 	VkDescriptorSetLayoutBinding bindings[RC_LIGHT_BINDINGS]={0};
 	for(unsigned i=0;i<RC_LIGHT_BINDINGS;++i)
-		bindings[i]=(VkDescriptorSetLayoutBinding){i,i<RC_LIGHT_SAMPLED?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+		bindings[i]=(VkDescriptorSetLayoutBinding){i,i<RC_LIGHT_SAMPLED || i==RC_LIGHT_HALF_RECORD_BINDING?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
 			i==RC_LIGHT_LIST_BINDING?VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
 	VkDescriptorSetLayoutCreateInfo layout={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,.bindingCount=RC_LIGHT_BINDINGS,.pBindings=bindings};
 	if(vkCreateDescriptorSetLayout(device,&layout,NULL,&l.layout)!=VK_SUCCESS)goto fail;
-	VkDescriptorPoolSize sizes[4]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,2*RC_LIGHT_SAMPLED+8},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2*RC_RECEIVER_LIGHT_COUNT},
+	VkDescriptorPoolSize sizes[4]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,2*(RC_LIGHT_SAMPLED+1)+9},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2*(RC_RECEIVER_LIGHT_COUNT+1)},
 		{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1}};
 	VkDescriptorPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,.maxSets=3,.poolSizeCount=4,.pPoolSizes=sizes};
 	if(vkCreateDescriptorPool(device,&pool,NULL,&l.pool)!=VK_SUCCESS)goto fail;
@@ -144,12 +161,12 @@ fail:
 static void image_barriers(VkCommandBuffer command,const rc_receiver_light_t *l,VkImageLayout from,VkImageLayout to,
 	VkAccessFlags source,VkAccessFlags destination,VkPipelineStageFlags source_stage,VkPipelineStageFlags destination_stage)
 {
-	VkImageMemoryBarrier images[RC_RECEIVER_LIGHT_COUNT];
-	for(unsigned i=0;i<RC_RECEIVER_LIGHT_COUNT;++i)
+	VkImageMemoryBarrier images[RC_RECEIVER_LIGHT_COUNT+1];
+	for(unsigned i=0;i<=RC_RECEIVER_LIGHT_COUNT;++i)
 		images[i]=(VkImageMemoryBarrier){.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,.srcAccessMask=source,.dstAccessMask=destination,
 			.oldLayout=from,.newLayout=to,.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
-			.image=l->images[i].image,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
-	vkCmdPipelineBarrier(command,source_stage,destination_stage,0,0,NULL,0,NULL,RC_RECEIVER_LIGHT_COUNT,images);
+			.image=i<RC_RECEIVER_LIGHT_COUNT?l->images[i].image:l->record.image,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+	vkCmdPipelineBarrier(command,source_stage,destination_stage,0,0,NULL,0,NULL,RC_RECEIVER_LIGHT_COUNT+1,images);
 }
 void RCReceiverLight_Record(VkCommandBuffer command,const rc_receiver_light_t *l,const rc_receiver_params_t *p,bool postprocessed,VkDescriptorSet radiance_set)
 {

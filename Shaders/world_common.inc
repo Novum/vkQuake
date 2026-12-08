@@ -13,6 +13,8 @@ vec4 WorldFragmentColor ()
 	/* Direct light and the receiver's normal, kept for an OpenPBR material. */
 	vec3 pbr_direct = vec3 (0.0), pbr_normal = vec3 (0.0);
 	vec2 pbr_uv = in_texcoords.xy;
+	/* Which lights the receivers found shadowed (radiance_light_record.glsl). */
+	uvec4 pbr_record = uvec4 (0u);
 	bool pbr = false;
 #endif
 
@@ -32,6 +34,9 @@ vec4 WorldFragmentColor ()
 		vec3 direct, minimum;
 #if RC_RECEIVER_FULL_LIGHT
 		RC_ReceiverFullLight (ivec2(gl_FragCoord.xy), indirect, direct, minimum);
+#if RC_OPENPBR
+		pbr_record = RC_ReceiverFullRecord (ivec2(gl_FragCoord.xy));
+#endif
 #else
 #if RC_RECEIVER_REUSE
 		bool reused_indirect, reused_direct;
@@ -96,7 +101,8 @@ vec4 WorldFragmentColor ()
 		 * is ambient light. The model works in scene-linear radiance; the base
 		 * colour texture and the scene target are sRGB-encoded, so convert at
 		 * the boundaries. */
-		vec3 linear = OpenPBR_Shade (OPBR_SRGBToLinear (diffuse.rgb), pbr_uv, in_world_position, pbr_normal, pbr_direct, light - pbr_direct, false);
+		vec3 linear = OpenPBR_ShadeAtRecord (OPBR_SRGBToLinear (diffuse.rgb), pbr_uv, in_world_position, in_world_position, pbr_normal, pbr_direct,
+			light - pbr_direct, false, pbr_record);
 		frag_color.rgb = OPBR_LinearToSRGB (linear);
 	}
 	else

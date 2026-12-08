@@ -265,8 +265,10 @@ bool OpenPBR_Light (RCLight light, vec3 position, vec3 normal, vec3 reflection,
  * position is where the surface is drawn, for its view direction and the
  * slope of its texture; lit_at is where its light is gathered: lights and
  * their shadows, traced reflections and the probe reflection. They differ
- * for the weapon in the player's hands, which is lit at the eye. */
-vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 normal, vec3 direct, vec3 ambient, bool twoSided)
+ * for the weapon in the player's hands, which is lit at the eye.
+ * record: the receivers' light record (radiance_light_record.glsl), which says
+ * which of these lights they found shadowed; uvec4 (0) when there is none. */
+vec3 OpenPBR_ShadeAtRecord (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 normal, vec3 direct, vec3 ambient, bool twoSided, uvec4 record)
 {
 	OpenPBRParams p;
 	p.base_color = texel * openpbr.base_color_weight.rgb; p.base_weight = openpbr.base_color_weight.a;
@@ -407,10 +409,16 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 		}
 	}
 
-	/* Unshadowed sums over the same lights the receiver passes used. */
+	/* Sums over the same lights the receiver passes used, for the lights the
+	 * light record does not name: unshadowed, until they are given one shared
+	 * visibility below. */
 	vec3 lambert = vec3 (0.0), heightLambert = vec3 (0.0), diffuse = vec3 (0.0), specular = vec3 (0.0), behind = vec3 (0.0);
 	/* Lobes that trace no shadow of their own: the receiver's shadow covers them. */
 	vec3 receiverSpecular = vec3 (0.0);
+	/* The same sums for the lights the record names, each already times the
+	 * visibility the receivers found for it. */
+	vec3 lambertKnown = vec3 (0.0), heightKnown = vec3 (0.0), diffuseKnown = vec3 (0.0), behindKnown = vec3 (0.0);
+	vec3 receiverSpecularKnown = vec3 (0.0);
 	twoSided = twoSided && p.transmission_weight > 0.0;
 	vec3 cellFloat = floor ((lit_at - rcLighting.grid_origin.xyz) * rcLighting.grid_inv_cell_size.xyz);
 	bool useGrid = (rcLighting.counts.w & 1u) != 0u && all (greaterThanEqual (cellFloat, vec3 (0.0))) &&
@@ -436,14 +444,23 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 		vec3 side = twoSided ? RC_LightSideNormal (rcLights[lightIndex], lit_at, normal) : normal;
 		if (!OpenPBR_Light (rcLights[lightIndex], lit_at, side, reflection, L, specularL, specularDistance, radiance, cosine)) continue;
 		radiance *= 0.3183098861837907;
-		if (dot (side, normal) < 0.0) { behind += radiance * cosine; continue; }
-		lambert += radiance * cosine;
-		if (OpenPBR_HasParallax ()) heightLambert += radiance * cosine * OpenPBR_HeightShadow (uv, T, B, normal, L);
-		else heightLambert += radiance * cosine;
+		/* A light the receivers found blocked must not steer the response:
+		 * named lights count with their own visibility, the rest wait for theirs. */
+		const float recorded = RC_LightRecordVisibility (record, lightIndex);
+		const float unknownWeight = recorded < 0.0 ? 1.0 : 0.0, knownWeight = max (recorded, 0.0);
+		if (dot (side, normal) < 0.0)
+		{
+			behind += radiance * cosine * unknownWeight; behindKnown += radiance * cosine * knownWeight;
+			continue;
+		}
+		lambert += radiance * cosine * unknownWeight; lambertKnown += radiance * cosine * knownWeight;
+		const float heightShade = OpenPBR_HasParallax () ? OpenPBR_HeightShadow (uv, T, B, normal, L) : 1.0;
+		heightLambert += radiance * cosine * heightShade * unknownWeight; heightKnown += radiance * cosine * heightShade * knownWeight;
 		/* A light this weak changes no displayed value through any lobe. */
 		if (max (max (abs (radiance.r), abs (radiance.g)), abs (radiance.b)) < 2e-4)
 		{
-			diffuse += radiance * cosine * s.ambient_diffuse;
+			diffuse += radiance * cosine * s.ambient_diffuse * unknownWeight;
+			diffuseKnown += radiance * cosine * s.ambient_diffuse * knownWeight;
 			continue;
 		}
 		/* An emitter's highlight comes from its representative point. */
@@ -452,7 +469,8 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 		/* A normal map changes the cosine relative to the receiver's flat one. */
 		float geometric = dot (normal, L), shaded = dot (s.N, L);
 		float tilt = geometric > 1e-3 ? clamp (max (shaded, 0.0) / geometric, 0.0, 4.0) : (shaded > 0.0 ? 1.0 : 0.0);
-		diffuse += radiance * lobeDiffuse * (cosine * tilt);
+		diffuse += radiance * lobeDiffuse * (cosine * tilt * unknownWeight);
+		diffuseKnown += radiance * lobeDiffuse * (cosine * tilt * knownWeight);
 		/* Subtractive lights darken the diffuse sum but cast no highlight. */
 		if (radiance.r + radiance.g + radiance.b > 0.0)
 		{
@@ -547,8 +565,25 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 				}
 			}
 			if (traced) specular += radiance * lobeSpecular * emissive_lift * specular_visibility;
-			else receiverSpecular += radiance * lobeSpecular * emissive_lift;
+			else
+			{
+				receiverSpecular += radiance * lobeSpecular * (emissive_lift * unknownWeight);
+				receiverSpecularKnown += radiance * lobeSpecular * (emissive_lift * knownWeight);
+			}
 		}
+	}
+
+	/* The lights the record does not name share one visibility: the one the
+	 * receivers found, or what the shadowed sum leaves once the named ones
+	 * have taken theirs. Without a record that is the shadowed sum over the
+	 * unshadowed one, and every sum below scales alike. */
+	{
+		const float unknownVisibility = RC_LightRecordUnknownVisibility (record, direct, lambertKnown + behindKnown, lambert + behind);
+		lambert = lambertKnown + lambert * unknownVisibility;
+		behind = behindKnown + behind * unknownVisibility;
+		heightLambert = heightKnown + heightLambert * unknownVisibility;
+		diffuse = diffuseKnown + diffuse * unknownVisibility;
+		receiverSpecular = receiverSpecularKnown + receiverSpecular * unknownVisibility;
 	}
 
 	/* The shadowed sum covers both sides of a two-sided receiver: each side
@@ -568,7 +603,8 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 	/* The visibility the specular lobes take from the receivers: one value
 	 * for all three channels. Taken per channel, lights of different colours
 	 * gave each channel its own share, and a shaded side turned red or
-	 * yellow under a highlight raised by the emissive reflection gain. */
+	 * yellow under a highlight raised by the emissive reflection gain. The
+	 * sums are shadowed by now, so this only trims what they overshoot. */
 	const vec3 visibilityWeights = vec3 (0.2126, 0.7152, 0.0722);
 	const float bothLuminance = dot (lambert + behind, visibilityWeights);
 	const float visibility = bothLuminance > 1e-6 ? clamp (dot (direct, visibilityWeights) / bothLuminance, 0.0, 1.0) : 0.0;
@@ -625,6 +661,11 @@ vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 norm
 	color += occlusion * radianceFill * (max (ambient, vec3 (0.0)) * (s.ambient_diffuse + s.transmission) +
 		(reflected + ray_reflection) * s.ambient_specular * max (openpbr.shading.w, 0.0) * (reflection_gain > 0.0 ? reflection_gain : 1.0) * specular_gain);
 	return max (color, vec3 (0.0)) + s.emission;
+}
+
+vec3 OpenPBR_ShadeAt (vec3 texel, vec2 uv, vec3 position, vec3 lit_at, vec3 normal, vec3 direct, vec3 ambient, bool twoSided)
+{
+	return OpenPBR_ShadeAtRecord (texel, uv, position, lit_at, normal, direct, ambient, twoSided, uvec4 (0u));
 }
 
 /* Lit where the surface is drawn. */

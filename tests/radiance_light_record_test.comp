@@ -1,0 +1,198 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+/* The light record a receiver hands OpenPBR (radiance_light_record.glsl):
+ * which lights it keeps, how a soft shadow changes one, how a record packs and
+ * reads back, how a pixel blends its taps' records, and the share the lights a
+ * record does not name are given. */
+layout(local_size_x=1) in;
+layout(std430,set=0,binding=0) buffer Results { uint result[16]; };
+#define RC_LIGHT_RECORD_EXPORT 1
+#define RC_LIGHT_RECORD_MERGE 1
+#include "radiance_light_record.glsl"
+
+const float STEP = 0.5 / 15.0 + 1e-6;
+bool Near (float a, float b, float tolerance) { return abs (a - b) <= tolerance; }
+/* A light of luminance `total` (before 1/PI) that lets `visibility` through. */
+void NoteGrey (uint index, float total, float visibility) { RC_LightRecordNote (index, vec3 (total), vec3 (total * visibility)); }
+float Read (uint index) { return RC_LightRecordVisibility (RC_LightRecordPack (), index); }
+/* A receiver's record naming lights[0..count) with visibilities, brightest first. */
+uvec4 Receiver (uint count, uvec4 lights, vec4 visibility)
+{
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < count; ++i) NoteGrey (lights[i], 100.0 - float (i), visibility[i]);
+	return RC_LightRecordPack ();
+}
+float ReadMerged (uint index) { return RC_LightRecordVisibility (RC_LightRecordMergePack (), index); }
+
+void main ()
+{
+	const float PI = 3.14159265358979;
+	/* An empty record is there and names nothing, not even a visibility for
+	 * the unnamed lights; without its valid bit a record says nothing, even
+	 * with a light's number in it. The last 16-bit number fits; the next does
+	 * not. */
+	RC_LightRecordReset ();
+	const uvec4 empty = RC_LightRecordPack ();
+	RC_LightRecordReset ();
+	NoteGrey (0xfffeu, 5.0, 0.0); NoteGrey (0xffffu, 50.0, 0.0);
+	result[0] = uint (empty == uvec4 (0u, 0u, 0u, RC_LIGHT_RECORD_VALID | (RC_LIGHT_RECORD_UNKNOWN_NONE << 24u)) &&
+		RC_LightRecordVisibility (empty, 0u) < 0.0 && RC_LightRecordUnknown (empty) < 0.0 &&
+		RC_LightRecordVisibility (uvec4 (1u, 0u, 0u, 0u), 0u) < 0.0 && RC_LightRecordVisibility (uvec4 (1u, 0u, 0u, RC_LIGHT_RECORD_VALID), 0u) == 0.0 &&
+		Read (0xfffeu) == 0.0 && Read (0xffffu) < 0.0);
+	/* Lit, blocked and half lit lights all read back, half within one step. */
+	RC_LightRecordReset ();
+	NoteGrey (3u, 10.0, 1.0); NoteGrey (4u, 10.0, 0.0); NoteGrey (7u, 10.0, 0.5);
+	result[1] = uint (Read (3u) == 1.0 && Read (4u) == 0.0 && Near (Read (7u), 0.5, STEP));
+	/* Eight lights: the six brightest are kept, whatever order they arrive in. */
+	bool kept = true;
+	for (int order = 0; order < 2; ++order)
+	{
+		RC_LightRecordReset ();
+		for (uint i = 0u; i < 8u; ++i)
+		{
+			const uint light = order == 0 ? i : 7u - i;
+			NoteGrey (100u + light, float (light + 1u) * 10.0, 0.0);
+		}
+		for (uint light = 0u; light < 8u; ++light)
+			kept = kept && (light < 2u ? Read (100u + light) < 0.0 : Read (100u + light) == 0.0);
+	}
+	result[2] = uint (kept);
+	/* A wall lit by one dim spot, below eight bright panels it cannot see: the
+	 * six brightest would all be panels and leave the spot sharing one
+	 * visibility with the last two, which then steer it. The spot is named
+	 * with five panels, and the unnamed are all blocked, which the record says.
+	 * It is not left out as too dim either: that is measured against its own
+	 * kind. */
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 8u; ++i) NoteGrey (20u + i, 60.0, 0.0);
+	NoteGrey (30u, 0.1, 1.0);
+	uint panels = 0u;
+	bool dark = true;
+	for (uint i = 0u; i < 8u; ++i)
+	{
+		const float panel = Read (20u + i);
+		if (panel >= 0.0) { ++panels; dark = dark && panel == 0.0; }
+	}
+	result[3] = uint (Read (30u) == 1.0 && panels == 5u && dark && RC_LightRecordUnknown (RC_LightRecordPack ()) == 0.0);
+	/* The other way round: eight dim lit lights and two bright blocked ones,
+	 * the blocked holding back more than the lit let through. Naming the lit
+	 * ones first, as the smaller sum, would leave two lit among the blocked;
+	 * naming the blocked ones first leaves only lit ones. */
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 8u; ++i) NoteGrey (40u + i, 10.0, 1.0);
+	NoteGrey (50u, 60.0, 0.0); NoteGrey (51u, 60.0, 0.0);
+	uint lamps = 0u;
+	bool lit = true;
+	for (uint i = 0u; i < 8u; ++i)
+	{
+		const float lamp = Read (40u + i);
+		if (lamp >= 0.0) { ++lamps; lit = lit && lamp == 1.0; }
+	}
+	result[4] = uint (Read (50u) == 0.0 && Read (51u) == 0.0 && lamps == 4u && lit && RC_LightRecordUnknown (RC_LightRecordPack ()) == 1.0);
+	/* A soft shadow lifting a blocked light by half its irradiance, darkening a
+	 * lit one by three quarters, and lighting one fully. */
+	RC_LightRecordReset ();
+	NoteGrey (9u, 8.0 * PI, 0.0); NoteGrey (10u, 8.0 * PI, 1.0); NoteGrey (11u, 8.0 * PI, 0.0);
+	RC_LightRecordSoften (9u, 8.0, 4.0); RC_LightRecordSoften (10u, 8.0, -6.0); RC_LightRecordSoften (11u, 8.0, 9.0);
+	const bool held = Near (Read (9u), 0.5, STEP) && Near (Read (10u), 0.25, STEP) && Read (11u) == 1.0;
+	/* One the record did not hold is taken to have been fully lit. */
+	RC_LightRecordReset ();
+	RC_LightRecordSoften (12u, 8.0, -2.0);
+	const bool taken = Near (Read (12u), 0.75, STEP);
+	/* A softened light that now adds least to its kind is the one the next
+	 * light displaces: six lit lights, the brightest dimmed to 0.6 of 15. */
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 6u; ++i) NoteGrey (60u + i, (10.0 + float (i)) * PI, 1.0);
+	RC_LightRecordSoften (65u, 15.0, -6.0);
+	NoteGrey (70u, 9.5 * PI, 1.0);
+	result[5] = uint (held && taken && Read (70u) == 1.0 && Read (65u) < 0.0 && Read (60u) == 1.0);
+	/* Visibility is in luminance: half of a red light's red. */
+	RC_LightRecordReset ();
+	RC_LightRecordNote (12u, vec3 (4.0, 0.0, 0.0), vec3 (2.0, 0.0, 0.0));
+	result[6] = uint (Near (Read (12u), 0.5, STEP));
+	/* Six visibilities n/15 come back exactly. */
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 6u; ++i) NoteGrey (40u + i, 10.0 + float (i), float (2u * i + 1u) / 15.0);
+	bool exact = true;
+	for (uint i = 0u; i < 6u; ++i) exact = exact && Read (40u + i) == float (2u * i + 1u) / 15.0;
+	result[7] = uint (exact);
+	/* Each kind brightest first, whatever order they came in, lit first when
+	 * the order leaves nothing mixed; a light under 1/256 of the brightest of
+	 * its kind is left out. */
+	RC_LightRecordReset ();
+	NoteGrey (50u, 20.0, 1.0); NoteGrey (51u, 300.0, 0.0); NoteGrey (52u, 1.0, 0.0); NoteGrey (53u, 60.0, 1.0);
+	const uvec4 ranked = RC_LightRecordPack ();
+	result[8] = uint (ranked.x == (54u | (51u << 16u)) && ranked.y == 52u && ranked.z == 0u &&
+		RC_LightRecordVisibility (ranked, 52u) < 0.0);
+	/* Without a record, the unknown lights share the shadowed sum over the
+	 * unshadowed one: what OpenPBR used before records. Named lights take
+	 * theirs first, and what they leave never goes below nothing; with no
+	 * unknown light there is no share and no division by zero. A record with a
+	 * visibility of its own for them gives that, whatever the sums leave: the
+	 * light a pixel does not find (past a spot's cone) is not theirs. One that
+	 * has none leaves it to the sums. */
+	const uvec4 noRecord = uvec4 (0u), noUnknown = uvec4 (0u, 0u, 0u, RC_LIGHT_RECORD_VALID | (RC_LIGHT_RECORD_UNKNOWN_NONE << 24u));
+	const uvec4 blocked = uvec4 (0u, 0u, 0u, RC_LIGHT_RECORD_VALID | (RC_LightRecordUnknownCode (0.0) << 24u));
+	const uvec4 quarter = uvec4 (0u, 0u, 0u, RC_LIGHT_RECORD_VALID | (RC_LightRecordUnknownCode (0.25) << 24u));
+	const float none = RC_LightRecordUnknownVisibility (noRecord, vec3 (1.0), vec3 (0.5), vec3 (0.0));
+	result[9] = uint (Near (RC_LightRecordUnknownVisibility (noRecord, vec3 (0.25), vec3 (0.0), vec3 (1.0)), 0.25, 1e-6) &&
+		Near (RC_LightRecordUnknownVisibility (noUnknown, vec3 (0.5), vec3 (0.25), vec3 (0.5)), 0.5, 1e-6) &&
+		RC_LightRecordUnknownVisibility (noRecord, vec3 (0.25), vec3 (0.5), vec3 (1.0)) == 0.0 && none == 0.0 && !isnan (none) &&
+		RC_LightRecordUnknownVisibility (blocked, vec3 (0.5), vec3 (0.25), vec3 (0.5)) == 0.0 &&
+		RC_LightRecordUnknownVisibility (quarter, vec3 (0.0), vec3 (0.0), vec3 (1.0)) == 0.25);
+	/* A blend of no record, or of taps without one or without weight, is no record. */
+	RC_LightRecordMergeReset ();
+	const bool nothing = RC_LightRecordMergePack () == uvec4 (0u);
+	RC_LightRecordMergeTap (uvec4 (1u, 0u, 0u, 0u), 1.0);
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (5u), vec4 (0.0)), 0.0);
+	result[10] = uint (nothing && RC_LightRecordMergePack () == uvec4 (0u));
+	/* A light named by two taps takes their weighted visibility: one in its
+	 * shadow at weight 1, one lit at weight 3. The unnamed lights' visibility
+	 * blends alike, over the taps that have one: seven blocked lights leave
+	 * one unnamed, seven lit ones too, and a tap that names all of its own has
+	 * nothing to add. */
+	RC_LightRecordMergeReset ();
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (5u), vec4 (0.0)), 1.0);
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (5u), vec4 (1.0)), 3.0);
+	const bool blend = Near (ReadMerged (5u), 0.75, STEP) && RC_LightRecordUnknown (RC_LightRecordMergePack ()) < 0.0;
+	RC_LightRecordMergeReset ();
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 7u; ++i) NoteGrey (110u + i, 10.0, 0.0);
+	RC_LightRecordMergeTap (RC_LightRecordPack (), 1.0);
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 7u; ++i) NoteGrey (120u + i, 10.0, 1.0);
+	RC_LightRecordMergeTap (RC_LightRecordPack (), 3.0);
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (5u), vec4 (1.0)), 5.0);
+	result[11] = uint (blend && Near (RC_LightRecordUnknown (RC_LightRecordMergePack ()), 0.75, 0.01));
+	/* A light only one tap names keeps that tap's visibility: the others do
+	 * not dilute it. */
+	RC_LightRecordMergeReset ();
+	RC_LightRecordMergeTap (Receiver (2u, uvec4 (5u, 6u, 0u, 0u), vec4 (1.0, 0.0, 0.0, 0.0)), 1.0);
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (5u), vec4 (1.0)), 3.0);
+	result[12] = uint (ReadMerged (6u) == 0.0 && ReadMerged (5u) == 1.0);
+	/* More than six lights: those ranked high in heavy taps stay. One tap
+	 * names six dim lights, another, as heavy, names four bright ones. */
+	RC_LightRecordMergeReset ();
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 6u; ++i) NoteGrey (60u + i, 60.0 - float (i), 1.0);
+	RC_LightRecordMergeTap (RC_LightRecordPack (), 1.0);
+	RC_LightRecordMergeTap (Receiver (4u, uvec4 (70u, 71u, 72u, 73u), vec4 (0.0)), 1.0);
+	result[13] = uint (ReadMerged (70u) == 0.0 && ReadMerged (71u) == 0.0 && ReadMerged (72u) == 0.0 &&
+		ReadMerged (60u) == 1.0 && ReadMerged (65u) < 0.0);
+	/* One tap's record blends to itself. */
+	RC_LightRecordMergeReset ();
+	RC_LightRecordReset ();
+	for (uint i = 0u; i < 6u; ++i) NoteGrey (80u + i, 10.0 + float (i), float (i) / 5.0);
+	RC_LightRecordMergeTap (RC_LightRecordPack (), 0.5);
+	bool same = true;
+	for (uint i = 0u; i < 6u; ++i) same = same && ReadMerged (80u + i) == RC_LightRecordVisibility (RC_LightRecordPack (), 80u + i);
+	result[14] = uint (same);
+	/* The edge of an emitter's plane: a tap just above it does not reach the
+	 * blocked panels and names only the lamp; one just below names them too.
+	 * A pixel between still learns the panels are blocked. */
+	RC_LightRecordMergeReset ();
+	RC_LightRecordMergeTap (Receiver (1u, uvec4 (2u), vec4 (1.0)), 0.6);
+	RC_LightRecordMergeTap (Receiver (3u, uvec4 (90u, 91u, 2u, 0u), vec4 (0.0, 0.0, 1.0, 0.0)), 0.4);
+	result[15] = uint (ReadMerged (90u) == 0.0 && ReadMerged (91u) == 0.0 && ReadMerged (2u) == 1.0);
+}

@@ -110,6 +110,25 @@ The images cost 24 bytes per pixel and the miss list 4, in each of the two frame
 slots: about 277 MB in total at 3440x1440. MSAA scenes keep the older forward
 shader, because an edge pixel can hold two surfaces and these images hold one.
 
+Each pixel also gets a light record for OpenPBR materials
+(`Shaders/radiance_light_record.glsl`): up to six lights by number and how much
+of each gets through, and one visibility for the lights it does not name. A
+receiver keeps its six lit lights that let the most through and its six blocked
+ones that hold back the most, and names one kind first, then the other,
+whichever leaves the lights it does not name all lit or all blocked, as far as
+six can. The direct pass writes one per receiver. The gather blends the records
+of the taps the pixel's direct light comes from, with the same weights: each
+light's visibility is averaged over the taps that name it, and the unnamed
+lights' over the taps that have one, so the record agrees with the blended
+direct light at shadow edges and where a light stops reaching (an emitter's
+plane). The miss pass writes its own. With checkerboarding only the receivers
+that evaluated direct light hold a record. The two record images cost 16 bytes
+per pixel each, the receivers' one at full size like the other receiver images:
+32 more bytes per pixel in each frame slot, about 317 MB at 3440x1440 and 133
+MB at 1920x1080. Paths without full-resolution lighting (MSAA, the viewmodel
+lit at the eye, `r_radiance_full_light 0`) hand OpenPBR no record, and it
+shades as it did before records.
+
 ## Coplanar surface correction
 
 The earlier texture path had three interacting faults: exact triangle identity

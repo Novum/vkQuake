@@ -44,11 +44,13 @@ static bool RCReceiver_RecordComputeTimed(VkCommandBuffer command, const rc_rece
 	uint32_t height=RCReceiver_ScaledExtent((uint32_t)params->viewport[3],params->divisor);
 	uint32_t groups_x=width/8+(width%8!=0),groups_y=height/8+(height%8!=0);
 	/* Discard last use only after this frame slot's fence has completed. */
-	VkImageMemoryBarrier initial[6];
+	VkImageMemoryBarrier initial[7];
 	for (unsigned i=0;i<6;++i) initial[i]=RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_POSITION+i].image,
 		VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,0,VK_ACCESS_SHADER_WRITE_BIT);
+	initial[6]=RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_RECORD].image,
+		VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,0,VK_ACCESS_SHADER_WRITE_BIT);
 	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		0,0,NULL,0,NULL,6,initial);
+		0,0,NULL,0,NULL,7,initial);
 	vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,p->classify);
 	vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,classify_layout,0,1,&classify_set,0,NULL);
 	vkCmdPushConstants(command,classify_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(*params),params);
@@ -72,15 +74,16 @@ static bool RCReceiver_RecordComputeTimed(VkCommandBuffer command, const rc_rece
 	vkCmdDispatch(command,groups_x,groups_y,1);
 	/* r_radiance 2: Split Radiance Cascades replace the indirect light. */
 	RCSplit_Record(command,direct_set,cascade_set,width,height,params->inverse_view_projection,params->viewport,params->divisor);
-	VkImageMemoryBarrier final[6]={
+	VkImageMemoryBarrier final[7]={
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_INDIRECT].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_STATUS].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_DIRECT].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_MINIMUM].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
 		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_POSITION].image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
-		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_NORMAL].image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT)};
+		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_NORMAL].image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT),
+		RCReceiver_Barrier(t->images[RC_RECEIVER_HALF_RECORD].image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT)};
 	vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		0,0,NULL,0,NULL,6,final);
+		0,0,NULL,0,NULL,7,final);
 	if(timing_pool)vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timing_pool,first_query+3);
 	return true;
 }

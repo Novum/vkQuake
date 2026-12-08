@@ -1,5 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 /* Upsamples receiver lighting once per visible pixel, so the forward shader only
  * reads the result. Pixels with no usable receiver go to the miss pass. */
 #define RC_SET 1
@@ -17,6 +18,11 @@ layout(set=0,binding=4) uniform sampler2D sourceIndirect;
 layout(set=0,binding=5) uniform sampler2D sourceDirect;
 layout(set=0,binding=6) uniform sampler2D sourceMinimum;
 #include "radiance_receiver_light_common.glsl"
+/* The pixel's light record blends those of the taps its direct light comes
+ * from, with the same weights (radiance_light_record.glsl). */
+#define RC_LIGHT_RECORD_MERGE 1
+#include "radiance_light_record.glsl"
+#define RC_RECEIVER_DIRECT_TAP(p,weight) RC_LightRecordMergeTap(texelFetch(halfRecord,p,0),weight)
 struct ReceiverViewport { ivec4 viewport; vec4 normalThreshold; } rcReceiver;
 uint RC_ResolveStatus(ivec2 p) { return texelFetch(halfStatus,p,0).r&3u; }
 uvec2 RC_ResolveID(ivec2 p) { return texelFetch(fullReceiverID,p,0).rg; }
@@ -41,6 +47,7 @@ void main() {
     uvec2 id=RC_ResolveID(pixel);
     vec3 indirect=vec3(0),direct=vec3(0),minimum=vec3(0),position,normal;
     bool indirectValid=false,directValid=false;
+    RC_LightRecordMergeReset();
     float gain=rcLighting.bounce_parameters.x;
     bool wantIndirect=(rcLighting.counts.w&8u)==0u || isnan(gain) || isinf(gain) || gain>0.0;
     if(RC_LightSurface(pixel,position,normal)) {
@@ -59,5 +66,6 @@ void main() {
     }
     imageStore(lightIndirect,pixel,vec4(indirect,indirectValid?1:0));
     imageStore(lightDirect,pixel,vec4(direct,directValid?1:0));
+    imageStore(lightRecord,pixel,directValid?RC_LightRecordMergePack():uvec4(0));
     if((rcLighting.counts.w&128u)!=0u) imageStore(lightMinimum,pixel,vec4(minimum,directValid?1:0));
 }

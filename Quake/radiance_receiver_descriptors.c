@@ -28,10 +28,10 @@ bool RCReceiverDescriptors_Create(rc_receiver_descriptors_t *out,const rc_receiv
 	rc_receiver_descriptors_t pending={.device=t->device};
 	/* The depth collapse pass reads the classifier's three sampled bindings. */
 	if (!create_layout(t->device,&pending.layouts[0],6,3,3,-1,VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_FRAGMENT_BIT) ||
-		!create_layout(t->device,&pending.layouts[1],6,2,4,-1,VK_SHADER_STAGE_COMPUTE_BIT) ||
-		!create_layout(t->device,&pending.layouts[2],9,8,0,7,VK_SHADER_STAGE_FRAGMENT_BIT) ||
+		!create_layout(t->device,&pending.layouts[1],7,2,5,-1,VK_SHADER_STAGE_COMPUTE_BIT) ||
+		!create_layout(t->device,&pending.layouts[2],10,9,0,7,VK_SHADER_STAGE_FRAGMENT_BIT) ||
 		!create_layout(t->device,&pending.layouts[3],10,7,3,-1,VK_SHADER_STAGE_COMPUTE_BIT)) goto fail;
-	VkDescriptorPoolSize sizes[3]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,35},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,13},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2}};
+	VkDescriptorPoolSize sizes[3]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,37},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,14},{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,2}};
 	VkDescriptorPoolCreateInfo pool={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,.maxSets=6,.poolSizeCount=3,.pPoolSizes=sizes};
 	if (vkCreateDescriptorPool(t->device,&pool,NULL,&pending.pool)!=VK_SUCCESS || !pending.pool) goto fail;
 	VkDescriptorSetLayout set_layouts[6]={pending.layouts[0],pending.layouts[1],pending.layouts[2],pending.layouts[2],pending.layouts[3],pending.layouts[3]};
@@ -48,7 +48,7 @@ bool RCReceiverDescriptors_Create(rc_receiver_descriptors_t *out,const rc_receiv
 		RC_RECEIVER_RESOLVED_INDIRECT,RC_RECEIVER_RESOLVED_DIRECT,RC_RECEIVER_RESOLVED_MINIMUM,
 		RC_RECEIVER_HALF_POSITION,RC_RECEIVER_HALF_NORMAL,RC_RECEIVER_HALF_STATUS,RC_RECEIVER_ID,RC_RECEIVER_RESOLVED_INDIRECT,RC_RECEIVER_RESOLVED_DIRECT,RC_RECEIVER_RESOLVED_MINIMUM,
 		RC_RECEIVER_HALF_INDIRECT,RC_RECEIVER_HALF_DIRECT,RC_RECEIVER_HALF_MINIMUM};
-	VkDescriptorImageInfo images[48]={0}; VkWriteDescriptorSet writes[50]={0};
+	VkDescriptorImageInfo images[51]={0}; VkWriteDescriptorSet writes[53]={0};
 	for (unsigned i=0;i<46;++i) {
 		unsigned set=i<6?0:i<12?1:i<19?2:i<26?3:i<36?4:5;
 		unsigned binding=set==0?i:set==1?i-6:set==2?i-12:set==3?i-19:set==4?i-26:i-36;
@@ -68,7 +68,17 @@ bool RCReceiverDescriptors_Create(rc_receiver_descriptors_t *out,const rc_receiv
 		writes[48+i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=sets[2+i],.dstBinding=8,
 			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&images[46+i]};
 	}
-	vkUpdateDescriptorSets(t->device,50,writes,0,NULL);
+	/* Light records: the direct pass writes binding 6; forward binding 9 reads them. */
+	images[48]=(VkDescriptorImageInfo){.imageView=t->images[RC_RECEIVER_HALF_RECORD].view,.imageLayout=VK_IMAGE_LAYOUT_GENERAL};
+	writes[50]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=sets[1],.dstBinding=6,
+		.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,.pImageInfo=&images[48]};
+	for(unsigned i=0;i<2;++i) {
+		images[49+i]=(VkDescriptorImageInfo){.sampler=nearest,.imageView=t->images[RC_RECEIVER_HALF_RECORD].view,
+			.imageLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+		writes[51+i]=(VkWriteDescriptorSet){.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=sets[2+i],.dstBinding=9,
+			.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&images[49+i]};
+	}
+	vkUpdateDescriptorSets(t->device,53,writes,0,NULL);
 	RCReceiverDescriptors_Destroy(out); *out=pending; return true;
 fail:
 	RCReceiverDescriptors_Destroy(&pending); return false;

@@ -25,6 +25,7 @@
 #endif
 
 #include "radiance_light_query_free.glsl"
+#include "radiance_light_record.glsl"
 /* Shaders that enable GL_EXT_control_flow_attributes define this as
  * [[dont_unroll]] so that each ray loop inlines one scene traversal. */
 #ifndef RC_DONT_UNROLL
@@ -489,6 +490,9 @@ vec3 RC_EvaluateOneLight (RCLight light, vec3 position, vec3 normal)
 #if RC_RECEIVER_SHADOW_EXPORT
 	rcShadowLast = vec3 (0.0);
 #endif
+#if RC_LIGHT_RECORD_EXPORT
+	rcRecordUnshadowed = vec3 (0.0);
+#endif
 	/* Only the side an emitter shines to (RC_EmitterSideLit). */
 	if (!RC_EmitterSideLit (light, position)) return vec3 (0.0);
 	/* area_axis.z marks compiler-style angle and spot parameters. Emissive,
@@ -570,6 +574,9 @@ vec3 RC_EvaluateOneLight (RCLight light, vec3 position, vec3 normal)
 		(rawCosine == 0.0 && !compilerLight) || attenuation <= 0.0) return vec3 (0.0);
 	float cosine = max (rawCosine, 0.0);
 	if (compilerLight) cosine = mix (1.0, cosine, clamp (light.area_axis.x, 0.0, 1.0));
+#if RC_LIGHT_RECORD_EXPORT
+	rcRecordUnshadowed = color * (light.color_intensity.w * cosine * attenuation * gain);
+#endif
 	vec3 visibility = light.metadata.x == RC_LIGHT_EMISSIVE ? RC_EmissiveVisibility (light, position, normal) :
 		RC_LightTransmittance (position, normal, direction, distance, light.metadata.x == RC_LIGHT_DIRECTIONAL);
 	if (max (visibility.r, max (visibility.g, visibility.b)) <= 0.0) return vec3 (0.0);
@@ -600,6 +607,9 @@ void RC_EvaluateDirectSided (vec3 position, vec3 normal, bool twoSided, out vec3
 {
 #if RC_RECEIVER_SHADOW_EXPORT
     RC_ReceiverShadowReset();
+#endif
+#if RC_LIGHT_RECORD_EXPORT
+	RC_LightRecordReset ();
 #endif
 	direct = vec3 (0.0);
 	minimum = vec3 (0.0);
@@ -637,6 +647,9 @@ void RC_EvaluateDirectSided (vec3 position, vec3 normal, bool twoSided, out vec3
 #if RC_RECEIVER_SHADOW_EXPORT
 		RC_ReceiverShadowSelectScored (light_index, light, unshadowed, value, hidden);
 #endif
+#if RC_LIGHT_RECORD_EXPORT
+		if (!hidden) RC_LightRecordNote (light_index, unshadowed, value);
+#endif
 		if (RC_IsLocalMinLight (light)) minimum = max (minimum, value);
 		else direct += value;
 	}
@@ -671,6 +684,9 @@ void RC_EvaluateDirectSided (vec3 position, vec3 normal, bool twoSided, out vec3
 #if RC_RECEIVER_SHADOW_EXPORT
 					RC_ReceiverShadowSelectHidden (light_index, light, position, side, value, hidden);
 #endif
+#if RC_LIGHT_RECORD_EXPORT
+					if (!hidden) RC_LightRecordNote (light_index, rcRecordUnshadowed, value);
+#endif
 					if (RC_IsLocalMinLight (light)) minimum = max (minimum, value);
 					else direct += value;
 				}
@@ -688,6 +704,9 @@ void RC_EvaluateDirectSided (vec3 position, vec3 normal, bool twoSided, out vec3
 		vec3 value = RC_EvaluateOneLight (light, position, side);
 #if RC_RECEIVER_SHADOW_EXPORT
 		RC_ReceiverShadowSelect (i, light, position, side, value);
+#endif
+#if RC_LIGHT_RECORD_EXPORT
+		RC_LightRecordNote (i, rcRecordUnshadowed, value);
 #endif
 		if (RC_IsLocalMinLight (light)) minimum = max (minimum, value);
 		else direct += value;

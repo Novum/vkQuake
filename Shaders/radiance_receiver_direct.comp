@@ -17,6 +17,8 @@
 #define RC_LIGHT_SET 1
 #define RC_LIGHT_BINDING_BASE 14
 #define RC_RECEIVER_READONLY 1
+/* Each receiver records its most shadowed lights for OpenPBR (radiance_light_record.glsl). */
+#define RC_LIGHT_RECORD_EXPORT 1
 /* The soft shadow build adds the outer rays for the dominant light. It is its own
  * pipeline so that hard shadows pay no registers for it. */
 #if RC_RECEIVER_SOFT_SHADOWS
@@ -40,6 +42,7 @@ layout(r32ui, set = 0, binding = 2) uniform readonly uimage2D receiverStatus;
 layout(rgba16f, set = 0, binding = 3) uniform writeonly image2D indirectOutput;
 layout(rgba16f, set = 0, binding = 4) uniform writeonly image2D directOutput;
 layout(rgba16f, set = 0, binding = 5) uniform writeonly image2D minimumOutput;
+layout(rgba32ui, set = 0, binding = 6) uniform writeonly uimage2D recordOutput;
 layout(push_constant) uniform RCReceiverExtent { ivec2 size; } extent;
 bool finite16(vec3 v) { return !any(isnan(v)) && !any(isinf(v)) && !any(greaterThan(abs(v),vec3(65504.0))); }
 void main() {
@@ -47,6 +50,7 @@ void main() {
  if(any(greaterThanEqual(pixel,extent.size))) return;
  vec3 direct=vec3(0), minimum=vec3(0), indirect=vec3(0);
  float directValid=0.0, indirectValid=0.0;
+ uvec4 record=uvec4(0);
  uint status=imageLoad(receiverStatus,pixel).r;
 #if RC_RECEIVER_TEXTURE_FILTER
  status&=3u;
@@ -65,8 +69,14 @@ void main() {
     directValid=1.0;
 #if RC_RECEIVER_SOFT_SHADOWS
     float dominance=RC_ReceiverShadowDominance();
-    if(dominance>0.0 && !RC_ReceiverShadowHidden()) direct=RC_ReceiverSoftResult(1u|RC_ReceiverShadowMetadata(),vec4(direct,1.0+dominance),p,n,RC_ReceiverShadowThrough(),twoSided).rgb;
+    if(dominance>0.0 && !RC_ReceiverShadowHidden()) {
+     vec3 hard=direct;
+     direct=RC_ReceiverSoftResult(1u|RC_ReceiverShadowMetadata(),vec4(direct,1.0+dominance),p,n,RC_ReceiverShadowThrough(),twoSided).rgb;
+     /* The selected light's share is now its soft one; rcShadowBest is its unshadowed luminance. */
+     RC_LightRecordSoften(rcShadowSource-1u,rcShadowBest*0.3183098861837907,dot(direct-hard,vec3(0.2126,0.7152,0.0722)));
+    }
 #endif
+    record=RC_LightRecordPack();
    }
    else { direct=vec3(0); minimum=vec3(0); }
   }
@@ -87,4 +97,5 @@ void main() {
  imageStore(indirectOutput,pixel,vec4(indirect,indirectValid));
  imageStore(directOutput,pixel,vec4(direct,directValid));
  imageStore(minimumOutput,pixel,vec4(minimum,directValid));
+ imageStore(recordOutput,pixel,record);
 }
