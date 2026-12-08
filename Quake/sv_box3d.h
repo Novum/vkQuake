@@ -15,4 +15,10 @@ void SV_Box3D_Tick (double frametime);
 qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
 /* `pusher` has walked into `thing`: a player pushes what Box3D moves. */
 void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
+
+/* Box3D's world for this map, made with the map in it if there is none yet;
+ * NULL if Box3D is off (sv_box3d 0) or no world can be made. Whoever keeps
+ * bodies in it holds it, so that it is stepped while there are no props. */
+struct physb3_s *SV_Box3D_World (void);
+void			 SV_Box3D_Hold (int bodies);
 #endif

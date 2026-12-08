@@ -3,6 +3,8 @@
 #include "sv_ecs.h"
 #include "sv_ragdoll.h"
 #include "phys_ragdoll.h"
+#include "phys_box3d_ragdoll.h"
+#include "sv_box3d.h"
 #include "q_ctype.h"
 
 extern cvar_t sv_gravity;
@@ -15,6 +17,11 @@ cvar_t sv_ragdoll_max = {"sv_ragdoll_max", "256", CVAR_ARCHIVE};
 /* How hard a kill throws the body away from whoever made it, in units a
  * second, before what the last blow did beyond killing is added. */
 cvar_t sv_ragdoll_push = {"sv_ragdoll_push", "180", CVAR_ARCHIVE};
+/* A body is made of rigid parts by Box3D, which has it meet props and other
+ * bodies, when Box3D is on (sv_box3d 1). 0 makes it of the engine's own
+ * particles. A body keeps what it was made of, but that Box3D's bodies are
+ * made again of particles when Box3D is turned off. */
+cvar_t sv_ragdoll_box3d = {"sv_ragdoll_box3d", "1", CVAR_ARCHIVE};
 
 /* A body, with all it needs: a model may be loaded again under it. */
 typedef struct
@@ -24,6 +31,9 @@ typedef struct
 	qboolean	  automatic;  /* made for a dead monster, not for a component */
 	ragdoll_rig_t rig;
 	ragdoll_t	  body;
+	/* Or the body Box3D has of it, in the world it is in. */
+	physb3_ragdoll_t *b3;
+	physb3_t		 *world;
 	jointpose_t	  pose[RAGDOLL_MOST_JOINTS];
 	/* The pose it had at the tick before, for whoever draws it between two
 	 * ticks, and whether that is another pose than the one it has now. */
@@ -76,7 +86,11 @@ static struct
 void SV_Ragdoll_Reset (void)
 {
 	for (uint32_t i = 0; i < sv_ragdoll.count; ++i)
+	{
+		/* The world they are in goes after them, with whatever is left in it. */
+		if (sv_ragdoll.bodies[i]->b3) PhysB3_RemoveRagdoll (NULL, sv_ragdoll.bodies[i]->b3);
 		free (sv_ragdoll.bodies[i]);
+	}
 	free (sv_ragdoll.bodies);
 	free (sv_ragdoll.of_entity);
 	free (sv_ragdoll.model_of);
@@ -115,11 +129,21 @@ static void SV_Ragdoll_Remove (uint32_t index, qboolean goes_on)
 	if ((uint32_t)body->entity < sv_ragdoll.entities) sv_ragdoll.of_entity[body->entity] = SV_RAGDOLL_UNKNOWN;
 	if (goes_on && body->entity > 0 && body->entity < qcvm->num_edicts && !EDICT_NUM (body->entity)->free)
 	{
-		edict_t		*ent = EDICT_NUM (body->entity);
-		const float *root = body->body.particles[body->rig.particle_of[body->rig.root]].position;
-		float		 lowest = root[2];
-		for (uint32_t i = 0; i < body->body.body.particle_count; ++i)
-			if (body->body.particles[i].position[2] < lowest) lowest = body->body.particles[i].position[2];
+		edict_t *ent = EDICT_NUM (body->entity);
+		float	 root[3], lowest;
+		if (body->b3)
+		{
+			float mins[3], maxs[3];
+			PhysB3_RagdollBounds (body->world, body->b3, root, mins, maxs);
+			lowest = mins[2] + body->radius;
+		}
+		else
+		{
+			memcpy (root, body->body.particles[body->rig.particle_of[body->rig.root]].position, sizeof (root));
+			lowest = root[2];
+			for (uint32_t i = 0; i < body->body.body.particle_count; ++i)
+				if (body->body.particles[i].position[2] < lowest) lowest = body->body.particles[i].position[2];
+		}
 		ent->v.origin[0] = root[0];
 		ent->v.origin[1] = root[1];
 		ent->v.origin[2] = lowest - body->radius - body->was_mins[2];
@@ -128,6 +152,11 @@ static void SV_Ragdoll_Remove (uint32_t index, qboolean goes_on)
 		VectorSubtract (ent->v.maxs, ent->v.mins, ent->v.size);
 		ent->v.movetype = body->was_movetype;
 		SV_LinkEdict (ent, false);
+	}
+	if (body->b3)
+	{
+		PhysB3_RemoveRagdoll (body->world, body->b3);
+		SV_Box3D_Hold (-1);
 	}
 	free (body);
 	sv_ragdoll.bodies[index] = sv_ragdoll.bodies[--sv_ragdoll.count];
@@ -273,7 +302,19 @@ static sv_ragdoll_t *SV_Ragdoll_Start (edict_t *ent, qboolean automatic)
 	}
 	memcpy (body->pose_before, body->pose, sizeof (body->pose));
 	body->radius = CLAMP (2.0f, body->rig.reach * 0.09f, 6.0f);
-	if (!Ragdoll_Start (&body->body, &body->rig, (const float (*)[12])body->pose, ent->v.velocity, body->radius))
+	body->world = sv_ragdoll_box3d.value > 0 ? SV_Box3D_World () : NULL;
+	if (body->world)
+	{
+		body->b3 = PhysB3_AddRagdoll (body->world, &body->rig, kinds, (const float (*)[12])body->pose, ent->v.velocity, body->radius,
+			PhysB3_RagdollWeight (body->rig.reach));
+		if (!body->b3)
+		{
+			free (body);
+			return NULL;
+		}
+		SV_Box3D_Hold (1);
+	}
+	else if (!Ragdoll_Start (&body->body, &body->rig, (const float (*)[12])body->pose, ent->v.velocity, body->radius))
 	{
 		free (body);
 		return NULL;
@@ -324,7 +365,8 @@ static void SV_Ragdoll_Kill (sv_ragdoll_t *body, const edict_t *ent)
 	if (length < 1) return;
 	const float beyond = CLAMP (0.0f, -ent->v.health, 80.0f), speed = push + beyond * 8;
 	const float velocity[3] = {away[0] / length * speed, away[1] / length * speed, speed * 0.35f};
-	Ragdoll_Shove (&body->body, velocity, 1.0f);
+	if (body->b3) PhysB3_ShoveRagdoll (body->world, body->b3, velocity, 1.0f);
+	else Ragdoll_Shove (&body->body, velocity, 1.0f);
 }
 
 /* The entity goes about with its body: it is where the body's root is, and
@@ -494,8 +536,12 @@ void SV_Ragdoll_Tick (double frametime)
 				{
 					body->automatic = false;
 					if ((fields.push[0] != 0 || fields.push[1] != 0 || fields.push[2] != 0) && isfinite (fields.push[0] + fields.push[1] + fields.push[2]))
-						Ragdoll_Shove (&body->body, fields.push, 0);
-					fields.state = body->body.body.resting ? SV_RAGDOLL_RESTING : SV_RAGDOLL_MOVING;
+					{
+						if (body->b3) PhysB3_ShoveRagdoll (body->world, body->b3, fields.push, 0);
+						else Ragdoll_Shove (&body->body, fields.push, 0);
+					}
+					const qboolean resting = body->b3 ? !PhysB3_RagdollAwake (body->world, body->b3) : body->body.body.resting;
+					fields.state = resting ? SV_RAGDOLL_RESTING : SV_RAGDOLL_MOVING;
 				}
 				else
 					fields.state = SV_RAGDOLL_NONE;
@@ -530,6 +576,13 @@ void SV_Ragdoll_Tick (double frametime)
 			memcpy (body->pose_before, body->pose, sizeof (body->pose));
 			body->pose_moved = false;
 		}
+		/* Box3D moves it, after everything else has moved: SV_Ragdoll_Box3DStepped. */
+		if (body->b3)
+		{
+			PhysB3_RagdollSettle (body->world, body->b3);
+			sv_ragdoll.moving += PhysB3_RagdollAwake (body->world, body->b3);
+			continue;
+		}
 		if (sv_ragdoll.mover_count || body->rides) SV_Ragdoll_Moved (body, ent);
 		if (body->body.body.resting) continue;
 		++sv_ragdoll.moving;
@@ -558,6 +611,48 @@ void SV_Ragdoll_Tick (double frametime)
 	++sv_ragdoll.ticks;
 }
 
+void SV_Ragdoll_Box3DStepped (void)
+{
+	const double start = Sys_DoubleTime ();
+	for (uint32_t i = 0; i < sv_ragdoll.count; ++i)
+	{
+		sv_ragdoll_t *body = sv_ragdoll.bodies[i];
+		if (!body->b3 || !PhysB3_RagdollAwake (body->world, body->b3)) continue;
+		edict_t *ent = EDICT_NUM (body->entity);
+		PhysB3_RagdollPose (body->world, body->b3, (float (*)[12])body->pose);
+		body->pose_moved = true;
+		body->wildest = q_max (body->wildest, PhysB3_RagdollFastest (body->world, body->b3));
+		/* The entity goes with its body: where its root is, its box all of it. */
+		float root[3], mins[3], maxs[3];
+		PhysB3_RagdollBounds (body->world, body->b3, root, mins, maxs);
+		VectorCopy (root, ent->v.origin);
+		VectorSubtract (mins, root, ent->v.mins);
+		VectorSubtract (maxs, root, ent->v.maxs);
+		VectorSubtract (maxs, mins, ent->v.size);
+		SV_LinkEdict (ent, false);
+	}
+	const double ms = (Sys_DoubleTime () - start) * 1000.0;
+	sv_ragdoll.tick_ms += ms;
+	sv_ragdoll.total_ms += ms;
+}
+
+void SV_Ragdoll_LoseBox3D (void)
+{
+	/* Each entity is stood where its body lay and made a body again, of
+	 * particles, from its animation there. A dead monster's is made here, so
+	 * that it is not thrown again as one that has just died; one given the
+	 * component is made again by the next tick. */
+	for (uint32_t i = sv_ragdoll.count; i-- > 0;)
+	{
+		const sv_ragdoll_t *body = sv_ragdoll.bodies[i];
+		if (!body->b3) continue;
+		const int	   entity = body->entity;
+		const qboolean automatic = body->automatic;
+		SV_Ragdoll_Remove (i, true);
+		if (automatic && entity > 0 && entity < qcvm->num_edicts && !EDICT_NUM (entity)->free) SV_Ragdoll_Start (EDICT_NUM (entity), true);
+	}
+}
+
 const jointpose_t *SV_Ragdoll_Pose (int entity, int *numjoints, const jointpose_t **before)
 {
 	if (!sv.active || entity < 1 || (uint32_t)entity >= sv_ragdoll.entities) return NULL;
@@ -569,6 +664,7 @@ const jointpose_t *SV_Ragdoll_Pose (int entity, int *numjoints, const jointpose_
 	return body->pose;
 }
 
+static void SV_Ragdoll_Stats_Of (int entity, qboolean list);
 static void SV_Ragdoll_Stats_f (void)
 {
 	if (!sv.active)
@@ -579,45 +675,101 @@ static void SV_Ragdoll_Stats_f (void)
 	Con_Printf ("Ragdolls: %u bodies, %u moving last tick, %u begun on this map; %.3f ms last tick, mean %.3f ms over %llu ticks\n", sv_ragdoll.count,
 		sv_ragdoll.moving, sv_ragdoll.started, sv_ragdoll.tick_ms, sv_ragdoll.ticks ? sv_ragdoll.total_ms / (double)sv_ragdoll.ticks : 0,
 		(unsigned long long)sv_ragdoll.ticks);
-	if (Cmd_Argc () == 2)
+	if (Cmd_Argc () >= 2)
 	{
-		const int entity = atoi (Cmd_Argv (1));
-		int		  joints = 0;
-		const jointpose_t *pose = SV_Ragdoll_Pose (entity, &joints, NULL);
-		if (!pose) Con_Printf ("Ragdoll %d: none\n", entity);
-		else
+		/* The console may have no VM, or the client's: entities are the server's. */
+		qcvm_t *was = qcvm;
+		PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (&sv.qcvm);
+		SV_Ragdoll_Stats_Of (atoi (Cmd_Argv (1)), Cmd_Argc () >= 3 && !q_strcasecmp (Cmd_Argv (2), "joints"));
+		PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (was);
+	}
+}
+
+/* ragdoll_stats <entity> [joints]: one body, and where each of its joints is. */
+static void SV_Ragdoll_Stats_Of (int entity, qboolean list)
+{
+	int				   joints = 0;
+	const jointpose_t *pose = SV_Ragdoll_Pose (entity, &joints, NULL);
+	if (!pose)
+	{
+		Con_Printf ("Ragdoll %d: none\n", entity);
+		return;
+	}
+	sv_ragdoll_t			 *body = sv_ragdoll.bodies[sv_ragdoll.of_entity[entity] - 1];
+	const aliashdr_t		 *header;
+	const alias_skeleton_t *skeleton = SV_Ragdoll_Skeleton (EDICT_NUM (entity), &header);
+	if (body->b3)
+	{
+		physb3_ragdoll_stats_t stats;
+		float				   root[3], mins[3], maxs[3], stepped = 0;
+		PhysB3_RagdollStats (body->world, body->b3, &stats);
+		PhysB3_RagdollBounds (body->world, body->b3, root, mins, maxs);
+		for (int j = 0; j < joints; ++j)
 		{
-			sv_ragdoll_t *body = sv_ragdoll.bodies[sv_ragdoll.of_entity[entity] - 1];
-			float				middle[3], radius;
-			Ragdoll_Bounds (&body->body, middle, &radius);
-			/* How far the joint that went furthest went in the last tick:
-			 * what is drawn between two ticks is drawn that far apart. */
-			float stepped = 0;
-			for (int j = 0; j < joints; ++j)
-			{
-				const float *now = pose[j].mat, *was = body->pose_before[j].mat;
-				const float	 went[3] = {now[3] - was[3], now[7] - was[7], now[11] - was[11]};
-				stepped = q_max (stepped, sqrtf (went[0] * went[0] + went[1] * went[1] + went[2] * went[2]));
-			}
-			/* And how far what it lies on went in that tick: a body riding
-			 * a lift goes as far as the lift, tick by tick. */
-			float carried = 0;
-			for (uint32_t m = 0; m < sv_ragdoll.mover_count; ++m)
-				for (uint32_t p = 0; p < body->body.body.particle_count; ++p)
-					if (body->on[p] == sv_ragdoll.movers[m].entity)
-					{
-						const float *moved = sv_ragdoll.movers[m].moved;
-						carried = q_max (carried, sqrtf (moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]));
-						break;
-					}
-			Con_Printf (
-				"Ragdoll %d: %s, %u particles, %u links, %u hinges, %d joints, middle %.1f %.1f %.1f, reach %.1f, worst link %.2f, worst hinge %.2f, fastest since last asked %.0f, went %.2f in the last tick and what it lies on %.2f; %u twist limits, its chest turned %.0f degrees on its hips\n",
-				entity,
-				body->body.body.resting ? "resting" : "moving", body->body.body.particle_count, body->body.body.link_count, body->body.body.hinge_count, joints,
-				middle[0], middle[1], middle[2], radius, Phys_WorstLink (&body->body.body), Phys_WorstHinge (&body->body.body), body->wildest, stepped, carried,
-				body->body.body.twist_count, body->body.body.twist_count ? fabsf (Phys_TwistAngle (&body->body.body, 0)) * (float)(180.0 / M_PI) : 0.0f);
-			body->wildest = 0;
+			const float *now = pose[j].mat, *was = body->pose_before[j].mat;
+			const float	 went[3] = {now[3] - was[3], now[7] - was[7], now[11] - was[11]};
+			stepped = q_max (stepped, sqrtf (went[0] * went[0] + went[1] * went[1] + went[2] * went[2]));
 		}
+		/* And how far what it lies on went in that tick: anything that
+		 * moved and whose box its box is on or in. */
+		float carried = 0;
+		for (uint32_t m = 0; m < sv_ragdoll.mover_count; ++m)
+		{
+			const edict_t *mover = EDICT_NUM (sv_ragdoll.movers[m].entity);
+			qboolean	   by = true;
+			for (int axis = 0; axis < 3; ++axis)
+				if (maxs[axis] < mover->v.absmin[axis] - 1 || mins[axis] > mover->v.absmax[axis] + 1) by = false;
+			const float *moved = sv_ragdoll.movers[m].moved;
+			if (by) carried = q_max (carried, sqrtf (moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]));
+		}
+		Con_Printf ("Ragdoll %d: Box3D, %s, %d parts, %d hinges, %d other joints, %d pairs apart, %.1f kg, %d joints, root %.1f %.1f %.1f, middle %.1f %.1f %.1f, "
+					"from %.1f %.1f %.1f to %.1f %.1f %.1f, worst joint %.2f apart and %.1f degrees past its limit (%s), fastest since last asked %.0f, "
+					"went %.2f in the last tick and what it lies on %.2f\n",
+			entity, PhysB3_RagdollAwake (body->world, body->b3) ? "moving" : "resting", stats.bodies, stats.hinges, stats.balls, stats.apart, stats.mass, joints,
+			root[0], root[1], root[2], (mins[0] + maxs[0]) * 0.5f, (mins[1] + maxs[1]) * 0.5f, (mins[2] + maxs[2]) * 0.5f, mins[0], mins[1], mins[2], maxs[0],
+			maxs[1], maxs[2], stats.worst_gap, stats.worst_limit, skeleton && stats.worst_joint >= 0 && stats.worst_joint < skeleton->numjoints ? skeleton->names[stats.worst_joint] : "none",
+				body->wildest, stepped, carried);
+		body->wildest = 0;
+	}
+	else
+	{
+		float middle[3], radius;
+		Ragdoll_Bounds (&body->body, middle, &radius);
+		/* How far the joint that went furthest went in the last tick:
+		 * what is drawn between two ticks is drawn that far apart. */
+		float stepped = 0;
+		for (int j = 0; j < joints; ++j)
+		{
+			const float *now = pose[j].mat, *was = body->pose_before[j].mat;
+			const float	 went[3] = {now[3] - was[3], now[7] - was[7], now[11] - was[11]};
+			stepped = q_max (stepped, sqrtf (went[0] * went[0] + went[1] * went[1] + went[2] * went[2]));
+		}
+		/* And how far what it lies on went in that tick: a body riding
+		 * a lift goes as far as the lift, tick by tick. */
+		float carried = 0;
+		for (uint32_t m = 0; m < sv_ragdoll.mover_count; ++m)
+			for (uint32_t p = 0; p < body->body.body.particle_count; ++p)
+				if (body->on[p] == sv_ragdoll.movers[m].entity)
+				{
+					const float *moved = sv_ragdoll.movers[m].moved;
+					carried = q_max (carried, sqrtf (moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]));
+					break;
+				}
+		Con_Printf (
+			"Ragdoll %d: %s, %u particles, %u links, %u hinges, %d joints, middle %.1f %.1f %.1f, reach %.1f, worst link %.2f, worst hinge %.2f, fastest since last asked %.0f, went %.2f in the last tick and what it lies on %.2f; %u twist limits, its chest turned %.0f degrees on its hips\n",
+			entity,
+			body->body.body.resting ? "resting" : "moving", body->body.body.particle_count, body->body.body.link_count, body->body.body.hinge_count, joints,
+			middle[0], middle[1], middle[2], radius, Phys_WorstLink (&body->body.body), Phys_WorstHinge (&body->body.body), body->wildest, stepped, carried,
+			body->body.body.twist_count, body->body.body.twist_count ? fabsf (Phys_TwistAngle (&body->body.body, 0)) * (float)(180.0 / M_PI) : 0.0f);
+		body->wildest = 0;
+	}
+	if (list)
+	{
+		for (int j = 0; j < joints; ++j)
+			Con_Printf ("  joint %d %s: %.1f %.1f %.1f\n", j, skeleton && j < skeleton->numjoints ? skeleton->names[j] : "?", pose[j].mat[3], pose[j].mat[7],
+				pose[j].mat[11]);
 	}
 }
 
@@ -626,5 +778,6 @@ void SV_Ragdoll_Init (void)
 	Cvar_RegisterVariable (&sv_ragdolls);
 	Cvar_RegisterVariable (&sv_ragdoll_max);
 	Cvar_RegisterVariable (&sv_ragdoll_push);
+	Cvar_RegisterVariable (&sv_ragdoll_box3d);
 	Cmd_AddCommand ("ragdoll_stats", SV_Ragdoll_Stats_f);
 }

@@ -611,6 +611,7 @@ srcs = [
     'Quake/cl_automap.c',
     'Quake/box_world.c',
     'Quake/phys_box3d.c',
+    'Quake/phys_box3d_ragdoll.c',
     'Quake/sv_box3d.c',
     'Quake/cl_blood.c',
     'Quake/r_volume.c',
@@ -1204,6 +1205,10 @@ test('Boxes of any size moved through a map', box_world_test)
 phys_box3d_test = executable('phys_box3d_test', ['tests/phys_box3d_test.c', 'Quake/phys_box3d.c', 'Quake/box_world.c'],
     include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
 test('Rigid bodies by Box3D, in Quake units', phys_box3d_test)
+phys_box3d_ragdoll_test = executable('phys_box3d_ragdoll_test', ['tests/phys_box3d_ragdoll_test.c', 'Quake/phys_box3d_ragdoll.c', 'Quake/phys_box3d.c',
+    'Quake/box_world.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
+    include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+test('Ragdolls of rigid bodies by Box3D', phys_box3d_ragdoll_test)
 stance_test = executable('stance_test', ['tests/stance_test.c', 'Quake/stance.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Player wind, pace and lean', stance_test)

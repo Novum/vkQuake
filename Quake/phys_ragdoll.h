@@ -74,6 +74,11 @@ typedef struct
 	int16_t aim[RAGDOLL_MOST_JOINTS][2];
 	/* Nonzero for a joint in a part of the skeleton that hangs from nothing simulated. */
 	uint8_t		loose[RAGDOLL_MOST_JOINTS];
+	/* Nonzero for a joint of the trunk: a pelvis, a spine, a chest. */
+	uint8_t trunk[RAGDOLL_MOST_JOINTS];
+	/* Nonzero for a simulated joint whose bone is long enough to say how the
+	 * joint above it is turned: not a stub, the place a muzzle's flame is drawn. */
+	uint8_t tells[RAGDOLL_MOST_JOINTS];
 	int16_t		root; /* the joint the rest of the body hangs from */
 	float		reach; /* the furthest any joint is from the root in the bind pose */
 	phys_link_t links[RAGDOLL_MOST_LINKS];

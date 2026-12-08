@@ -50,6 +50,8 @@ physb3_body_t PhysB3_AddModel (physb3_t *world, physb3_kind_t kind, const boxw_t
  * a crate lands on it and it stands on a crate, but one it walks into is
  * left for whoever moves it to push, as hard as it will. */
 physb3_body_t PhysB3_AddBox (physb3_t *world, const float mins[3], const float maxs[3], const float origin[3], bool sideways);
+/* A box that never moves, from `mins` to `maxs` in the world: a floor, for a test. */
+physb3_body_t PhysB3_AddStill (physb3_t *world, const float mins[3], const float maxs[3]);
 void		  PhysB3_Remove (physb3_t *world, physb3_body_t body);
 bool		  PhysB3_Exists (const physb3_t *world, physb3_body_t body);
 

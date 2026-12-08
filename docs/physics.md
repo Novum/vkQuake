@@ -1,9 +1,13 @@
 # Physics: bodies, ragdolls and props
 
-The engine has a small solver of its own, and one thing built on it so far:
-a monster that dies falls down as a ragdoll. A map's movable props are moved
-by another, Box3D ([Props moved by Box3D](#props-moved-by-box3d)). Both are
-simulated on the server.
+A monster that dies falls down as a ragdoll, and a map's movable props
+fall, tumble and stack. Both are rigid bodies of Box3D by default
+([Props moved by Box3D](#props-moved-by-box3d),
+[Ragdolls on Box3D](#ragdolls-on-box3d)), in one world, so that a body lands
+on a crate and a crate on a body. The engine also has a small solver of its
+own, of particles, which made the ragdolls before Box3D did and still makes
+them with `sv_ragdoll_box3d 0` or `sv_box3d 0`. All of it is simulated on the
+server.
 
 | File | What it is |
 | --- | --- |
@@ -11,6 +15,7 @@ simulated on the server.
 | `Quake/phys_ragdoll.c` | A ragdoll from a model's skeleton, and its pose back. No engine dependencies. |
 | `Quake/sv_ragdoll.c` | The server's bodies: which entities have one, what stops them, what carries them. |
 | `Quake/phys_box3d.c` | Rigid bodies by Box3D (`ThirdParty/box3d`), in Quake's units and angles. No engine dependencies. |
+| `Quake/phys_box3d_ragdoll.c` | A ragdoll of Box3D's rigid bodies from the same rig, and its pose back. No engine dependencies. |
 | `Quake/sv_box3d.c` | The server's props: which entities Box3D moves, what pushes them, what they stop. |
 
 ## The solver
@@ -155,10 +160,16 @@ then by the least more that lays its bone where it lies.
   back to its animation, standing where the body lay in the box it had.
 - The entity goes with its body: its origin is the body's root, its box is
   the body's, and its `movetype` is `MOVETYPE_NONE`.
-- Particles are stopped by whatever stops a thing that passes monsters by:
-  the world, static models and brush entities.
+- A body of the engine's own particles is stopped by whatever stops a thing
+  that passes monsters by: the world, static models and brush entities. A
+  body of Box3D's is stopped by what is in Box3D's world
+  ([What is in Box3D's world](#what-is-in-box3ds-world)).
 
 ### Lifts, doors and trains
+
+This is how a body of the engine's own particles rides. One of Box3D's rides
+as a prop does, and goes down with a lift all of it
+([Ragdolls on Box3D](#ragdolls-on-box3d)).
 
 Each tick the server notes which brush entities have moved and how far.
 
@@ -184,14 +195,19 @@ Only a mover's change of place is followed. One that turns is not.
 | `sv_ragdolls` | `1` | A monster that dies becomes a ragdoll. `0` leaves the dead to their animations. |
 | `sv_ragdoll_max` | `256` | The most bodies at once. Past that the dead keep their animations. |
 | `sv_ragdoll_push` | `180` | How hard a kill throws the body, in units a second. `0` for not at all. |
+| `sv_ragdoll_box3d` | `1` | A body is made of Box3D's rigid bodies, when Box3D is on (`sv_box3d 1`). `0` makes it of the engine's own particles. A body keeps what it was made of, but that turning Box3D off makes its bodies again of particles, where they lay, without throwing them. |
 
 `ragdoll_stats` prints how many bodies there are, how many moved last tick
 and what the tick cost. `ragdoll_stats <entity>` prints one body. Among the
 rest it says how fast the fastest part of the body has gone since it was
-last asked: a body riding a lift has no part going at any speed to speak of.
-It also says how far the body went in the last tick and how far what it lies
-on went: riding a lift, the two are the same. And it says whether the body's
-chest is kept from turning on its hips, and how far it lies turned.
+last asked: a body of particles riding a lift has no part going at any
+speed to speak of, and one of Box3D's goes at the lift's speed. It also says
+how far the body went in the last tick and how far what it lies on went:
+riding a lift, the two are the same. For a body of particles it says whether
+the chest is kept from turning on its hips, and how far it lies turned; for
+one of Box3D's, how many parts and joints it is, how heavy, and which joint
+is furthest out of place and past its limit. `ragdoll_stats <entity> joints`
+lists where each joint is as well.
 
 ## Drawing
 
@@ -282,15 +298,96 @@ its mass and whether it is asleep.
 
 - A player standing on a prop is not carried by it.
 - Shots and explosions do not push props. Monsters do not push them either.
-- Static models, which stop ragdolls, do not stop props.
+- Static models do not stop props, nor Box3D's ragdolls. They stop bodies of
+  particles.
 - A door does not stop for a prop. A prop caught between a mover and a wall
   can be thrown out hard.
 - A prop always starts upright: the editor's prop spawn clears its angles.
-- Ragdolls are still the engine's own solver, and do not meet props.
 - Box3D's tick on a large map, and the time it takes to make a large map's
   shapes, have not been measured.
 
+## Ragdolls on Box3D
+
+With `sv_box3d 1` and `sv_ragdoll_box3d 1`, the defaults, a body is made of
+Box3D's rigid bodies, in the world the props are in. It is made from the same
+rig as a body of particles ([A ragdoll from a skeleton](#a-ragdoll-from-a-skeleton)),
+in the pose the monster was in, going as fast as it went, and thrown the same
+way. It meets the map, movers, props and other bodies. It does not meet the
+boxes of players and monsters: a living thing walks through a body as it
+always has, and the body of one that has just died is not caught in its own
+box.
+
+- **Parts.** Each joint whose bone is long enough to be a part of its own,
+  three quarters of a limb's thickness, is a rigid body turned as the joint
+  is turned, so the pose is read straight from the bodies. A part is the
+  capsules of the bones that hang from its joint, as thick as a body of
+  particles is (0.09 of the skeleton's reach, from 2 to 6 units) and a
+  quarter thicker along the trunk. A hand or a foot is a ball. A joint too
+  near the one above it, such as the place a muzzle's flame is drawn, and a
+  joint nothing of the mesh is on, are carried by a part. A loose part of
+  the skeleton, the soldier's gun, which hangs from nothing simulated, is a
+  ball on the part nearest it as it dies, its right hand, and stays in it.
+- **Weight.** 70 kg for a skeleton that reaches 27 units from its root, a
+  man, and as the cube of its reach for others: a shambler is several
+  hundred.
+- **Joints.** A knee or an elbow, as the rig has the hinges, is a hinge that
+  bends from 3 degrees past straight to 145 folded. Every other joint turns
+  any way within a cone about how its bone lay in the bind pose, and about
+  that bone only so far:
+
+  | Joint | Cone | Twist | Friction |
+  | --- | --- | --- | --- |
+  | A joint of the spine, on another | 25° | 18° | all of it |
+  | A stiff joint with a head on it, a neck | 30° | 30° | 0.4 |
+  | A stiff joint with an arm on it, a collarbone | 12° | 10° | 0.5 |
+  | A limb on the lowest part of the trunk that branches, a hip | 70° | 15° | 0.5 |
+  | A limb higher up, or on a collarbone, a shoulder | 90° | 60° | 0.4 |
+  | A head on a stiff joint | 20° | 20° | 0.2 |
+  | A hand or a foot: nothing below it | 40° | 25° | 0.1 |
+  | Anything else: a tail, a tentacle, a finger, a jaw | 35° | 20° | 0.3 |
+
+- **Friction.** Each joint has some, so that a body comes to rest and does
+  not flop for ever: 6 newton metres for a man under Quake's gravity, more
+  for one heavier or taller, times the share in the table, and 0.3 at a
+  hinge. A joint further than a degree past its limit has none until it is
+  back: Box3D brings a joint back to its limit softly, and friction would
+  hold it where it is, past it, for good.
+- **Parts that lie against each other**, in the bind pose, and are not
+  joined, do not collide: a thigh and the other thigh, a neck and a
+  shoulder. Nor does the gun with what it lay in as the body began.
+- **Lifts.** What lies on a mover going down goes down at its speed, and
+  what lies on one that slows, stops or sets off upwards goes as it now
+  goes, as a prop does. A body goes so all of it, the parts that lie on
+  other parts as well, an arm across a chest, a knee left up, unless
+  something else holds some of it up: a body with a hand on a lift and the
+  rest of it on the floor is not pulled down by the lift.
+
+The entity goes with its body as with a body of particles: its origin is
+the root part's, its box the box the parts' shapes are in.
+
+Against bodies of particles, measured:
+
+- `tests/ragdoll_probe.c`, sixty throws of each of the game's fourteen
+  skeletons each of its three ways, 2520 bodies: every body of Box3D's came
+  to rest, in 70 to 190 steps on the whole and 443 at most (an ogre's). Of
+  particles, an enforcer, an ogre and a shalrath did not in 2500 steps. A
+  soldier's joints are wrung far less: its hips 60 degrees at worst against
+  159, its upper arms 99 against 178. At rest a joint was at most 0.28
+  units apart and 9 degrees past its limit (a hell knight's).
+- Big monsters lie high: on the whole, in the way of throwing that left
+  them highest, a shambler's highest joint at rest was 43 units up, a
+  demon's 37 and an ogre's 36. Whether that is a limb left up or a body on
+  its side has not been looked at in the game.
+- A body slides further. The soldier killed in `tests/smoke_ragdoll.py`
+  comes to rest about 540 units from where it stood, against 335 for a body
+  of particles. A body may come to rest on its side, as tall as it is
+  across its shoulders.
+- Reading the poses costs about 0.01 ms a tick in `ragdoll_stats`. Box3D's
+  own step for them is in `box3d_stats`.
+
 ## What is not there yet
+
+These are of bodies of the engine's own particles, but the last two.
 
 - Two bodies pass through each other, and so do a body and a living monster.
 - Bones are kept apart by their middles. A limb thrown hard enough, at more
@@ -304,29 +401,42 @@ its mass and whether it is asleep.
   step.
 - Only the game's own joint names are known. A model with other names gets
   hinges by shape, which makes a shoulder behind a collarbone a hinge.
-- Clients of a network game do not get the poses: they see the animation.
 - A mover that turns does not carry what lies on it.
+- Clients of a network game do not get the poses: they see the animation.
+- Box3D's bodies, with their limits and friction, have been measured and
+  tested without a window, but not yet looked at in the game.
 
 ## Tests
 
 `tests/phys_body_test.c` and `tests/phys_ragdoll_test.c` cover the solver
-and the rig, and run with the unit tests.
+and the rig, and run with the unit tests. So does
+`tests/phys_box3d_ragdoll_test.c`, for Box3D's bodies: the man of the
+other test made of parts and joints as heavy as he should be, his pose read
+back as it was begun, fallen where he stood and thrown, each time lying on
+the floor with his joints together and within their limits and his gun in
+his hand; fallen in his own box; and lying on a lift that goes down at 150
+units a second and stops at once, which he goes down with, all of him, and
+stops with.
 
 `tests/ragdoll_probe.c` is not run with them. It throws a model's own
 skeleton a few hundred ways and says how every joint is drawn at rest: how
 far it is wrung about the bone from the joint above, how far turned in all,
 how many bodies never came to rest and how high the highest joint lies.
 The unit tests have a man made for them, and passed while the game's own
-soldier had no limit on its chest. The file says how to build and run it;
+soldier had no limit on its chest. The file says how to build and run it,
+of particles or, built with `PROBE_BOX3D`, of Box3D's bodies;
 `tests/ragdoll_probe_skeletons.py` takes the skeletons out of a pak.
 
 `tests/smoke_ragdoll.py` runs three soldiers on a dedicated server, with no
-window. One is killed and must lie on the floor with four hinges in it, none
-past its limit, and with its chest kept from turning on its hips. One is made a ragdoll alive and must stand again when its
-component is taken away. One dies where a floor of crates then rises: the
-body must go up on it, rest on it, go down with it without being thrown
-about, a tick behind itself by as much as the crates went in that tick, and
-fall when the crates are removed.
+window, once with bodies of Box3D's and once with bodies of particles
+(`--solver` picks one). One is killed and must lie on the floor with four
+hinges in it, none past its limit, and, of particles, with its chest kept
+from turning on its hips. One is made a ragdoll alive and must stand again
+when its component is taken away. One dies where a floor of crates then
+rises: the body must go up on it, rest on it, go down with it without being
+thrown about, a tick behind itself by as much as the crates went in that
+tick, and fall when the crates are removed. With Box3D, Box3D is then turned
+off, and the dead soldier must be a body of particles, at rest where it lay.
 
 `tests/ecs_client_relink_test.c` checks that the client draws a body half
 way between its two poses half way between two ticks.

@@ -6,6 +6,13 @@
  *   cc -O2 -IQuake -o /tmp/ragdoll_probe tests/ragdoll_probe.c Quake/phys_ragdoll.c Quake/phys_body.c -lm
  *   /tmp/ragdoll_probe /tmp/skeletons/soldier.txt [throws] [how]
  *
+ * The same throws of a ragdoll of rigid bodies by Box3D, phys_box3d_ragdoll.h,
+ * from a probe built with PROBE_BOX3D and the build's Box3D library:
+ *
+ *   cc -O2 -DPROBE_BOX3D -IQuake -IThirdParty/box3d/include -o /tmp/ragdoll_probe_b3 tests/ragdoll_probe.c \
+ *      Quake/phys_ragdoll.c Quake/phys_body.c Quake/phys_box3d.c Quake/phys_box3d_ragdoll.c Quake/box_world.c \
+ *      build/libbox3d.a -lm -lpthread
+ *
  * `how` is 0 for thrown across a floor, 1 for thrown at a step 24 high, and
  * 2 for falling where it stands.
  *
@@ -19,6 +26,9 @@
  * What a joint is said to be goes by its name as the server has it
  * (SV_Ragdoll_JointKinds in Quake/sv_ragdoll.c): keep the two in step. */
 #include "phys_ragdoll.h"
+#ifdef PROBE_BOX3D
+#include "phys_box3d_ragdoll.h"
+#endif
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -153,7 +163,9 @@ int main (int argc, char **argv)
 	fclose (f);
 	Kinds ();
 	static ragdoll_rig_t rig;
-	static ragdoll_t	 body;
+#ifndef PROBE_BOX3D
+	static ragdoll_t body;
+#endif
 	const ragdoll_skeleton_t skeleton = {(uint32_t)count, parents, (const float (*)[12])bind, skinned, kinds};
 	if (!Ragdoll_BuildRig (&rig, &skeleton))
 	{
@@ -165,10 +177,21 @@ int main (int argc, char **argv)
 		printf (" %s turns only so far on %s, measured across %s and %s against %s and %s\n", names[rig.joint_of[rig.twists[t].high]], names[rig.joint_of[rig.twists[t].low]],
 			names[rig.joint_of[rig.twists[t].high_pair[0]]], names[rig.joint_of[rig.twists[t].high_pair[1]]], names[rig.joint_of[rig.twists[t].low_pair[0]]],
 			names[rig.joint_of[rig.twists[t].low_pair[1]]]);
+#ifdef PROBE_BOX3D
+	(void)World; /* Box3D has a floor and a step of its own */
+	/* Quake's gravity, a floor, and the step when there is one. */
+	physb3_t	*b3 = PhysB3_Create (800);
+	const float	 floor_low[3] = {-8192, -8192, -64}, floor_high[3] = {8192, 8192, 0};
+	physb3_body_t step = -1;
+	const float	 radius = fminf (6, fmaxf (2, rig.reach * 0.09f));
+	PhysB3_AddStill (b3, floor_low, floor_high);
+	printf ("Box3D: limbs %.2f thick\n", radius);
+#endif
 	static float world[MOST][12], pose[MOST][12];
 	float		 worst_twist[MOST] = {0}, sum_twist[MOST] = {0}, worst_turn[MOST] = {0}, sum_turn[MOST] = {0}, sum_high = 0;
 	int			 wrung[MOST] = {0}, turned[MOST] = {0}, unrested = 0, slowest = 0, high = 0;
 	long		 all_frames = 0;
+	float		 worst_gap = 0, worst_limit = 0;
 	phys_settings_t settings;
 	Phys_DefaultSettings (&settings);
 	for (int throw = 0; throw < throws; ++throw)
@@ -192,20 +215,60 @@ int main (int argc, char **argv)
 		step_at = how == 1 ? 20 + chance () * 40 : 1e9f;
 		const float about = chance () * 6.2831853f, hard = how == 2 ? chance () * 30 : 60 + chance () * 400;
 		const float shove[3] = {how == 1 ? fabsf (cosf (about)) * hard : cosf (about) * hard, sinf (about) * hard, how == 2 ? 0 : chance () * 200 - 40};
+		int frames = 0;
+#ifdef PROBE_BOX3D
+		if (step >= 0) PhysB3_Remove (b3, step);
+		step = -1;
+		if (how == 1)
+		{
+			const float low[3] = {step_at, -8192, -1}, high[3] = {8192, 8192, 24};
+			step = PhysB3_AddStill (b3, low, high);
+		}
+		physb3_ragdoll_t *ragdoll = PhysB3_AddRagdoll (b3, &rig, kinds, (const float (*)[12])world, NULL, radius, PhysB3_RagdollWeight (rig.reach));
+		if (!ragdoll)
+		{
+			puts ("no Box3D ragdoll can be made of it");
+			return 1;
+		}
+		if (!throw)
+		{
+			physb3_ragdoll_stats_t made;
+			PhysB3_RagdollStats (b3, ragdoll, &made);
+			printf ("Box3D: %d parts, %d hinges, %d other joints, %d pairs kept from colliding, %.1f kg\n", made.bodies, made.hinges, made.balls, made.apart, made.mass);
+		}
+		PhysB3_ShoveRagdoll (b3, ragdoll, shove, 1.0f);
+		for (; frames < 2500 && PhysB3_RagdollAwake (b3, ragdoll); ++frames)
+		{
+			PhysB3_RagdollSettle (b3, ragdoll);
+			PhysB3_Step (b3, 1.0f / 72);
+		}
+		if (PhysB3_RagdollAwake (b3, ragdoll)) ++unrested;
+		PhysB3_RagdollPose (b3, ragdoll, pose);
+		physb3_ragdoll_stats_t after;
+		PhysB3_RagdollStats (b3, ragdoll, &after);
+		worst_gap = fmaxf (worst_gap, after.worst_gap);
+		worst_limit = fmaxf (worst_limit, after.worst_limit);
+		PhysB3_RemoveRagdoll (b3, ragdoll);
+		float top = 0;
+		int	  topmost = 0;
+		for (int j = 0; j < count; ++j)
+			if (rig.particle_of[j] >= 0 && !rig.loose[j] && pose[j][11] > top) top = pose[j][11], topmost = j;
+		if (top > 12 && getenv ("PROBE_HIGH")) printf (" throw %d: %s lies %.1f up\n", throw, names[topmost], top);
+#else
 		Ragdoll_Start (&body, &rig, (const float (*)[12])world, NULL, 2.5f);
 		Ragdoll_Shove (&body, shove, 1.0f);
-		int frames = 0;
 		for (; frames < 2500 && !body.body.resting; ++frames)
 			Phys_Advance (&body.body, &settings, 1.0f / 72, World, NULL);
 		if (!body.body.resting) ++unrested;
-		all_frames += frames;
-		if (frames > slowest) slowest = frames;
 		float top = 0;
 		for (uint32_t i = 0; i < body.body.particle_count; ++i)
 			if (!rig.loose[rig.joint_of[i]] && body.particles[i].position[2] > top) top = body.particles[i].position[2];
+		Ragdoll_Pose (&body, &rig, pose);
+#endif
+		all_frames += frames;
+		if (frames > slowest) slowest = frames;
 		sum_high += top;
 		if (top > 12) ++high;
-		Ragdoll_Pose (&body, &rig, pose);
 		for (int j = 0; j < count; ++j)
 		{
 			int p = parents[j];
@@ -248,6 +311,9 @@ int main (int argc, char **argv)
 	}
 	printf ("%d bodies: %d never came to rest; %ld frames to rest on the whole, %d at the most; the highest joint lies at %.1f on the whole, and over 12 in %d\n", throws, unrested,
 		all_frames / throws, slowest, sum_high / throws, high);
+#ifdef PROBE_BOX3D
+	printf ("Box3D: at rest, a joint was %.2f units apart at worst and %.1f degrees past its limit\n", worst_gap, worst_limit);
+#endif
 	puts ("joint          wrung about the bone above: mean, worst, over 45 | turned in all: mean, worst, over 60");
 	for (int j = 0; j < count; ++j)
 		if (rig.particle_of[j] >= 0 && parents[j] >= 0 && !rig.loose[j])

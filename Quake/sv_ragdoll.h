@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Ragdolls as the server has them: a body of particles for an entity whose
- * model has a skeleton, simulated each tick, that the entity then goes about
- * with. Include after quakedef.h. See docs/physics.md. */
+/* Ragdolls as the server has them: a body for an entity whose model has a
+ * skeleton, of Box3D's rigid parts or of the engine's own particles,
+ * simulated each tick, that the entity then goes about with. Include after
+ * quakedef.h. See docs/physics.md. */
 #ifndef QUIVER_SV_RAGDOLL_H
 #define QUIVER_SV_RAGDOLL_H
 
@@ -34,5 +35,11 @@ void SV_Ragdoll_Tick (double frametime);
  * two ticks draws it between the two, as it does everything else that
  * moves: a body on a lift is then still against the lift. */
 const jointpose_t *SV_Ragdoll_Pose (int entity, int *numjoints, const jointpose_t **before);
+/* Box3D has stepped its world: its bodies' poses are read, and their
+ * entities go with them. */
+void SV_Ragdoll_Box3DStepped (void);
+/* Box3D's world is going: the bodies in it are given up, and made again of
+ * particles where they lay. */
+void SV_Ragdoll_LoseBox3D (void);
 
 #endif

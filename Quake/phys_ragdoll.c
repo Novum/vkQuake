@@ -444,6 +444,8 @@ bool Ragdoll_BuildRig (ragdoll_rig_t *rig, const ragdoll_skeleton_t *s)
 		rig->bones[rig->bone_count++][1] = (uint16_t)rig->particle_of[j];
 	}
 	memcpy (rig->bind, s->bind, sizeof (rig->bind[0]) * (size_t)n);
+	memcpy (rig->trunk, trunk, sizeof (trunk));
+	memcpy (rig->tells, tells, sizeof (tells));
 	/* Room must be left for the rods that tether loose parts. */
 	uint32_t loose = 0;
 	for (int j = 0; j < n; ++j)

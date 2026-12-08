@@ -5,6 +5,7 @@
 #include "sv_box3d.h"
 #include "phys_box3d.h"
 #include "sv_stance.h"
+#include "sv_ragdoll.h"
 
 extern cvar_t sv_gravity, sv_maxspeed;
 
@@ -49,6 +50,7 @@ static struct
 	sv_box3d_entity_t *of; /* by entity number */
 	int				   room;
 	int				   loose;
+	int				   held; /* bodies others keep in it: ragdolls */
 	int				   game_props; /* -1 not yet asked: whether the game's own code has prop_movable */
 	float			   gravity;
 	uint64_t		   ticks;
@@ -89,11 +91,21 @@ static qboolean SV_Box3D_Know (int count)
 	return true;
 }
 
+/* Brushes of the map's own: a door, a lift, a prop_movable. */
 static qmodel_t *SV_Box3D_BrushModel (const edict_t *ent)
 {
 	if (!ent->v.modelindex) return NULL;
 	qmodel_t *model = qcvm->GetModel ((int)ent->v.modelindex);
 	return model && model->type == mod_brush && model->name[0] == '*' ? model : NULL;
+}
+
+/* Brushes of the map's or of a model of their own, maps/b_explob.bsp: what
+ * the hull of a SOLID_BSP entity is cut from. */
+static qmodel_t *SV_Box3D_Brushes (const edict_t *ent)
+{
+	if (!ent->v.modelindex) return NULL;
+	qmodel_t *model = qcvm->GetModel ((int)ent->v.modelindex);
+	return model && model->type == mod_brush ? model : NULL;
 }
 
 /* A map's prop_movable, the engine's own and not the game's. */
@@ -175,20 +187,23 @@ static void SV_Box3D_GiveBack (int e, edict_t *ent)
 /* Whether an entity is a mover to Box3D: drawn of brushes and solid. */
 static qboolean SV_Box3D_IsMover (const edict_t *ent)
 {
-	return !ent->free && ent->v.solid == SOLID_BSP && SV_Box3D_BrushModel (ent);
+	return !ent->free && ent->v.solid == SOLID_BSP && SV_Box3D_Brushes (ent);
 }
 
 /* Whether it is a box: a player, a monster, or a thing that stands still.
- * A player flying through walls is nothing to what Box3D moves either. */
+ * A player flying through walls is nothing to what Box3D moves either, and
+ * nor is a ragdoll's entity: its body is. */
 static qboolean SV_Box3D_IsBox (const edict_t *ent)
 {
-	if (ent->free || ent->v.movetype == MOVETYPE_NOCLIP) return false;
+	if (ent->free || ent->v.movetype == MOVETYPE_NOCLIP || SV_Ragdoll_Pose (NUM_FOR_EDICT ((edict_t *)ent), NULL, NULL)) return false;
 	if (ent->v.solid == SOLID_SLIDEBOX) return true;
 	return ent->v.solid == SOLID_BBOX && ent->v.movetype == MOVETYPE_NONE && !SV_Box3D_BrushModel (ent);
 }
 
 static void SV_Box3D_Release (void)
 {
+	/* The ragdolls in it go first: they are another's. */
+	SV_Ragdoll_LoseBox3D ();
 	for (int e = 1; e < sv_b3.room && e < qcvm->num_edicts; ++e)
 		if (sv_b3.of[e].kind == SV_B3_LOOSE || sv_b3.of[e].kind == SV_B3_GONE) SV_Box3D_GiveBack (e, EDICT_NUM (e));
 	SV_Box3D_Reset ();
@@ -238,7 +253,7 @@ void SV_Box3D_Tick (double frametime)
 		if (!SV_Box3D_Start ()) return;
 		SV_Box3D_Take (e, ent);
 	}
-	if (!sv_b3.loose) return;
+	if (!sv_b3.loose && !sv_b3.held) return;
 	/* What pushes them and what they are stopped by. */
 	for (int e = 1; e < qcvm->num_edicts; ++e)
 	{
@@ -248,7 +263,7 @@ void SV_Box3D_Tick (double frametime)
 		{
 			if (SV_Box3D_IsMover (ent))
 			{
-				of->body = SV_Box3D_AddModel (SV_Box3D_BrushModel (ent), PHYSB3_MOVER, ent->v.origin, ent->v.angles, 0, NULL);
+				of->body = SV_Box3D_AddModel (SV_Box3D_Brushes (ent), PHYSB3_MOVER, ent->v.origin, ent->v.angles, 0, NULL);
 				of->kind = of->body >= 0 ? SV_B3_MOVER : SV_B3_NONE;
 			}
 			else if (SV_Box3D_IsBox (ent))
@@ -293,9 +308,21 @@ void SV_Box3D_Tick (double frametime)
 		SV_LinkEdict (ent, false);
 	}
 	const double ms = (Sys_DoubleTime () - began) * 1000.0;
+	if (sv_b3.held) SV_Ragdoll_Box3DStepped ();
 	sv_b3.tick_ms = ms;
 	sv_b3.total_ms += ms;
 	++sv_b3.ticks;
+}
+
+struct physb3_s *SV_Box3D_World (void)
+{
+	if (!qcvm || qcvm != &sv.qcvm || !sv.active || !qcvm->worldmodel || !(sv_box3d.value > 0)) return NULL;
+	return SV_Box3D_Start () ? sv_b3.world : NULL;
+}
+
+void SV_Box3D_Hold (int bodies)
+{
+	sv_b3.held = q_max (0, sv_b3.held + bodies);
 }
 
 qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace)

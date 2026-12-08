@@ -1,14 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Rigid bodies by Box3D, in Quake's units and angles. See phys_box3d.h. */
-#include "phys_box3d.h"
+#include "phys_box3d_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "box3d/box3d.h"
-#include "box3d/collision.h"
-#include "box3d/math_functions.h"
 
 #define TO_M   (1.0f / PHYSB3_UNITS_PER_METRE)
 #define TO_U   PHYSB3_UNITS_PER_METRE
@@ -24,6 +20,7 @@ typedef struct
 	b3BodyId	  id;
 	physb3_kind_t kind;
 	bool		  used;
+	float		  went_up; /* a mover's: how fast it went up in the step before, in metres a second */
 } physb3_slot_t;
 
 struct physb3_s
@@ -121,6 +118,11 @@ physb3_t *PhysB3_Create (float gravity)
 	w->world = b3CreateWorld (&def);
 	b3World_SetPreSolveCallback (w->world, PhysB3_PreSolve, NULL);
 	return w;
+}
+
+b3WorldId PhysB3_WorldId (const physb3_t *w)
+{
+	return w->world;
 }
 
 void PhysB3_Free (physb3_t *w)
@@ -248,6 +250,8 @@ physb3_body_t PhysB3_AddBox (physb3_t *w, const float mins[3], const float maxs[
 		(b3Vec3){(maxs[0] + mins[0]) * 0.5f * TO_M, (maxs[1] + mins[1]) * 0.5f * TO_M, (maxs[2] + mins[2]) * 0.5f * TO_M});
 	b3ShapeDef def = b3DefaultShapeDef ();
 	def.baseMaterial.friction = 0.6f;
+	def.filter.categoryBits = PHYSB3_BOXES;
+	def.filter.maskBits = ~PHYSB3_LIMBS;
 	if (!sideways)
 	{
 		def.userData = &sideways_free;
@@ -255,6 +259,25 @@ physb3_body_t PhysB3_AddBox (physb3_t *w, const float mins[3], const float maxs[
 	}
 	b3CreateHullShape (body, &def, &box.base);
 	w->slots[slot] = (physb3_slot_t){body, PHYSB3_MOVER, true};
+	return slot;
+}
+
+physb3_body_t PhysB3_AddStill (physb3_t *w, const float mins[3], const float maxs[3])
+{
+	if (!w) return -1;
+	for (int k = 0; k < 3; ++k)
+		if (!(maxs[k] > mins[k])) return -1;
+	const physb3_body_t slot = NewSlot (w);
+	if (slot < 0) return -1;
+	b3BodyDef body_def = b3DefaultBodyDef ();
+	body_def.type = b3_staticBody;
+	const b3BodyId	body = b3CreateBody (w->world, &body_def);
+	const b3BoxHull box = b3MakeOffsetBoxHull ((maxs[0] - mins[0]) * 0.5f * TO_M, (maxs[1] - mins[1]) * 0.5f * TO_M, (maxs[2] - mins[2]) * 0.5f * TO_M,
+		(b3Vec3){(maxs[0] + mins[0]) * 0.5f * TO_M, (maxs[1] + mins[1]) * 0.5f * TO_M, (maxs[2] + mins[2]) * 0.5f * TO_M});
+	b3ShapeDef def = b3DefaultShapeDef ();
+	def.baseMaterial.friction = 0.6f;
+	b3CreateHullShape (body, &def, &box.base);
+	w->slots[slot] = (physb3_slot_t){body, PHYSB3_STILL, true};
 	return slot;
 }
 
@@ -307,9 +330,125 @@ void PhysB3_Put (physb3_t *w, physb3_body_t body, const float origin[3], const f
 	}
 }
 
+/* What a ragdoll is at most: its parts, and each part's joints. */
+#define RIDERS_MOST 64
+
+/* Whether a body lies on something that is not going up or down at `going`,
+ * metres a second: a floor, a ledge, another mover. What else lies under it,
+ * a crate, another part of a ragdoll, holds nothing up here. */
+static bool PhysB3_HeldOtherwise (b3BodyId body, float going)
+{
+	static b3ContactData contacts[RIDERS_MOST];
+	const int			 count = b3Body_GetContactData (body, contacts, RIDERS_MOST);
+	for (int c = 0; c < count; ++c)
+	{
+		const b3BodyId a = b3Shape_GetBody (contacts[c].shapeIdA), b = b3Shape_GetBody (contacts[c].shapeIdB);
+		const bool	   first = B3_ID_EQUALS (a, body);
+		const b3BodyId under = first ? b : a;
+		const b3BodyType type = b3Body_GetType (under);
+		if (type == b3_dynamicBody) continue;
+		for (int m = 0; m < contacts[c].manifoldCount; ++m)
+		{
+			const b3Manifold *manifold = &contacts[c].manifolds[m];
+			/* From the first shape to the second: up, from what is under to the body. */
+			const float up = first ? -manifold->normal.z : manifold->normal.z;
+			if (manifold->pointCount < 1 || up < 0.7f) continue;
+			if (type == b3_staticBody || fabsf (b3Body_GetLinearVelocity (under).z - going) > 1e-3f) return true;
+		}
+	}
+	return false;
+}
+
+/* `body` lies on a mover that now goes up or down at `going`. It goes so
+ * too, and so does all that is jointed to it, a ragdoll's other parts, an
+ * arm across a chest and a knee left up as well as what lies on the mover:
+ * left to fall, they would lag behind, and come down after it. Unless
+ * something else holds some of it up: a body with a hand on a lift and the
+ * rest of it on the floor is not pulled down by the lift. `done` is what
+ * has gone so already. */
+static void PhysB3_Ride (b3BodyId body, float going, bool down, bool up_more, b3BodyId *done, int *done_count)
+{
+	for (int k = 0; k < *done_count; ++k)
+		if (B3_ID_EQUALS (done[k], body)) return;
+	b3BodyId group[RIDERS_MOST];
+	int		 n = 0;
+	group[n++] = body;
+	for (int i = 0; i < n; ++i)
+	{
+		b3JointId joints[RIDERS_MOST];
+		const int count = b3Body_GetJoints (group[i], joints, RIDERS_MOST);
+		for (int j = 0; j < count; ++j)
+		{
+			const b3BodyId a = b3Joint_GetBodyA (joints[j]), b = b3Joint_GetBodyB (joints[j]);
+			const b3BodyId next = B3_ID_EQUALS (a, group[i]) ? b : a;
+			if (b3Body_GetType (next) != b3_dynamicBody) continue;
+			bool seen = false;
+			for (int k = 0; k < n && !seen; ++k)
+				seen = B3_ID_EQUALS (group[k], next);
+			if (!seen && n < RIDERS_MOST) group[n++] = next;
+		}
+	}
+	bool held = false;
+	for (int i = 0; i < n && !held && n > 1; ++i)
+		held = PhysB3_HeldOtherwise (group[i], going);
+	const int riding = held ? 1 : n;
+	for (int i = 0; i < riding; ++i)
+	{
+		b3Vec3 v = b3Body_GetLinearVelocity (group[i]);
+		if ((down && v.z > going) || (up_more && v.z < going))
+		{
+			v.z = going;
+			b3Body_SetLinearVelocity (group[i], v);
+		}
+		if (!held && *done_count < RIDERS_MOST * 4) done[(*done_count)++] = group[i];
+	}
+}
+
+/* What lies on a mover going down goes down with it. Left to fall, it would
+ * be left behind by a lift that sets off downwards at once, as Quake's do,
+ * and come down on it a moment later: a crate or a body hops at the top of
+ * every ride down. And what lies on a mover that has slowed, stopped or
+ * set off upwards goes as it now goes: Box3D would let it on into the mover
+ * a little and push it back out, and a body on a lift that stops at once
+ * would dip into it and bob up. */
+static void PhysB3_Riders (physb3_t *w)
+{
+	static b3ContactData contacts[256];
+	static b3BodyId		 done[RIDERS_MOST * 4];
+	int					 done_count = 0;
+	for (int32_t i = 0; i < w->count; ++i)
+	{
+		physb3_slot_t *slot = &w->slots[i];
+		if (!slot->used || slot->kind != PHYSB3_MOVER) continue;
+		const b3Vec3 going = b3Body_GetLinearVelocity (slot->id);
+		const bool	 down = going.z < -1e-3f, up_more = going.z > slot->went_up + 1e-3f;
+		slot->went_up = going.z;
+		if (!down && !up_more) continue;
+		const int count = b3Body_GetContactData (slot->id, contacts, (int)(sizeof (contacts) / sizeof (contacts[0])));
+		for (int c = 0; c < count; ++c)
+		{
+			const b3BodyId a = b3Shape_GetBody (contacts[c].shapeIdA), b = b3Shape_GetBody (contacts[c].shapeIdB);
+			const bool	   first = B3_ID_EQUALS (a, slot->id);
+			const b3BodyId other = first ? b : a;
+			if (b3Body_GetType (other) != b3_dynamicBody) continue;
+			for (int m = 0; m < contacts[c].manifoldCount; ++m)
+			{
+				const b3Manifold *manifold = &contacts[c].manifolds[m];
+				/* Its normal is from the first shape to the second: up, from the mover to what lies on it. */
+				const float up = first ? manifold->normal.z : -manifold->normal.z;
+				if (manifold->pointCount < 1 || up < 0.7f) continue;
+				PhysB3_Ride (other, going.z, down, up_more, done, &done_count);
+				break;
+			}
+		}
+	}
+}
+
 void PhysB3_Step (physb3_t *w, float seconds)
 {
-	if (w && seconds > 0) b3World_Step (w->world, seconds, 4);
+	if (!w || !(seconds > 0)) return;
+	PhysB3_Riders (w);
+	b3World_Step (w->world, seconds, 4);
 }
 
 void PhysB3_Place (const physb3_t *w, physb3_body_t body, float origin[3], float angles[3], float velocity[3])
