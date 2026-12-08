@@ -1,0 +1,17 @@
+--- a/Quake/editor_ui.c
++++ b/Quake/editor_ui.c
+@@ -1,6 +1,7 @@
+ /* Source-map editor with perspective and orthographic viewports. */
+ #include "quakedef.h"
+ #include "editor_ui.h"
++#include "editor_node_inspector.h"
+ #include "editor_controls.h"
+ #include "editor_actions.h"
+ #include "editor_dialogs.h"
+@@ -2568,6 +2569,7 @@
+ void EditorUI_Draw (cb_context_t *cbx)
+ {
+ 	if (!ui.active) return;
++	EditorNodeInspector_Draw ();
+ 	EditorUI_RefreshShownSelection ();
+ 	EditorUI_PreparePortalEdges ();
