@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Called from SV_SpawnServer after entities are loaded. */
+#include "quakedef.h"
+#include "sv_node_loader.h"
+
+void SV_NodeLoader_TryLoadMap (void)
+{
+	char path[MAX_OSPATH];
+	q_snprintf (path, sizeof (path), "%s/maps/%s.nodes.json", com_gamedir, sv.name);
+	FILE *f = fopen (path, "rb");
+	if (!f) return;
+	fseek (f, 0, SEEK_END);
+	long len = ftell (f);
+	fseek (f, 0, SEEK_SET);
+	if (len <= 0 || len > 4 * 1024 * 1024) { fclose (f); return; }
+	char *json = malloc ((size_t)len + 1);
+	if (!json) { fclose (f); return; }
+	fread (json, 1, (size_t)len, f);
+	json[len] = 0;
+	fclose (f);
+	SV_NodeLoader_Load (json, (size_t)len);
+	free (json);
+}
+
