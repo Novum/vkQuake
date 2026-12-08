@@ -2100,6 +2100,8 @@ static void FP_DrawLanes (void)
 		if (curve < 0)
 			continue;
 		const lse_curve_t *cv = &fp.doc->curves[curve];
+		/* the curves as the file has them, unscaled: r_lipsync_scale only scales the face drawn (snd_lipsync.c), so
+		 * what is edited and saved is the line itself */
 		const int		   columns = (int)r.w;
 		float			   px = 0, py = 0;
 		for (int c = 0; c <= columns; c += 2)

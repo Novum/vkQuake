@@ -30,6 +30,10 @@ Its animation is an `.md5anim` beside it with the same name
 (`progs/scientist.md5anim`); with none, it has one frame, its bind pose. The
 skeleton of the animation must be the skeleton of the model, as for MD5.
 
+Animation clips of its own, `.mdxanim`, play on it over that: the joints by name, its face shapes as curves, events
+and root motion, with a masked or additive layer over them (`anim_play`, `anim_layer`). See
+[Animation clips](mdxanim.md), and [animgraph.md](animgraph.md) for the animation graph they are for.
+
 It is read again while the game runs when it changes on disk, as an MD5 model
 is (see [Models read again while the game runs](model-reload.md)): the `.mdx`,
 its `.md5anim`, its skins and materials are watched. `model_reload

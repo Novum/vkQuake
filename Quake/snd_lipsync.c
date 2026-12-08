@@ -196,9 +196,25 @@ static void Lipsync_Reload_f (void)
 	Con_Printf ("lip sync sidecars will be read again\n");
 }
 
-/* The face weights an entity's lines give it now, added to weights (one for each morph of the model). False when the
- * entity is not talking. */
-qboolean Lipsync_MorphWeights (int entnum, const mdx_model_t *mdx, float *weights)
+/* r_lipsync_scale times what fades a line (1 while it plays, down to 0 as it is cut off): what every weight of the
+ * line is multiplied by, for a line played in the game and for the Faceposer's preview alike. Nothing clamps it. */
+static float Lipsync_WeightScale (float fade)
+{
+	return fade * r_lipsync_scale.value;
+}
+
+/* Of each shape a line moves, how far the line has the face (fade, as it is cut off), into cover; NULL is none. */
+static void Lipsync_Cover (const lipsync_t *ls, const int *map, float fade, int count, float *cover)
+{
+	if (!cover) return;
+	for (int c = 0; c < ls->numcurves; ++c)
+		if (map[c] >= 0 && map[c] < count && cover[map[c]] < fade) cover[map[c]] = fade;
+}
+
+/* The face weights an entity's lines give it now, added to weights (one for each morph of the model), and, if cover
+ * is not NULL, how far the line has each shape it moves, 0 to 1, for what is under it (an animation clip's face).
+ * False when the entity is not talking. */
+qboolean Lipsync_MorphLayer (int entnum, const mdx_model_t *mdx, float *weights, float *cover)
 {
 	if (!mdx || !mdx->nummorphs)
 		return false;
@@ -210,7 +226,11 @@ qboolean Lipsync_MorphWeights (int entnum, const mdx_model_t *mdx, float *weight
 			return false;
 		const int bound = Lipsync_Bind (preview.ls, (const char (*)[LIPSYNC_NAME])mdx->morph_names, mdx->nummorphs, map);
 		if (bound)
-			Lipsync_AddWeights (preview.ls, map, preview.seconds, 1.0f, weights);
+		{
+			/* as loud as the game plays it: r_lipsync_scale (the timeline's curves stay the file's, unscaled) */
+			Lipsync_AddWeights (preview.ls, map, preview.seconds, Lipsync_WeightScale (1.0f), weights);
+			Lipsync_Cover (preview.ls, map, 1.0f, mdx->nummorphs, cover);
+		}
 		if (map != local)
 			free (map);
 		return bound > 0;
@@ -232,9 +252,21 @@ qboolean Lipsync_MorphWeights (int entnum, const mdx_model_t *mdx, float *weight
 	int *map = v->ls->numcurves <= 256 ? local : (int *)malloc (sizeof (int) * (size_t)v->ls->numcurves);
 	if (!map) return false;
 	const int bound = Lipsync_Bind (v->ls, (const char (*)[LIPSYNC_NAME])mdx->morph_names, mdx->nummorphs, map);
-	if (bound) Lipsync_AddWeights (v->ls, map, (float)t, fade * r_lipsync_scale.value, weights);
+	if (bound)
+	{
+		Lipsync_AddWeights (v->ls, map, (float)t, Lipsync_WeightScale (fade), weights);
+		/* a line lingering past its end hands the face back over the linger */
+		float hold = fade;
+		if (t > v->ls->duration) hold *= 1.0f - (float)((t - v->ls->duration) / LIPSYNC_LINGER);
+		Lipsync_Cover (v->ls, map, hold, mdx->nummorphs, cover);
+	}
 	if (map != local) free (map);
 	return bound > 0;
+}
+
+qboolean Lipsync_MorphWeights (int entnum, const mdx_model_t *mdx, float *weights)
+{
+	return Lipsync_MorphLayer (entnum, mdx, weights, NULL);
 }
 
 /* Finished lines are let go of once a frame. */

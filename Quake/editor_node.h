@@ -81,6 +81,8 @@ void EditorNode_Init (editor_document_t *doc);
 void EditorNode_Free (editor_document_t *doc);
 
 editor_node_id_t EditorNode_Create (editor_document_t *doc, const char *name, editor_node_id_t parent);
+/* Free point entity with only a Transform, placed at origin (or zero). */
+editor_node_id_t EditorNode_CreatePoint (editor_document_t *doc, const char *name, const float origin[3], editor_node_id_t parent);
 bool EditorNode_Destroy (editor_document_t *doc, editor_node_id_t id);
 editor_node_t *EditorNode_Get (editor_document_t *doc, editor_node_id_t id);
 

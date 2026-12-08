@@ -1,4 +1,5 @@
 #include "quakedef.h"
+#include "cl_anim.h"
 #include "radiance_scene_alias.h"
 #include "radiance_alias.h"
 #include "mdx_morph.h"
@@ -32,6 +33,13 @@ static bool RCScene_AliasJoints (const entity_t *entity, const aliashdr_t *mainh
 	if (body)
 	{
 		*joints1 = *joints2 = body->mat;
+		return true;
+	}
+	/* an entity playing animation clips: the joints they put it in, in the model's space (cl_anim.c) */
+	const jointpose_t *played = CL_AnimPose (entity, skeleton->numjoints);
+	if (played)
+	{
+		*joints1 = *joints2 = played->mat;
 		return true;
 	}
 	if (pose1 >= (uint32_t)skeleton->numposes || pose2 >= (uint32_t)skeleton->numposes) return false;
@@ -133,6 +141,7 @@ uint64_t RCScene_AliasRevision (const entity_t *entity)
 	if (model->skeleton && model->skeleton->numjoints > 0)
 	{
 		const jointpose_t *body = CL_RagdollPose (entity, model->skeleton->numjoints);
+		if (!body) body = CL_AnimPose (entity, model->skeleton->numjoints);
 		if (body) hash = RCScene_AliasHash (hash, body, (size_t)model->skeleton->numjoints * sizeof (*body));
 	}
 	/* A face that moves is another shape: in steps of a 128th, so that one that has all but stopped is not made again. */

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_mesh.c: triangle model functions
 
 #include "quakedef.h"
+#include "cl_anim.h"
 #include "gl_heap.h"
 #include "radiance_alias.h"
 #include "radiance_scene_alias.h"
@@ -1106,6 +1107,8 @@ void R_UpdateAnimatedBLASes (cb_context_t *cbx)
 				VkDeviceAddress	   joints_address = hdr->joints_buffer_address;
 				uint32_t		   joints_first[2] = {(uint32_t)(pose1 * hdr->numjoints), (uint32_t)(pose2 * hdr->numjoints)};
 				const jointpose_t *body = CL_RagdollPose (e, hdr->numjoints);
+				/* nor are the joints an entity's animation clips put it in (cl_anim.c) */
+				if (!body) body = CL_AnimPose (e, hdr->numjoints);
 				if (body)
 				{
 					VkDescriptorSet unused;

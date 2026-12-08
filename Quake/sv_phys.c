@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_phys.c
 
 #include "quakedef.h"
+#include "cl_anim.h"
 #include "sv_stance.h"
 #include "sv_box3d.h"
 #include "sv_dialogue.h"
@@ -2669,6 +2670,7 @@ void SV_Physics (void)
 	 * answers is not also a weapon chosen. */
 	SV_Dialogue_Tick ();
 	SV_Character_Tick ();
+	CL_Anim_DriveServer (); /* root motion of graphs in drive mode */
 	SV_QuiverMapTick ();
 	SV_Mannequin_Tick (host_frametime);
 	SV_Humanoid_Tick (host_frametime);

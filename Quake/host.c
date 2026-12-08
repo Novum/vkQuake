@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "editor.h"
 #include "model_editor.h"
 #include "faceposer.h"
+#include "cl_anim.h"
 #include "static_models_engine.h"
 #include "model_reload.h"
 #include <setjmp.h>
@@ -1499,6 +1500,7 @@ void Host_Init (void)
 		BGM_Init ();
 		Sbar_Init ();
 		CL_Init ();
+		CL_Anim_Init ();
 		Editor_Init ();
 		ModelEditor_Init ();
 		Faceposer_Init ();
