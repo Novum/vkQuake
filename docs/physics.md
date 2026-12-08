@@ -270,6 +270,26 @@ prop stops a player, a monster, a shot or a thrown thing where it is drawn.
 A box that stops against one is kept about a sixth of a unit off it. A box
 that begins inside a prop is not stopped by it: it is on its way out.
 
+### Fences with holes
+
+A fence or a grate whose texture has holes in it ([Cutouts](stance.md#cutouts)) has holes to
+Box3D too. This holds in the map and in a prop made of one. When a shape touches a piece of the
+fence, the piece asks whether a kept texel is in the outline of the
+shape's box, seen square on to the fence's faces. This is the same rule a player's box
+meets. Where there is none, the two go through each other for that step.
+
+- A crate dropped on a grate rests on a strand, and falls through a hole it
+  fits.
+- The fence does the asking, so this holds for anything Box3D moves: props, and the parts of a ragdoll.
+- Box3D's contacts begin a little before two shapes touch. Because of that, a face of
+  the piece that is not a cutout's holds what is within a unit of it.
+- Box3D asks about a shape's box, not the shape. A long part lying slantwise
+  over a hole can be held by a strand that only its box reaches.
+
+A shot at a prop made of a fence goes through its holes: it is traced
+through the prop's model, placed and turned as the prop is drawn. A box that Quake moves,
+a player or a monster, still meets such a prop as its whole body.
+
 ### Pushing
 
 A player who walks into a prop pushes it, as fast as half their pace. One
@@ -312,7 +332,8 @@ With `sv_box3d 1` and `sv_ragdoll_box3d 1`, the defaults, a body is made of
 Box3D's rigid bodies, in the world the props are in. It is made from the same
 rig as a body of particles ([A ragdoll from a skeleton](#a-ragdoll-from-a-skeleton)),
 in the pose the monster was in, going as fast as it went, and thrown the same
-way. It meets the map, movers, props and other bodies. It does not meet the
+way. It meets the map, movers, props and other bodies, and goes through a
+fence's holes as a prop does ([Fences with holes](#fences-with-holes)). It does not meet the
 boxes of players and monsters: a living thing walks through a body as it
 always has, and the body of one that has just died is not caught in its own
 box.
@@ -450,6 +471,13 @@ python3 tests/smoke_ragdoll.py --binary build/vkquake --basedir /path/to/quake \
 against the renderer's turn, the corners of pieces, a crate dropped on a
 floor, a box swept along, onto and away from it, a point shot at it, a mover
 pushing it, and a player's box that holds a crate up but does not shove it.
+
+`tests/phys_box3d_holes_test.c` runs with the unit tests. It uses a slab that holds
+only what is over a strand along it, placed off the origin, unturned and turned. A cube and a
+capsule (a ragdoll's parts are capsules) dropped over the strand rest on it.
+Dropped over a hole, they fall through to the floor below. `tests/smoke_cutout.py`
+([Cutouts](stance.md#cutouts)) drops two of a map's crates on a grate shelf,
+one over a strand and one over a hole, and shoots at a grate made a prop.
 
 `tests/smoke_box3d.py` runs a small map on a dedicated server, with no
 window: a crate falls to the floor, another lands on it and rests there, a
