@@ -305,13 +305,22 @@ void SV_Box3D_Tick (double frametime)
 		sv_b3.gravity = sv_gravity.value;
 		PhysB3_SetGravity (sv_b3.world, sv_b3.gravity);
 	}
-	/* Minimal grab hook: update and apply torque before the step. */
+	/* Grab hook bound to the use key (button1). */
 	if (svs.maxclients > 0)
 	{
 		client_t *cl = &svs.clients[0];
-		vec2_t mouse = {0, 0}; /* real mouse delta would come from cmd */
-		SV_Grab_Update (&cl->cmd, cl->edict->v.origin, cl->edict->v.angles, mouse, seconds);
-		SV_Grab_ApplyTorque (sv_b3.world);
+		edict_t *player = cl->edict;
+		qboolean use_held = player && player->v.button1;
+		if (use_held)
+		{
+			vec2_t mouse = {0, 0}; /* real mouse delta would come from cmd */
+			SV_Grab_Update (&cl->cmd, player->v.origin, player->v.angles, mouse, seconds);
+			SV_Grab_ApplyTorque (sv_b3.world);
+		}
+		else
+		{
+			SV_Grab_Clear ();
+		}
 	}
 	for (int i = 0; i < steps; ++i)
 		PhysB3_Step (sv_b3.world, seconds / (float)steps);
