@@ -31,6 +31,9 @@ void SV_Grab_ApplyTorque (physb3_t *world);
 /* Clear any active grab (button released, body destroyed, etc.). */
 void SV_Grab_Clear (void);
 
+/* Register cvars and clear state. Call from SV_Box3D_Init. */
+void SV_Grab_Init (void);
+
 extern cvar_t sv_grab_strength; /* base player force, newtons */
 extern cvar_t sv_grab_mouse;    /* how much mouse movement becomes torque */
 
