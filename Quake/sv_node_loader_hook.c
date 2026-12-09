@@ -5,6 +5,8 @@
 
 void SV_NodeLoader_TryLoadMap (void)
 {
+	/* Nothing of the last map's document is kept into this one. */
+	SV_NodeLoader_Clear ();
 	char path[MAX_OSPATH];
 	q_snprintf (path, sizeof (path), "%s/maps/%s.nodes.json", com_gamedir, sv.name);
 	FILE *f = fopen (path, "rb");

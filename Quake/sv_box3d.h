@@ -21,4 +21,10 @@ void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
  * bodies in it holds it, so that it is stepped while there are no props. */
 struct physb3_s *SV_Box3D_World (void);
 void			 SV_Box3D_Hold (int bodies);
+/* An entity is moved by `body` from now, a loose body made in
+ * SV_Box3D_World (): it goes where the body goes, as a prop does, and is
+ * forgotten with it. Its movetype becomes MOVETYPE_NONE. */
+void SV_Box3D_Adopt (edict_t *ent, int32_t body);
+/* The loose body that moves an entity, or -1. */
+int32_t SV_Box3D_BodyOf (const edict_t *ent);
 #endif

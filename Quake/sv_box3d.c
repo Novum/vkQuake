@@ -8,6 +8,7 @@
 #include "sv_stance.h"
 #include "sv_ragdoll.h"
 #include "sv_grab.h"
+#include "sv_node_loader.h"
 
 extern cvar_t sv_gravity, sv_maxspeed;
 
@@ -267,6 +268,8 @@ void SV_Box3D_Tick (double frametime)
 		if (!SV_Box3D_Start ()) return;
 		SV_Box3D_Take (e, ent);
 	}
+	/* Bodies the map's node document asked for (sv_node_loader.c). */
+	SV_NodeLoader_Bind ();
 	if (!sv_b3.loose && !sv_b3.held) return;
 	/* The time this tick moves Box3D by: what a mover is told to cover, and
 	 * what is stepped, a slice at a time. */
@@ -351,6 +354,29 @@ void SV_Box3D_Tick (double frametime)
 	sv_b3.tick_ms = ms;
 	sv_b3.total_ms += ms;
 	++sv_b3.ticks;
+}
+
+void SV_Box3D_Adopt (edict_t *ent, physb3_body_t body)
+{
+	if (!sv_b3.world || !ent || ent->free || body < 0) return;
+	const int e = NUM_FOR_EDICT (ent);
+	if (!SV_Box3D_Know (e + 1)) return;
+	sv_box3d_entity_t *of = &sv_b3.of[e];
+	if (of->kind != SV_B3_NONE) SV_Box3D_Forget (e);
+	of->body = body;
+	of->kind = SV_B3_LOOSE;
+	of->modelindex = (int)ent->v.modelindex;
+	++sv_b3.loose;
+	/* As with a prop: Quake's toss and pushers leave it alone now. */
+	ent->v.movetype = MOVETYPE_NONE;
+}
+
+physb3_body_t SV_Box3D_BodyOf (const edict_t *ent)
+{
+	if (!sv_b3.world || !ent || ent->free || qcvm != &sv.qcvm) return -1;
+	const int e = NUM_FOR_EDICT ((edict_t *)ent);
+	if (e >= sv_b3.room || sv_b3.of[e].kind != SV_B3_LOOSE) return -1;
+	return sv_b3.of[e].body;
 }
 
 struct physb3_s *SV_Box3D_World (void)
