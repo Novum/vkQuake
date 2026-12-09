@@ -1076,7 +1076,7 @@ static void TestNodeMarkers3D (editor_ui_adapter_t *base)
 	EditorNodeUI_Init (); EditorNodeUI_Clear ();
 	const float at[3] = {112, 0, 96};
 	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
-	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved ();
+	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved (); EditorNodeUI_HistoryClear ();
 	selected = 0; Mouse (320,211); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
 	assert (EditorNodeInspector_Selected () == id && selected == -1 && !EditorNodeUI_Dirty ());
 	/* a point entity at the same place wins the tie */

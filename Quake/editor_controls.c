@@ -5,6 +5,9 @@
 #include "editor_controls.h"
 #include "editor_dialogs.h"
 #include "ui_control.h"
+#include "editor_node_ui.h"
+#include "editor_node_fields.h"
+#include "editor_node_inspector.h"
 #include "q_ctype.h"
 #include <stdint.h>
 #include <limits.h>
@@ -23,9 +26,10 @@ static editor_chrome_t chrome = {24, 22, 68, 240, 900};
 #define EDITOR_PROPERTY_ROW_HEIGHT 24.0f
 typedef struct
 {
-	ui_control_t *row, *label, *edit;
-	int			  entity;
-	char		  key[64];
+	ui_control_t	*row, *label, *edit;
+	int				 entity;
+	editor_node_id_t node; /* a field of this node of the node document, not an entity's */
+	char			 key[64];
 } editor_property_row_t;
 static struct
 {
@@ -276,12 +280,40 @@ static void EditorControls_ModelAction (ui_control_t *control,void *user)
  * by its kind; an empty field removes it. The row that adds a property
  * takes its name, a space, and its value. A refusal leaves the text to be
  * mended, with the reason on the status line. */
+/* Enter in a node's field: the same, through the node's checked fields, as
+ * one undo step. The adding row takes a field's name and its value. */
+static void EditorControls_NodeFieldAction (ui_control_t *control, const editor_property_row_t *row, const char *text)
+{
+	char key[64], error[160], note[96], message[256];
+	const char *value = text;
+	if (*row->key) q_strlcpy (key, row->key, sizeof (key));
+	else
+	{
+		size_t length = 0;
+		while (*text == ' ') ++text;
+		while (text[length] && text[length] != ' ' && length < sizeof (key) - 1) { key[length] = text[length]; ++length; }
+		key[length] = 0;
+		value = text + length;
+		if (!*key || text[length] != ' ') { EditorUI_SetStatus ("Type the field's name (such as joint.axis), a space, and its value"); return; }
+	}
+	if (!EditorNodeUI_SetField (row->node, key, value, error, sizeof (error), note, sizeof (note))) { EditorUI_SetStatus (error); return; }
+	if (*note) q_snprintf (message, sizeof (message), "%s set (%s)", key, note);
+	else q_snprintf (message, sizeof (message), "%s set", key);
+	EditorUI_SetStatus (message);
+	if (!*row->key) UI_SetText (control, "");
+	UI_Focus (controls.context, NULL);
+}
 static void EditorControls_PropertyAction (ui_control_t *control, void *user)
 {
 	const unsigned index = (unsigned)(uintptr_t)user;
 	if (index >= (unsigned)controls.property_count) return;
 	const editor_property_row_t *row = &controls.property_rows[index];
 	const char *text = UI_GetText (control);
+	if (row->node != EDITOR_NODE_NONE)
+	{
+		EditorControls_NodeFieldAction (control, row, text);
+		return;
+	}
 	if (row->entity < 0) return;
 	if (*row->key)
 	{
@@ -300,18 +332,44 @@ static void EditorControls_PropertyAction (ui_control_t *control, void *user)
 /* Make one row show a property (or, without an edit, a heading). A field
  * the user is typing in keeps its text, unless the row now stands for
  * something else. */
-static void EditorControls_PropertyRow (int index, int entity, const char *key, const char *label, const char *value, const char *hint)
+static void EditorControls_Row (int index, int entity, editor_node_id_t node, const char *key, const char *label, const char *value, const char *hint)
 {
 	editor_property_row_t *row = &controls.property_rows[index];
-	const qboolean same = row->entity == entity && !strcmp (row->key, key);
+	const qboolean same = row->entity == entity && row->node == node && !strcmp (row->key, key);
 	const qboolean typing = UI_GetFocus (controls.context) == row->edit;
+	const qboolean editable = entity >= 0 || node != EDITOR_NODE_NONE;
 	if (typing && !same) UI_Focus (controls.context, NULL);
-	row->entity = entity; q_strlcpy (row->key, key, sizeof (row->key));
-	UI_SetVisible (row->row, true); UI_SetVisible (row->edit, entity >= 0);
+	row->entity = entity; row->node = node; q_strlcpy (row->key, key, sizeof (row->key));
+	UI_SetVisible (row->row, true); UI_SetVisible (row->edit, editable);
 	if (strcmp (UI_GetText (row->label), label)) UI_SetText (row->label, label);
 	UI_SetTooltip (row->label, hint); UI_SetTooltip (row->edit, hint);
-	if (entity >= 0 && (!typing || !same) && *key && strcmp (UI_GetText (row->edit), value)) UI_SetText (row->edit, value);
-	if (entity >= 0 && !*key && !same) UI_SetText (row->edit, "");
+	if (editable && (!typing || !same) && *key && strcmp (UI_GetText (row->edit), value)) UI_SetText (row->edit, value);
+	if (editable && !*key && !same) UI_SetText (row->edit, "");
+}
+static void EditorControls_PropertyRow (int index, int entity, const char *key, const char *label, const char *value, const char *hint)
+{
+	EditorControls_Row (index, entity, EDITOR_NODE_NONE, key, label, value, hint);
+}
+/* The selected node's fields, first: a heading, each field it has, and a row
+ * to set any other (which adds its component). */
+static int EditorControls_NodeRows (int used)
+{
+	const editor_document_t *doc = EditorNodeUI_Document ();
+	const editor_node_id_t	 id = EditorNodeInspector_Selected ();
+	const editor_node_t		*node = id != EDITOR_NODE_NONE ? EditorNode_Get ((editor_document_t *)doc, id) : NULL;
+	if (!node || used + 3 > EDITOR_PROPERTY_ROWS) return used;
+	char heading[96];
+	q_snprintf (heading, sizeof (heading), "Node %u %s", (unsigned)id, node->name ? node->name : "");
+	EditorControls_Row (used++, -1, EDITOR_NODE_NONE, "", heading, "", "");
+	for (size_t i = 0; i < EditorNodeFields_Count () && used + 1 < EDITOR_PROPERTY_ROWS; ++i)
+	{
+		const editor_node_field_t *field = EditorNodeFields_At (i);
+		char value[256];
+		if (!EditorNodeFields_Get (doc, id, field->key, value, sizeof (value))) continue;
+		EditorControls_Row (used++, -1, id, field->key, field->label, value, field->hint);
+	}
+	EditorControls_Row (used++, -1, id, "", "Set field", "", "Any node field: its name, a space, and its value, such as model.path progs/door.mdl. Enter sets it.");
+	return used;
 }
 /* List the properties of the entities the inspector is about: for each, a
  * heading, the properties its kind is known to have (with the game's
@@ -319,7 +377,7 @@ static void EditorControls_PropertyRow (int index, int entity, const char *key, 
  * add one. Returns the height of the list. */
 static float EditorControls_RefreshProperties (void)
 {
-	int entities[2], used = 0;
+	int entities[2], used = controls.properties ? EditorControls_NodeRows (0) : 0;
 	const int count = controls.properties ? EditorUI_PropertyEntities (entities) : 0;
 	for (int e = 0; e < count; ++e)
 	{
@@ -342,7 +400,7 @@ static float EditorControls_RefreshProperties (void)
 	{
 		editor_property_row_t *row = &controls.property_rows[i];
 		if (UI_GetFocus (controls.context) == row->edit) UI_Focus (controls.context, NULL);
-		UI_SetVisible (row->row, false); row->entity = -1; row->key[0] = 0;
+		UI_SetVisible (row->row, false); row->entity = -1; row->node = EDITOR_NODE_NONE; row->key[0] = 0;
 	}
 	controls.property_count = used;
 	return (float)used * EDITOR_PROPERTY_ROW_HEIGHT;

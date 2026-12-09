@@ -8,6 +8,9 @@
 #include "editor_dialogs.h"
 #include "editor_selection.h"
 #include "editor_model_preview.h"
+#include "editor_node_ui.h"
+#include "editor_node_inspector.h"
+#include "editor_node_fields.h"
 #include <assert.h>
 #include <stdarg.h>
 
@@ -1743,6 +1746,51 @@ static void TestProperties (void)
 	EditorMap_Free (&fake_entities);
 }
 
+/* The selected node's fields in the inspector, edited like an entity's
+ * properties: each field it has, a row to set any other (adding its
+ * component), a refusal with its reason, and one undo step a change. */
+static void TestNodeFields (void)
+{
+	Scene (true);
+	editor_ui_adapter_t api = *EditorUI_Adapter ();
+	api.entity = NULL; /* no map properties: only the node's rows */
+	EditorUI_SetActive (false); EditorUI_SetAdapter (&api); EditorUI_SetView (EDITOR_VIEW_TOP); EditorUI_SetActive (true); Mouse (640, 360);
+	EditorNodeUI_Init (); EditorNodeUI_Clear ();
+	const float at[3] = {16, 0, 0};
+	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
+	EditorNodeUI_HistoryClear ();
+	EditorNodeInspector_Select (EDITOR_NODE_NONE); Frame ();
+	assert (!TextCount ("Set field") && !FieldValue ("Origin"));
+	EditorNodeInspector_Select (id); Frame ();
+	char heading[32]; q_snprintf (heading, sizeof (heading), "Node %u door", (unsigned)id);
+	assert (TextCount (heading) == 1 && Field ("Name", "door") && Field ("Parent", "none") && Field ("Origin", "16 0 0") && Field ("Angles", "0 0 0"));
+	assert (!FieldValue ("Axis") && TextCount ("Set field") == 1);
+	/* a field's own row */
+	EnterField ("Origin", "32 8 0"); Key (K_ENTER);
+	assert (Field ("Origin", "32 8 0") && !strcmp (EditorUI_GetStatus (), "transform.origin set"));
+	/* the row that sets any field adds the component */
+	EnterField ("Set field", "joint.axis 0 0 2"); Key (K_ENTER);
+	assert (Field ("Axis", "0 0 1") && Field ("Joint", "revolute") && Field ("Set field", ""));
+	assert (!strcmp (EditorUI_GetStatus (), "joint.axis set (PhysicsJoint added; axis made unit length)"));
+	/* refused: the reason, nothing changed, the text kept to mend */
+	EnterField ("Mass", "-1"); Key (K_ENTER);
+	assert (!strcmp (EditorUI_GetStatus (), "joint.mass: a number, 0 or more") && Field ("Mass", "-1"));
+	Key (K_ESCAPE); Frame ();
+	const editor_comp_physics_joint_t *joint = EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_PHYSICS_JOINT);
+	assert (joint && joint->mass == 0);
+	EnterField ("Set field", "lonely"); Key (K_ENTER);
+	assert (!strcmp (EditorUI_GetStatus (), "Type the field's name (such as joint.axis), a space, and its value"));
+	Key (K_ESCAPE);
+	/* each change was one step */
+	editor_node_id_t undone = EDITOR_NODE_NONE;
+	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id); Frame ();
+	assert (!FieldValue ("Axis") && Field ("Origin", "32 8 0"));
+	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE); Frame ();
+	assert (Field ("Origin", "16 0 0") && EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NONE);
+	EditorNodeUI_Clear (); Frame ();
+	assert (!TextCount ("Set field"));
+}
+
 static void TestMerge (void)
 {
 	Scene (true);
@@ -1810,6 +1858,7 @@ int main (void)
 	TestTexturedView ();
 	TestAlignment ();
 	TestProperties ();
+	TestNodeFields ();
 	TestMaterialBrowser ();
 	TestApplyMaterial ();
 	TestGizmo ();

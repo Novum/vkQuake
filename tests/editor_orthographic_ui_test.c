@@ -1044,7 +1044,7 @@ static void TestNodeMarkers (int key, int horizontal, int vertical, int hidden)
 	EditorNodeUI_Init (); EditorNodeUI_Clear ();
 	float at[3] = {0, 0, 0}; at[horizontal] = 16; at[vertical] = 48; at[hidden] = 5;
 	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
-	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved ();
+	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved (); EditorNodeUI_HistoryClear ();
 	test_point_count = 1; test_point_selected = -1;
 	for (int i = 0; i < 3; ++i) test_points[0][i] = at[i];
 	test_points[0][horizontal] += 5; /* a point entity near the node, not on it */

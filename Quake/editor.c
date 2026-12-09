@@ -14,6 +14,7 @@
 #include "static_models_engine.h"
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
+#include "editor_node_fields.h"
 #include "sv_node_source.h"
 #include <ctype.h>
 #include <limits.h>
@@ -234,7 +235,7 @@ static void Editor_UndoRedo (qboolean redo)
 	if (kind == EDITOR_HISTORY_NODE)
 	{
 		EditorNodeInspector_Select (node);
-		Editor_Status (redo ? "Redid node move" : "Undid node move");
+		Editor_Status (redo ? "Redid node change" : "Undid node change");
 		return;
 	}
 	if (editor.sector_mode)
@@ -2238,6 +2239,50 @@ static void Editor_NodeJoint_f (void)
 {
 	Editor_Status (EditorNodeInspector_AddJoint () ? "PhysicsJoint added to the selected node" : "Select a node without a PhysicsJoint (editor_node_select)");
 }
+/* editor_node_set: the selected node's fields (editor_node_fields.h), as the
+ * inspector shows them. No field lists them; a field alone shows it; a field
+ * and a value sets it, as one undo step. */
+static void Editor_NodeSet_f (void)
+{
+	const editor_node_id_t id = EditorNodeInspector_Selected ();
+	if (id == EDITOR_NODE_NONE) { Editor_Status ("Select a node first (click its marker, or editor_node_select)"); return; }
+	const editor_document_t *doc = EditorNodeUI_Document ();
+	char value[256];
+	if (Cmd_Argc () < 2)
+	{
+		Con_Printf ("Node %u's fields (editor_node_set <field> <value>):\n", (unsigned)id);
+		for (size_t i = 0; i < EditorNodeFields_Count (); ++i)
+		{
+			const editor_node_field_t *field = EditorNodeFields_At (i);
+			if (EditorNodeFields_Get (doc, id, field->key, value, sizeof (value))) Con_Printf ("  %-22s %s\n", field->key, value);
+			else Con_Printf ("  %-22s (no %s yet; setting it adds one)\n", field->key, field->key);
+		}
+		return;
+	}
+	const char *key = Cmd_Argv (1);
+	const editor_node_field_t *field = EditorNodeFields_Find (key);
+	if (!field) { Editor_Status ("No such node field; editor_node_set alone lists them"); return; }
+	char message[512];
+	if (Cmd_Argc () == 2)
+	{
+		if (EditorNodeFields_Get (doc, id, key, value, sizeof (value))) q_snprintf (message, sizeof (message), "%s: %s", field->key, *value ? value : "(nothing)");
+		else q_snprintf (message, sizeof (message), "%s: the node has no such component yet", field->key);
+		Editor_Status (message);
+		return;
+	}
+	char text[256] = "";
+	for (int i = 2; i < Cmd_Argc (); ++i)
+	{
+		if (i > 2) q_strlcat (text, " ", sizeof (text));
+		if (q_strlcat (text, Cmd_Argv (i), sizeof (text)) >= sizeof (text)) { Editor_Status ("That value is too long"); return; }
+	}
+	char error[160], note[96];
+	if (!EditorNodeUI_SetField (id, field->key, text, error, sizeof (error), note, sizeof (note))) { Editor_Status (error); return; }
+	EditorNodeFields_Get (doc, id, field->key, value, sizeof (value));
+	if (*note) q_snprintf (message, sizeof (message), "%s: %s (%s)", field->key, value, note);
+	else q_snprintf (message, sizeof (message), "%s: %s", field->key, value);
+	Editor_Status (message);
+}
 /* The nodes are also saved with the map; this saves them alone. */
 static void Editor_NodesSave_f (void)
 {
@@ -2840,7 +2885,7 @@ void Editor_Init (void)
 	Cmd_AddCommand ("editor_cleanup_links", Editor_CleanupLinks_f);
 	Cmd_AddCommand ("editor_nodes", Editor_Nodes_f); Cmd_AddCommand ("editor_node_new", Editor_NodeNew_f); Cmd_AddCommand ("editor_node_select", Editor_NodeSelect_f);
 	Cmd_AddCommand ("editor_node_interactable", Editor_NodeInteractable_f); Cmd_AddCommand ("editor_node_joint", Editor_NodeJoint_f);
-	Cmd_AddCommand ("editor_nodes_save", Editor_NodesSave_f);
+	Cmd_AddCommand ("editor_nodes_save", Editor_NodesSave_f); Cmd_AddCommand ("editor_node_set", Editor_NodeSet_f);
 	Cmd_AddCommand ("editor_prop_velocity", Editor_PropVelocity_f);
 	Cmd_AddCommand ("editor_light_intensity", Editor_LightIntensity_f);
 	Cmd_AddCommand ("editor_property", Editor_Property_f);

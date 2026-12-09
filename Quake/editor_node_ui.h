@@ -16,6 +16,8 @@ void EditorNodeUI_Init (void);
 void EditorNodeUI_Shutdown (void);
 /* The document: the editor, the inspector and the save path all use it. */
 editor_document_t *EditorNodeUI_Document (void);
+/* Whether `doc` is it (without making it). */
+bool EditorNodeUI_IsDocument (const editor_document_t *doc);
 
 /* Empties it, unselects, and says it is unchanged: the map changed. */
 void EditorNodeUI_Clear (void);
@@ -31,11 +33,17 @@ void EditorNodeUI_MarkDirty (void);
 void EditorNodeUI_MarkSaved (void);
 
 /* A free point node anywhere (not tied to worldspawn), with only a Transform.
- * It is selected. */
+ * It is selected. One undo step. */
 editor_node_id_t EditorNodeUI_PlacePoint (const char *name, const float origin[3], editor_node_id_t parent);
 /* Gives a node an Interactable and a PhysicsJoint of a type, with the
- * components' defaults. False if it has either. */
+ * components' defaults. False if it has either. One undo step. */
 bool EditorNodeUI_MakeGrabbable (editor_node_id_t id, editor_joint_type_t joint_type);
+/* The same with no undo step, for a caller that makes its own. */
+bool EditorNodeUI_AddGrabbable (editor_node_id_t id, editor_joint_type_t joint_type);
+/* Sets one of the node's fields from text (editor_node_fields.h), checked; a
+ * change is one undo step and marks the nodes changed. False, nothing
+ * changed and `error` given why, if the text is refused. */
+bool EditorNodeUI_SetField (editor_node_id_t id, const char *key, const char *text, char *error, size_t error_size, char *note, size_t note_size);
 /* Moves a node's Transform origin (in the world) and marks the document
  * changed if it moved. False if the node has no Transform. Its joint's anchor
  * is relative to the origin, so the hinge moves with it. */
@@ -46,24 +54,33 @@ bool EditorNodeUI_SetOrigin (editor_node_id_t id, const float origin[3]);
  * made among the map's own steps. The map's snapshots stay where they are
  * (editor.c); this keeps the node steps and the order of both. A step is a
  * node's origin before and after, so it costs nothing to keep and does not
- * copy the map. The editor calls HistoryMapStep when it commits a map change
- * and HistoryPop when it undoes or redoes. */
+ * copy the map. Any other change to the nodes (a node placed, a component
+ * added, a field or parent set) is a step of the document's text before and
+ * after: BeginStep before the change, EndStep after; a step that changed
+ * nothing is not kept. The editor calls HistoryMapStep when it commits a map
+ * change and HistoryPop when it undoes or redoes. */
 #define EDITOR_NODE_HISTORY 32
 
 typedef enum
 {
 	EDITOR_HISTORY_NONE, /* nothing to undo or redo */
 	EDITOR_HISTORY_MAP,	 /* the map's own step: the editor undoes or redoes it */
-	EDITOR_HISTORY_NODE, /* a node move, already undone or redone */
+	EDITOR_HISTORY_NODE, /* a node step, already undone or redone */
 } editor_history_kind_t;
 
 /* Like SetOrigin, and the move is one step of the undo history (and clears
  * what could be redone). Nothing is recorded if it did not move. */
 bool EditorNodeUI_MoveOrigin (editor_node_id_t id, const float origin[3]);
+/* The document's text now (malloc'd, or NULL), for EndStep. */
+char *EditorNodeUI_BeginStep (void);
+/* Takes BeginStep's text: if the document is different now, that is one undo
+ * step, and the nodes are marked changed. Whether it was. */
+bool EditorNodeUI_EndStep (char *before);
 /* The map has a new undo step (and nothing can be redone). */
 void EditorNodeUI_HistoryMapStep (void);
 /* Takes the newest step to undo (or to redo) and says what it is. A node
- * move is carried out here, marks the nodes changed, and `*node` is the node;
+ * step is carried out here, marks the nodes changed, selects the node it
+ * changed (none if it is gone, as an undone creation) and gives it in `*node`;
  * for a map step the editor does it. NONE if there is no step. */
 editor_history_kind_t EditorNodeUI_HistoryPop (bool redo, editor_node_id_t *node);
 /* Forgets all steps: a new document. Clear and SetText do it. */

@@ -4,6 +4,7 @@
  * read from and written to nodes.json text, and shown as the panel's lines. */
 #include "editor_node_inspector.h"
 #include "editor_node_ui.h"
+#include "editor_node_fields.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -149,6 +150,7 @@ static void TestHistory (void)
 	const float		 at[3] = {0, 0, 0};
 	editor_node_id_t a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
 	editor_node_id_t b = EditorNodeUI_PlacePoint ("b", at, EDITOR_NODE_NONE);
+	EditorNodeUI_HistoryClear (); /* placing is a step of its own, tested below */
 	EditorNodeUI_MarkSaved ();
 	float to[3] = {0, 0, 0};
 
@@ -167,6 +169,7 @@ static void TestHistory (void)
 	EditorNodeUI_Clear ();
 	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
 	b = EditorNodeUI_PlacePoint ("b", at, EDITOR_NODE_NONE);
+	EditorNodeUI_HistoryClear ();
 	to[0] = 8; EditorNodeUI_MoveOrigin (a, to);
 	EditorNodeUI_HistoryMapStep ();
 	to[0] = 24; EditorNodeUI_MoveOrigin (b, to);
@@ -197,6 +200,7 @@ static void TestHistory (void)
 	EditorNodeUI_Clear ();
 	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
 	bare = EditorNode_Create (EditorNodeUI_Document (), "bare", EDITOR_NODE_NONE);
+	EditorNodeUI_HistoryClear ();
 	CHECK (!EditorNodeUI_MoveOrigin (bare, to) && EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "no Transform, no step");
 
 	/* only the newest EDITOR_NODE_HISTORY steps are kept, the rest of the log in step */
@@ -222,12 +226,104 @@ static void TestHistory (void)
 	free (text);
 }
 
+/* Each kind of node change is one undo step, in order with map steps:
+ * placing a node, making it grabbable, adding a component from the panel,
+ * setting a field, setting the parent. Undo and redo select the node and mark
+ * the nodes changed; a refused or empty change is no step. */
+static size_t NodeCount (void) { return EditorNodeUI_Document ()->num_nodes; }
+static bool HasComponent (editor_node_id_t id, editor_component_type_t type)
+{
+	editor_node_t *node = EditorNode_Get (EditorNodeUI_Document (), id);
+	return node && EditorNode_GetComponent (node, type);
+}
+static void TestStepKinds (void)
+{
+	EditorNodeUI_Init ();
+	EditorNodeUI_Clear ();
+	editor_node_id_t node = EDITOR_NODE_NONE;
+	char			 error[160], note[96], value[64];
+	const float		 at[3] = {0, 0, 0};
+
+	/* placing */
+	editor_node_id_t door = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
+	editor_node_id_t frame = EditorNodeUI_PlacePoint ("frame", at, EDITOR_NODE_NONE);
+	EditorNodeUI_MarkSaved ();
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == EDITOR_NODE_NONE && NodeCount () == 1, "frame unplaced");
+	CHECK (EditorNodeInspector_Selected () == EDITOR_NODE_NONE && EditorNodeUI_Dirty (), "nothing selected, changed");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE && node == frame && NodeCount () == 2 && EditorNodeInspector_Selected () == frame,
+		"frame placed again, the same id, selected");
+
+	/* a map step between */
+	EditorNodeUI_HistoryMapStep ();
+
+	/* made grabbable, and components added from the panel */
+	CHECK (EditorNodeUI_MakeGrabbable (door, EDITOR_JOINT_REVOLUTE), "grabbable");
+	EditorNodeInspector_Select (frame);
+	CHECK (EditorNodeInspector_AddInteractable (), "interactable from the panel");
+	CHECK (!EditorNodeInspector_AddInteractable (), "twice is refused");
+	CHECK (EditorNodeInspector_AddJoint (), "joint from the panel");
+
+	/* fields and the parent */
+	CHECK (EditorNodeUI_SetField (door, "joint.axis", "1 0 0", error, sizeof (error), note, sizeof (note)), "axis");
+	CHECK (EditorNodeUI_SetField (door, "parent", "frame", error, sizeof (error), note, sizeof (note)), "parent");
+	CHECK (!EditorNodeUI_SetField (frame, "parent", "door", error, sizeof (error), note, sizeof (note)) && strstr (error, "loop"), "loop refused: %s", error);
+	CHECK (!EditorNodeUI_SetField (door, "joint.mass", "-1", error, sizeof (error), note, sizeof (note)), "refused");
+	CHECK (EditorNodeUI_SetField (door, "joint.mass", "0", error, sizeof (error), note, sizeof (note)), "the same value: no change");
+
+	/* undo, newest first: parent, axis, joint, interactable, grabbable, map */
+	EditorNodeUI_MarkSaved ();
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == door && EditorNode_Get (EditorNodeUI_Document (), door)->parent == 0,
+		"parent undone");
+	CHECK (EditorNodeUI_Dirty () && EditorNodeInspector_Selected () == door, "changed, door selected");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && EditorNodeFields_Get (EditorNodeUI_Document (), door, "joint.axis", value, sizeof (value)) &&
+			   !strcmp (value, "0 0 1"),
+		"axis undone: %s", value);
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == frame && !HasComponent (frame, EDITOR_COMP_PHYSICS_JOINT) &&
+			   HasComponent (frame, EDITOR_COMP_INTERACTABLE),
+		"panel joint undone");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && !HasComponent (frame, EDITOR_COMP_INTERACTABLE), "panel interactable undone");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && !HasComponent (door, EDITOR_COMP_INTERACTABLE) &&
+			   !HasComponent (door, EDITOR_COMP_PHYSICS_JOINT),
+		"grabbable undone in one step");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_MAP, "then the map's step");
+	/* and all redone */
+	for (int i = 0; i < 6; ++i) EditorNodeUI_HistoryPop (true, &node);
+	CHECK (HasComponent (door, EDITOR_COMP_INTERACTABLE) && HasComponent (frame, EDITOR_COMP_PHYSICS_JOINT) &&
+			   EditorNode_Get (EditorNodeUI_Document (), door)->parent == frame,
+		"redone");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "nothing more");
+
+	/* a move and a whole step together, then a new step clears redo */
+	float to[3] = {64, 0, 0};
+	EditorNodeUI_MoveOrigin (door, to);
+	EditorNodeUI_SetField (door, "name", "gate", error, sizeof (error), note, sizeof (note));
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && EditorNodeInspector_SelectByName ("door"), "rename undone");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && EditorNodeFields_Get (EditorNodeUI_Document (), door, "origin", value, sizeof (value)) &&
+			   !strcmp (value, "0 0 0"),
+		"move undone");
+	EditorNodeUI_SetField (door, "joint.damping", "2", error, sizeof (error), note, sizeof (note));
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "redo cleared");
+
+	/* the cap: only the newest EDITOR_NODE_HISTORY whole steps */
+	for (int i = 1; i <= EDITOR_NODE_HISTORY + 4; ++i)
+	{
+		snprintf (value, sizeof (value), "%d", i);
+		EditorNodeUI_SetField (door, "joint.mass", value, error, sizeof (error), note, sizeof (note));
+	}
+	int undone = 0;
+	while (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE) ++undone;
+	CHECK (undone == EDITOR_NODE_HISTORY && EditorNodeFields_Get (EditorNodeUI_Document (), door, "joint.mass", value, sizeof (value)) && !strcmp (value, "4"),
+		"%d undone, mass %s", undone, value);
+	EditorNodeUI_Clear ();
+}
+
 int main (void)
 {
 	TestShared ();
 	TestPanelWindow ();
 	TestOwnDocument ();
 	TestHistory ();
+	TestStepKinds ();
 	EditorNodeUI_Shutdown ();
 	CHECK (!EditorNodeUI_Dirty (), "shut down");
 	if (failures) printf ("%d failures\n", failures);

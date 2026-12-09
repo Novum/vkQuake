@@ -45,8 +45,7 @@ the map; dragging it moves its Transform origin, snapped to the grid, in the
 changed (`editor_save` writes them; Escape cancels the drag). A drag is one
 step of the editor's undo history, in order with the map's own steps: Undo and
 Redo move the node back and forth, select it, and mark the nodes changed.
-Steps are kept as the node's origin before and after (`editor_node_ui.h`), 32
-at most like the map's; the map's snapshots are as they were. Ctrl+click toggles the node and leaves the map's
+Ctrl+click toggles the node and leaves the map's
 selection as it is. A click without Ctrl on anything else unselects the node.
 
 Which wins a click: the gizmo's arrows first; then a marker over a brush or
@@ -64,10 +63,56 @@ node. Otherwise use the console:
 | `editor_node_new <name> [x y z] [parent id or name]` | place a free point node (it is selected) |
 | `editor_node_select <id or name>` | select a node |
 | `editor_node_interactable`, `editor_node_joint` | add the component, with its defaults, to the selected node |
+| `editor_node_set` | list the selected node's fields and values |
+| `editor_node_set <field>` | show one |
+| `editor_node_set <field> <value...>` | set one, checked; a field of a component the node lacks adds the component |
 | `editor_nodes_save` | write the nodes alone (they are also saved by `editor_save`) |
 
-Components are edited in the file for now (see below); the commands add them
-with their defaults.
+### Fields
+
+The inspector lists the selected node's fields first, as rows like an
+entity's properties: a heading `Node <id> <name>`, a row for each field the
+node has, and a `Set field` row that takes a field's name and value (and adds
+its component). Enter applies a row; a refused value stays in the row to mend,
+with the reason on the status line. `editor_node_set` does the same from the
+console. Both go through `EditorNodeUI_SetField` (`editor_node_fields.h` has
+the rules). Markers and hinge lines follow at once: they are rebuilt from the
+document every frame.
+
+| Field | Value |
+| --- | --- |
+| `name` | one word, unique |
+| `parent` | a node's id or name, or `none`; a loop is refused |
+| `transform.origin` (`origin`), `transform.angles` (`angles`) | x y z |
+| `interactable.kind` | one word (grab, use, toggle...) |
+| `interactable.prompt` | any text, no quotes |
+| `interactable.strength` | 0 or more |
+| `joint.type` | revolute, prismatic, fixed |
+| `joint.axis` | x y z, not zero; made unit length |
+| `joint.anchor` | x y z from the node's origin |
+| `joint.limits` | lower upper, degrees in -180..180, lower <= upper; a range turns `enable_limit` on, `0 0` off |
+| `joint.enable_limit` | 1/0 (yes/no, on/off); on needs a range |
+| `joint.mass`, `joint.damping` | 0 or more (0: the server's default) |
+| `model.path` | one path, or nothing |
+| `model.mins`, `model.maxs` | x y z; mins <= maxs unless the other is all zero |
+| `geometry.ref` | `worldspawn` or `*N` |
+
+Examples: `editor_node_set joint.axis 0 0 1`, `editor_node_set joint.limits
+-100 0`, `editor_node_set interactable.prompt "Open the door"`,
+`editor_node_set parent frame`.
+
+### Undo
+
+Every node change is one step of the editor's undo history, in order with the
+map's own steps: a drag, `editor_node_new`, `editor_node_interactable`,
+`editor_node_joint`, and each field or parent set. Undo and Redo carry it
+out, select the node it changed (none for an undone placing), and mark the
+nodes changed. A refused value or one that changes nothing is no step. A drag
+is kept as the node's origin before and after; any other change as the node
+document's text before and after (it is small). The map's own snapshots are
+as they were (`editor.c`); `editor_node_ui.c` keeps the node steps and the
+order of both, 32 at most like the map's history. A new or reloaded document
+forgets them.
 
 ## The node file (`maps/<mapname>.nodes.json`)
 

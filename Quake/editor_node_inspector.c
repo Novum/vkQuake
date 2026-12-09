@@ -64,9 +64,12 @@ static bool AddDefault (editor_component_type_t type)
 		editor_comp_physics_joint_t j;
 	} c;
 	EditorNode_DefaultComponent (type, &c, sizeof (c));
-	if (!EditorNode_AddComponent (node, type, &c, EditorNode_ComponentSize (type))) return false;
-	EditorNodeUI_MarkDirty ();
-	return true;
+	/* on the shared document, one undo step */
+	char	  *before = EditorNodeUI_IsDocument (insp_doc) ? EditorNodeUI_BeginStep () : NULL;
+	const bool added = EditorNode_AddComponent (node, type, &c, EditorNode_ComponentSize (type));
+	if (before) EditorNodeUI_EndStep (before);
+	if (added) EditorNodeUI_MarkDirty ();
+	return added;
 }
 
 bool EditorNodeInspector_AddInteractable (void) { return AddDefault (EDITOR_COMP_INTERACTABLE); }
