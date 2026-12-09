@@ -15,6 +15,7 @@ volume, sensitivity and view size).
 | `Ctrl` | Crouch |
 | Right mouse button | Lean: held, the mouse leans the player and does not turn the view |
 | Left mouse button | Attack |
+| `R` | Use (`+use`) |
 | `B` | Flashlight on and off |
 | `1` to `8`, mouse wheel | Weapons |
 | `Y` | Chat |
@@ -23,9 +24,9 @@ volume, sensitivity and view size).
 Walking, running, crouching and leaning are in [stance](stance.md).
 
 Movement is on `E` `S` `D` `F` so that `A` `Q` `W` on one side of the hand
-and `R` `T` `G` on the other are free; nothing is bound to them.
+and `T` `G` on the other are free; nothing is bound to them. `R` is use.
 
-`+use` is the use key. No key has it by default; a game binds one in its own
+`+use` is the use key, bound to `R`. A game may bind another in its own
 settings, as EVERYLOVE gives it `E` (see [dialogue](dialogue.md#the-prototype)).
 Game code reads it as the player's `button1`, beside `button0` for attack and
 `button2` for jump. Quake's own game code never reads that field, and some

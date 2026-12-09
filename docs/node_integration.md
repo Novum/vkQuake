@@ -356,9 +356,8 @@ An interactable's `prompt` is drawn over it while the player can see it: in
 front, within 1024 units, and not behind a wall. A listen server draws that
 for its own player; a remote client does not have the server's components to
 read. A prompt left empty shows the kind instead (`grab`), so a thing that
-can be taken hold of is not silent. If a key is bound to `+use`, its name is
-drawn with the words (`[E] Open`). Nothing is bound to `+use` until a game,
-or the player, binds one.
+can be taken hold of is not silent. `+use` is `R` in the engine's defaults, and
+its name is drawn with the words (`[R] Open`). A game may bind another key.
 
 A shot pushes the body. The weapons' tracelines (a shotgun's pellets, the
 axe) and a missile that hits the brush a node drives, or the node itself,
