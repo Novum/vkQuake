@@ -2,6 +2,8 @@
 #include "quakedef.h"
 #include "editor_ui.h"
 #include "editor_node_inspector.h"
+#include "editor_node_ui.h"
+#include "editor_node_markers.h"
 #include "editor_controls.h"
 #include "editor_actions.h"
 #include "editor_dialogs.h"
@@ -28,7 +30,7 @@
 #define EDITOR3D_VERTEX_SNAP_PIXELS 14.0f
 #define EDITOR3D_VERTEX_SNAP_DISTANCE 24.0f
 
-typedef enum { EDIT_DRAG_NONE, EDIT_DRAG_PAN, EDIT_DRAG_CREATE, EDIT_DRAG_MOVE, EDIT_DRAG_RESIZE, EDIT_DRAG_FACE, EDIT_DRAG_VERTEX, EDIT_DRAG_EDGE, EDIT_DRAG_POINT, EDIT_DRAG_MARQUEE, EDIT_DRAG_GIZMO } editor_drag_t;
+typedef enum { EDIT_DRAG_NONE, EDIT_DRAG_PAN, EDIT_DRAG_CREATE, EDIT_DRAG_MOVE, EDIT_DRAG_RESIZE, EDIT_DRAG_FACE, EDIT_DRAG_VERTEX, EDIT_DRAG_EDGE, EDIT_DRAG_POINT, EDIT_DRAG_MARQUEE, EDIT_DRAG_GIZMO, EDIT_DRAG_NODE } editor_drag_t;
 typedef enum { EDIT_SECTOR_VOLUME, EDIT_SECTOR_FACE, EDIT_SECTOR_VERTEX, EDIT_SECTOR_EDGE, EDIT_SECTOR_KNIFE } editor_sector_mode_t;
 typedef enum { EDIT_ORTHO_TOP, EDIT_ORTHO_FRONT, EDIT_ORTHO_RIGHT } editor_ortho_view_t;
 typedef struct { int sector, face; } editor_face_ref_t;
@@ -267,6 +269,21 @@ static int EditorUI_GizmoAxisAt (int px, int py);
 static void EditorUI_ContextClick (void);
 /* The item under an idle pointer is outlined in this colour, a light blue. */
 #define EDITOR_HOVER_COLOR 244
+/* Node markers: blue diamonds for the node document's free nodes (point
+ * entities are gold squares), green with a centre dot if grabbable, white and
+ * larger if selected. */
+#define EDITOR_NODE_COLOR		   208
+#define EDITOR_NODE_GRAB_COLOR	   63
+#define EDITOR_NODE_SELECTED_COLOR 15
+#define EDITOR_NODE_MARKERS_MAX	   256
+static void EditorUI_SnapshotNodes (void);
+static int	EditorUI_PickNode2D (float x, float y, const float *point);
+static int	Editor3D_PickNode (int x, int y, const float *point);
+static void EditorUI_PressNode (int index);
+static void EditorUI_FinishNodeDrag (void);
+static void EditorUI_DrawNodeMarkers (cb_context_t *cbx);
+static void Editor3D_DrawNodeMarkers (cb_context_t *cbx);
+static void Editor3D_Line (cb_context_t *cbx, const float a[3], const float b[3], int color);
 /* How strongly a selected volume's faces are tinted yellow in the 3D view. */
 #define EDITOR3D_SELECTION_TINT 0.35f
 
@@ -1245,7 +1262,7 @@ static void EditorUI_UpdateDrag (void)
 			if (fabsf (raw[v] - ui.vertex_origin[v]) > 0.0001f) ui.vertex_preview[v] = EditorUI_Snap (raw[v]);
 		}
 	}
-	else if (ui.drag == EDIT_DRAG_POINT)
+	else if (ui.drag == EDIT_DRAG_POINT || ui.drag == EDIT_DRAG_NODE)
 	{
 		VectorCopy (ui.point_original, ui.point_preview);
 		float mx = ui.mouse_x - ui.start_x, my = ui.mouse_y - ui.start_y;
@@ -1285,6 +1302,7 @@ void EditorUI_Update (void)
 		ui.drag = EDIT_DRAG_NONE;
 		EditorUI_SetStatus ("Light move cancelled: document changed");
 	}
+	EditorUI_SnapshotNodes ();
 	/* A point entity picked in the map selects the node of the same targetname,
 	 * if there is one; the node panel follows it, and may be moved on by the
 	 * editor_node_select command until another point is picked. */
@@ -2028,6 +2046,9 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 			const int arrow = creating || ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
 			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
 			vec3_t light = {0,0,0}; int point = creating ? -1 : EditorUI_PickPoint (ui.mouse_x, ui.mouse_y, light);
+			const int node = creating ? -1 : EditorUI_PickNode2D (ui.mouse_x, ui.mouse_y, point >= 0 && ui.api.point_select ? light : NULL);
+			if (node >= 0) { EditorUI_PressNode (node); return true; }
+			if (!ui.ctrl) EditorNodeInspector_Select (EDITOR_NODE_NONE);
 			if (point >= 0 && ui.api.point_select)
 			{
 				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
@@ -2099,7 +2120,8 @@ qboolean EditorUI_KeyEvent (int key, qboolean down)
 		else if (!down && ui.drag != EDIT_DRAG_NONE && ui.drag != EDIT_DRAG_PAN)
 		{
 			EditorUI_UpdateDrag ();
-			if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
+			if (ui.drag == EDIT_DRAG_NODE) EditorUI_FinishNodeDrag ();
+			else if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
 			else if (ui.drag == EDIT_DRAG_MARQUEE) EditorUI_FinishMarquee ();
 			else if (ui.drag == EDIT_DRAG_GIZMO) EditorUI_FinishGizmo ();
 			else if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
@@ -2687,6 +2709,7 @@ void EditorUI_Draw (cb_context_t *cbx)
 				EditorUI_Text(cbx,x+8*EditorUI_Scale(),y-8*EditorUI_Scale(),model.model);
 		}
 	}
+	EditorUI_DrawNodeMarkers (cbx);
 	EditorUI_DrawGizmo (cbx);
 	EditorUI_DrawNodes (cbx);
 	EditorControls_Draw (cbx);
@@ -2889,6 +2912,167 @@ static int Editor3D_PickPoint (int x, int y, vec3_t position)
 	}
 	return result;
 }
+/* ---- Node markers ----
+ * The free nodes of the node document (editor_node_ui.h) are drawn as
+ * diamonds at their Transform origins, in every view, and a click on one
+ * selects it in the node inspector. Nodes without a Transform have no place
+ * and no marker. The markers are read from the document on the main thread,
+ * in EditorUI_Update, and the draw code reads only that snapshot.
+ *
+ * Which wins a click: an arrow of the gizmo first, as for everything; then a
+ * marker over a brush or sector, always (they are small and drawn on top);
+ * between a marker and a point entity, the nearer to the mouse in a 2D view,
+ * or the nearer the camera in the 3D view, and the point entity if they tie.
+ * In the 3D view a marker hidden behind solid geometry cannot be clicked.
+ * Ctrl+click toggles the node without touching the map's selection; a plain
+ * click selects the node only, unselecting the map, and may drag it to move
+ * its origin. A click on anything else without Ctrl unselects the node. */
+static editor_node_marker_t ui_nodes[EDITOR_NODE_MARKERS_MAX];
+static int					ui_node_count;
+static void EditorUI_SnapshotNodes (void)
+{
+	ui_node_count = (int)EditorNodeMarkers_Build (EditorNodeUI_Document (), EditorNodeInspector_Selected (), ui_nodes, EDITOR_NODE_MARKERS_MAX);
+}
+/* Where a marker is drawn: moved while it is being dragged. */
+static void EditorUI_NodeMarkerAt (const editor_node_marker_t *m, vec3_t origin, vec3_t pivot)
+{
+	VectorCopy (m->origin, origin); VectorCopy (m->pivot, pivot);
+	if (ui.drag != EDIT_DRAG_NODE || ui.drag_index != (int)m->id) return;
+	vec3_t moved; VectorSubtract (ui.point_preview, ui.point_original, moved);
+	VectorAdd (origin, moved, origin); VectorAdd (pivot, moved, pivot);
+}
+static int EditorUI_NodeColor (const editor_node_marker_t *m)
+{
+	return m->selected ? EDITOR_NODE_SELECTED_COLOR : m->grabbable ? EDITOR_NODE_GRAB_COLOR : EDITOR_NODE_COLOR;
+}
+static int EditorUI_PickNode2D (float x, float y, const float *point)
+{
+	if (ui_node_count <= 0) return -1;
+	const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
+	float wx, wy, d2; EditorUI_ScreenToWorld (x, y, &wx, &wy);
+	const int index = EditorNodeMarkers_Pick2D (ui_nodes, (size_t)ui_node_count, h, v, wx, wy, 10.0f / ui.zoom, &d2);
+	if (index < 0) return -1;
+	if (point)
+	{
+		const float dx = point[h] - wx, dy = point[v] - wy;
+		if (dx * dx + dy * dy <= d2) return -1; /* the point entity is as near */
+	}
+	return index;
+}
+static int Editor3D_PickNode (int x, int y, const float *point)
+{
+	if (ui_node_count <= 0) return -1;
+	static editor_node_marker_t candidates[EDITOR_NODE_MARKERS_MAX];
+	int count = ui_node_count;
+	memcpy (candidates, ui_nodes, (size_t)count * sizeof (candidates[0]));
+	vec3_t ray, forward, right, up; Editor3D_Ray ((float)x, (float)y, ray); Editor3D_Basis (forward, right, up);
+	/* each marker is a box of 10 pixels' half size at its distance, at least 2 units */
+	const float per_unit = 10.0f / Editor3D_Focal ();
+	while (count > 0)
+	{
+		const int found = EditorNodeMarkers_Pick3D (candidates, (size_t)count, ui.camera, ray, 2.0f, per_unit, NULL);
+		if (found < 0) return -1;
+		vec3_t delta; VectorSubtract (candidates[found].origin, ui.camera, delta);
+		const float depth = DotProduct (delta, forward);
+		if (depth >= EDITOR3D_NEAR && Editor3D_PointVisible (candidates[found].origin))
+		{
+			if (point)
+			{
+				vec3_t to_point; VectorSubtract (point, ui.camera, to_point);
+				if (DotProduct (to_point, forward) <= depth) return -1; /* the point entity is as near */
+			}
+			for (int i = 0; i < ui_node_count; ++i)
+				if (ui_nodes[i].id == candidates[found].id) return i;
+			return -1;
+		}
+		candidates[found] = candidates[--count]; /* hidden: try the others */
+	}
+	return -1;
+}
+static void EditorUI_PressNode (int index)
+{
+	const editor_node_marker_t *m = &ui_nodes[index];
+	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+	EditorUI_ResetFaceCycle ();
+	ui.knife_pending = ui.knife_preview_valid = false;
+	ui.drag_group = false;
+	if (ui.ctrl)
+	{
+		EditorNodeInspector_Select (EditorNodeInspector_Selected () == m->id ? EDITOR_NODE_NONE : m->id);
+		EditorUI_SnapshotNodes ();
+		return;
+	}
+	EditorNodeInspector_Select (m->id);
+	EditorUI_SelectOnly ((editor_item_t){EDITOR_ITEM_VOLUME, -1});
+	EditorUI_SnapshotNodes ();
+	ui.drag_index = (int)m->id; ui.start_x = ui.mouse_x; ui.start_y = ui.mouse_y;
+	VectorCopy (m->origin, ui.point_original); VectorCopy (m->origin, ui.point_preview);
+	if (ui.perspective)
+	{
+		vec3_t ray, right, up; Editor3D_Basis (ui.drag_normal, right, up); Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
+		if (!Editor3D_RayPlane (ray, m->origin, ui.drag_normal, ui.drag_point)) return; /* selected, not dragged */
+	}
+	else EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &ui.anchor_x, &ui.anchor_y);
+	ui.drag = EDIT_DRAG_NODE;
+}
+static void EditorUI_FinishNodeDrag (void)
+{
+	if (!memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t))) return;
+	if (EditorNodeUI_SetOrigin ((editor_node_id_t)ui.drag_index, ui.point_preview)) EditorUI_SetStatus ("Node moved");
+	EditorUI_SnapshotNodes ();
+}
+static void EditorUI_DrawNodeMarkers (cb_context_t *cbx)
+{
+	const int	h = EditorUI_HAxis (), v = EditorUI_VAxis ();
+	const float scale = EditorUI_Scale ();
+	for (int i = 0; i < ui_node_count; ++i)
+	{
+		const editor_node_marker_t *m = &ui_nodes[i];
+		vec3_t origin, pivot; EditorUI_NodeMarkerAt (m, origin, pivot);
+		const int color = EditorUI_NodeColor (m);
+		float x, y; EditorUI_WorldToScreen (origin[h], origin[v], &x, &y);
+		if (m->axis[0] || m->axis[1] || m->axis[2])
+		{
+			/* the hinge: its axis from the pivot, as it falls on this plane */
+			float px, py; EditorUI_WorldToScreen (pivot[h], pivot[v], &px, &py);
+			const float dx = m->axis[h], dy = -m->axis[v], length = sqrtf (dx * dx + dy * dy);
+			EditorUI_FillClipped (cbx, px - 2 * scale, py - 2 * scale, 4 * scale + 1, 4 * scale + 1, color, 1);
+			if (length > 0.05f) EditorUI_DrawTopLine (cbx, px, py, px + dx * 24 * scale, py + dy * 24 * scale, color);
+		}
+		const float r = (m->selected ? 8.0f : 6.0f) * scale;
+		if (x < EditorUI_Left () - r || x > EditorUI_Right () + r || y < EditorUI_Top () - r || y > EditorUI_Bottom () + r) continue;
+		EditorUI_DrawTopLine (cbx, x - r, y, x, y - r, color); EditorUI_DrawTopLine (cbx, x, y - r, x + r, y, color);
+		EditorUI_DrawTopLine (cbx, x + r, y, x, y + r, color); EditorUI_DrawTopLine (cbx, x, y + r, x - r, y, color);
+		if (m->grabbable) EditorUI_FillClipped (cbx, x - 2 * scale, y - 2 * scale, 4 * scale + 1, 4 * scale + 1, color, 1);
+	}
+}
+static void Editor3D_DrawNodeMarkers (cb_context_t *cbx)
+{
+	const float scale = EditorUI_Scale ();
+	for (int i = 0; i < ui_node_count; ++i)
+	{
+		const editor_node_marker_t *m = &ui_nodes[i];
+		vec3_t origin, pivot; EditorUI_NodeMarkerAt (m, origin, pivot);
+		const int color = EditorUI_NodeColor (m);
+		if (m->axis[0] || m->axis[1] || m->axis[2])
+		{
+			vec3_t end; VectorMA (pivot, 24.0f, m->axis, end);
+			float edge[2][3];
+			if (Editor3D_ProjectEdge (pivot, end, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+		}
+		float c[3]; if (!Editor3D_ProjectPoint (origin, c)) continue;
+		const float r = (m->selected ? 8.0f : 6.0f) * scale;
+		const float left[3] = {c[0] - r, c[1], c[2]}, top[3] = {c[0], c[1] - r, c[2]}, right[3] = {c[0] + r, c[1], c[2]}, bottom[3] = {c[0], c[1] + r, c[2]};
+		Editor3D_Line (cbx, left, top, color); Editor3D_Line (cbx, top, right, color);
+		Editor3D_Line (cbx, right, bottom, color); Editor3D_Line (cbx, bottom, left, color);
+		if (m->grabbable)
+		{
+			const float a[3] = {c[0] - 2 * scale, c[1], c[2]}, b[3] = {c[0] + 2 * scale, c[1], c[2]};
+			const float d[3] = {c[0], c[1] - 2 * scale, c[2]}, e[3] = {c[0], c[1] + 2 * scale, c[2]};
+			Editor3D_Line (cbx, a, b, color); Editor3D_Line (cbx, d, e, color);
+		}
+	}
+}
 static qboolean Editor3D_PlaceLight (void)
 {
 	vec3_t ray, point, hit; Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
@@ -3053,7 +3237,7 @@ static void Editor3D_UpdateDrag (void)
 				EditorUI_Snap (delta) : 0.0f;
 		}
 	}
-	else if (ui.drag == EDIT_DRAG_POINT && Editor3D_RayPlane (ray, ui.point_original, ui.drag_normal, hit))
+	else if ((ui.drag == EDIT_DRAG_POINT || ui.drag == EDIT_DRAG_NODE) && Editor3D_RayPlane (ray, ui.point_original, ui.drag_normal, hit))
 	{
 		VectorCopy (ui.point_original, ui.point_preview);
 		float dx = ui.mouse_x - ui.start_x, dy = ui.mouse_y - ui.start_y;
@@ -3137,7 +3321,8 @@ static void Editor3D_Update (int x, int y)
 			(!ui.knife_pending || sector == ui.knife_sector);
 	}
 	if (ui.drag == EDIT_DRAG_GIZMO) EditorUI_UpdateGizmo ();
-	if (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT)
+	if (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT ||
+		ui.drag == EDIT_DRAG_NODE)
 		Editor3D_UpdateDrag ();
 }
 static int Editor3D_NearestVertex (int sector, float mouse_x, float mouse_y, vec3_t position)
@@ -3199,6 +3384,9 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			const int arrow = ui.ctrl ? -1 : EditorUI_GizmoAxisAt (ui.mouse_x, ui.mouse_y);
 			if (arrow >= 0) { EditorUI_BeginGizmo (arrow); return true; }
 			vec3_t position; int point = Editor3D_PickPoint (ui.mouse_x, ui.mouse_y, position);
+			const int node = Editor3D_PickNode (ui.mouse_x, ui.mouse_y, point >= 0 && ui.api.point_select ? position : NULL);
+			if (node >= 0) { EditorUI_PressNode (node); return true; }
+			if (!ui.ctrl) EditorNodeInspector_Select (EDITOR_NODE_NONE);
 			if (point >= 0 && ui.api.point_select)
 			{
 				const qboolean toggled = EditorUI_PressItem ((editor_item_t){EDITOR_ITEM_POINT, point});
@@ -3377,10 +3565,11 @@ static qboolean Editor3D_KeyEvent (int key, qboolean down)
 			ui.drag = EDIT_DRAG_NONE;
 		}
 		else if (!down && (ui.drag == EDIT_DRAG_CREATE || ui.drag == EDIT_DRAG_MOVE || ui.drag == EDIT_DRAG_FACE ||
-			ui.drag == EDIT_DRAG_EDGE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT))
+			ui.drag == EDIT_DRAG_EDGE || ui.drag == EDIT_DRAG_VERTEX || ui.drag == EDIT_DRAG_POINT || ui.drag == EDIT_DRAG_NODE))
 		{
 			Editor3D_UpdateDrag ();
-			if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
+			if (ui.drag == EDIT_DRAG_NODE) EditorUI_FinishNodeDrag ();
+			else if (EditorUI_FinishGroupMove ()) { /* the whole selection moved, or the press was a click */ }
 			else if (ui.drag == EDIT_DRAG_POINT && ui.api.point_set_origin && memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t)))
 				ui.api.point_set_origin (ui.api.context, ui.drag_index, ui.point_preview);
 			else if (ui.drag == EDIT_DRAG_CREATE && ui.preview_maxs[0] > ui.preview_mins[0] && ui.preview_maxs[1] > ui.preview_mins[1])
@@ -4001,4 +4190,5 @@ static void Editor3D_Draw (cb_context_t *cbx)
 	if (sectors && ui.sector_mode == EDIT_SECTOR_VERTEX) Editor3D_DrawVertices (cbx, selected);
 	if (sectors && ui.sector_mode == EDIT_SECTOR_KNIFE) Editor3D_DrawKnife (cbx);
 	Editor3D_DrawPoints (cbx);
+	Editor3D_DrawNodeMarkers (cbx);
 }

@@ -12,12 +12,38 @@ and a PhysicsJoint) live in `maps/<mapname>.nodes.json`. The format is below.
 | `Editor_Init` (`editor.c`) | `EditorNodeUI_Init ()` makes the editor's one shared node document (`editor_node_ui.c`) and gives it to the inspector |
 | `Editor_ResetDocument`, `Editor_ResetSectorDocument` | opening or creating a map reads `maps/<name>.nodes.json` into the shared document, and clears it on a map change |
 | `Editor_Save` | `editor_save` writes the nodes beside the map when there are any or they changed; a file that could not be read is never overwritten |
+| `EditorUI_Update` (`editor_ui.c`) | snapshots the node markers (`editor_node_markers.c`) on the main thread; the draw reads only the snapshot |
+| `EditorUI_Draw`, `Editor3D_Draw` (`editor_ui.c`) | draw the node markers in the 2D and 3D views; the mouse handlers pick them |
 | `EditorUI_Draw` (`editor_ui.c`) | draws the node panel (the nodes, and the selected one's components) over the bottom left of the scene |
 
 A playtest (`editor_play`) builds the map under a temporary name, so it does
 not see the nodes: save the map and `map <name>` it to try them.
 
 ## In the editor
+
+### Markers in the views
+
+Every node with a Transform is drawn as a diamond at its origin, in the 3D
+view and the 2D views: blue, or green with a centre dot if it is grabbable
+(an Interactable and a PhysicsJoint), white and larger if selected. A revolute
+joint also draws its hinge: a short line along the axis from the pivot
+(origin + anchor). The Transform origin is in the world, so a child's marker
+is at its own origin; the hierarchy is not walked. A node without a Transform
+has no place in the map and no marker (select it by name). At most 256
+markers are drawn.
+
+A click on a marker selects the node (the inspector shows it) and unselects
+the map; dragging it moves its Transform origin, snapped to the grid, in the
+2D view's plane or the 3D view's plane facing the camera, and marks the nodes
+changed (`editor_save` writes them; Escape cancels the drag; the move is not
+in the map's undo history). Ctrl+click toggles the node and leaves the map's
+selection as it is. A click without Ctrl on anything else unselects the node.
+
+Which wins a click: the gizmo's arrows first; then a marker over a brush or
+sector; between a marker and a point entity, the one nearer the mouse in a 2D
+view or nearer the camera in the 3D view, and the point entity if they are as
+near. In the 3D view a marker hidden behind solid geometry cannot be clicked,
+and its lines are hidden by the depth test.
 
 Selecting a point entity whose `targetname` is a node's name selects that
 node. Otherwise use the console:

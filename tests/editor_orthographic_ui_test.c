@@ -4,6 +4,8 @@
 #include "editor_ui_test.c"
 #include "editor_controls.h"
 #include "editor_dialogs.h"
+#include "editor_node_ui.h"
+#include "editor_node_inspector.h"
 #undef main
 
 static void Key (int key)
@@ -1029,6 +1031,43 @@ static void TestInspector (void)
 	assert (!strcmp (inspector_script, "scripts/brush.qs") && inspector_script_changes == 2);
 	EditorUI_SetActive (false); inspector_test_enabled = false; glwidth = 640; glheight = 480;
 }
+/* Node markers: a click on one selects the node and unselects the map, a
+ * drag moves its Transform origin (marking the node document changed), the
+ * nearer of a marker and a point entity wins, and Ctrl+click toggles. */
+static editor_comp_transform_t *NodeTransform (editor_node_id_t id)
+{
+	return EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_TRANSFORM);
+}
+static void TestNodeMarkers (int key, int horizontal, int vertical, int hidden)
+{
+	InitOrtho (); View (key);
+	EditorNodeUI_Init (); EditorNodeUI_Clear ();
+	float at[3] = {0, 0, 0}; at[horizontal] = 16; at[vertical] = 48; at[hidden] = 5;
+	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
+	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved ();
+	test_point_count = 1; test_point_selected = -1;
+	for (int i = 0; i < 3; ++i) test_points[0][i] = at[i];
+	test_points[0][horizontal] += 5; /* a point entity near the node, not on it */
+	selected = 0; EditorUI_Update ();
+	int x, y; Pixel (16, 48, &x, &y);
+	Mouse (x, y); Click (K_MOUSE1, true);
+	assert (EditorNodeInspector_Selected () == id && test_point_selected == -1 && selected == -1);
+	Pixel (48, 64, &x, &y); Mouse (x, y); Click (K_MOUSE1, false);
+	assert (EditorNodeUI_Dirty () && test_point_moves == 0);
+	ExpectNear (NodeTransform (id)->origin[horizontal], 48); ExpectNear (NodeTransform (id)->origin[vertical], 64);
+	ExpectNear (NodeTransform (id)->origin[hidden], 5);
+	/* the point entity is the nearer now: it is picked and the node let go */
+	EditorUI_Update (); Pixel (21, 48, &x, &y);
+	Mouse (x, y); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (test_point_selected == 0 && EditorNodeInspector_Selected () == EDITOR_NODE_NONE);
+	/* Ctrl+click toggles the node and leaves the map's selection */
+	EditorUI_Update (); Pixel (48, 64, &x, &y); Mouse (x, y);
+	Click (K_CTRL, true); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (EditorNodeInspector_Selected () == id && test_point_selected == 0);
+	EditorUI_Update (); Click (K_MOUSE1, true); Click (K_MOUSE1, false); Click (K_CTRL, false);
+	assert (EditorNodeInspector_Selected () == EDITOR_NODE_NONE && test_point_selected == 0);
+	EditorNodeUI_Clear (); EditorUI_Update ();
+}
 int main (int argc, char **argv)
 {
 	EditorControls_SetChrome (&legacy_chrome);
@@ -1055,6 +1094,7 @@ int main (int argc, char **argv)
 	TestPaletteAndShortcuts ();
 	TestPanZoomOddResolution ();
 	TestInspector ();
+	TestNodeMarkers ('1', 0, 1, 2); TestNodeMarkers ('2', 0, 2, 1); TestNodeMarkers ('3', 1, 2, 0);
 	puts ("orthographic viewport interaction tests passed");
 	return 0;
 }

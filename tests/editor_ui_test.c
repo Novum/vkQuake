@@ -3,6 +3,8 @@
 #include "editor_ui.h"
 #include "editor_controls.h"
 #include "editor_model_preview.h"
+#include "editor_node_ui.h"
+#include "editor_node_inspector.h"
 #include <assert.h>
 #include <stdarg.h>
 
@@ -1054,6 +1056,52 @@ static void TestModelProperties(editor_ui_adapter_t *base)
 	EditorUI_SetActive(false);glwidth=640;glheight=480;test_point_count=0;test_point_selected=-1;selected=-1;count=0;
 	memset(test_is_model,0,sizeof(test_is_model));EditorUI_SetAdapter(base);EditorUI_Focus(origin);EditorUI_SetView(EDITOR_VIEW_PERSPECTIVE);EditorUI_SetActive(true);
 }
+/* Node markers in the 3D view: a click on a visible one selects the node and
+ * unselects the map; the nearer of a marker and a point entity on the same
+ * ray wins, the point entity if they are as near; one hidden behind a solid
+ * face cannot be clicked; and a drag moves its origin in the view plane. */
+static editor_comp_transform_t *NodeTransform3D (editor_node_id_t id)
+{
+	return EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_TRANSFORM);
+}
+static void TestNodeMarkers3D (editor_ui_adapter_t *base)
+{
+	const vec3_t origin = {0,0,32}; editor_ui_adapter_t points = *base;
+	points.select = SelectWithPoints; points.point_count = PointCount; points.point_origin = PointOrigin;
+	points.point_selected = PointSelected; points.point_select = PointSelect; points.point_set_origin = PointMove;
+	EditorUI_SetActive (false); EditorUI_SetAdapter (&points); EditorUI_Focus (origin); EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE); EditorUI_SetActive (true);
+	sector_document = true; count = 1; selected = -1; test_point_selected = -1; test_point_count = 0; test_point_moves = 0;
+	brush_mins[0] = 128; brush_mins[1] = -64; brush_mins[2] = 0;
+	brush_maxs[0] = 160; brush_maxs[1] = 64; brush_maxs[2] = 160;
+	EditorNodeUI_Init (); EditorNodeUI_Clear ();
+	const float at[3] = {112, 0, 96};
+	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
+	EditorNodeInspector_Select (EDITOR_NODE_NONE); EditorNodeUI_MarkSaved ();
+	selected = 0; Mouse (320,211); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (EditorNodeInspector_Selected () == id && selected == -1 && !EditorNodeUI_Dirty ());
+	/* a point entity at the same place wins the tie */
+	test_point_count = 1; VectorCopy (at, test_points[0]);
+	Mouse (320,211); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (test_point_selected == 0 && EditorNodeInspector_Selected () == EDITOR_NODE_NONE);
+	/* the node nearer the camera on that ray wins */
+	EditorUI_Draw (NULL);
+	const float camera[3] = {camera_x, camera_y, camera_z};
+	float nearer[3]; for (int i = 0; i < 3; ++i) nearer[i] = camera[i] + (at[i] - camera[i]) * 0.6f;
+	assert (EditorNodeUI_SetOrigin (id, nearer)); EditorNodeUI_MarkSaved ();
+	test_point_selected = -1; Mouse (320,211); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (EditorNodeInspector_Selected () == id && test_point_selected == -1);
+	/* drag it sideways in the view plane */
+	Mouse (320,211); Click (K_MOUSE1, true); Mouse (357,211); Click (K_MOUSE1, false);
+	assert (EditorNodeUI_Dirty () && test_point_moves == 0 && NodeTransform3D (id)->origin[1] < nearer[1] - 1);
+	/* behind the brush: the brush is picked, the node let go */
+	test_point_count = 0; const float behind[3] = {200, 0, 80};
+	assert (EditorNodeUI_SetOrigin (id, behind));
+	selected = -1; Mouse (320,248); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+	assert (selected == 0 && EditorNodeInspector_Selected () == EDITOR_NODE_NONE);
+	EditorNodeUI_Clear ();
+	EditorUI_SetActive (false); test_point_count = 0; test_point_selected = -1; selected = -1; count = 0;
+	EditorUI_SetAdapter (base); EditorUI_Focus (origin); EditorUI_SetView (EDITOR_VIEW_PERSPECTIVE); EditorUI_SetActive (true);
+}
 int main (void)
 {
 	EditorControls_SetChrome (&legacy_chrome);
@@ -1135,6 +1183,7 @@ int main (void)
 	TestCoincidentPreview (&api);
 	TestSectorProps (&api);
 	TestPointEntities (&api);
+	TestNodeMarkers3D (&api);
 	TestModelProperties (&api);
 	TestLightProperties (&api);
 	/* The clipping intersection must interpolate reciprocal depth, too. */
