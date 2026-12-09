@@ -3,6 +3,7 @@
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
 #include "editor_node_fields.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -143,6 +144,18 @@ bool EditorNodeUI_GetText (char **out, size_t *length)
 bool EditorNodeUI_Dirty (void) { return node_ready && node_dirty; }
 void EditorNodeUI_MarkDirty (void) { node_dirty = true; }
 void EditorNodeUI_MarkSaved (void) { node_dirty = false; }
+
+void EditorNodeUI_UniqueName (char *out, size_t size)
+{
+	EditorNodeUI_Init ();
+	for (unsigned n = (unsigned)node_doc.num_nodes + 1;; ++n)
+	{
+		snprintf (out, size, "node_%u", n);
+		bool used = false;
+		for (size_t i = 0; i < node_doc.num_nodes && !used; ++i) used = node_doc.nodes[i].name && !strcmp (node_doc.nodes[i].name, out);
+		if (!used) return;
+	}
+}
 
 editor_node_id_t EditorNodeUI_PlacePoint (const char *name, const float origin[3], editor_node_id_t parent)
 {

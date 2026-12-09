@@ -32,6 +32,8 @@ bool EditorNodeUI_Dirty (void);
 void EditorNodeUI_MarkDirty (void);
 void EditorNodeUI_MarkSaved (void);
 
+/* A name no node has: node_<n>. */
+void EditorNodeUI_UniqueName (char *out, size_t size);
 /* A free point node anywhere (not tied to worldspawn), with only a Transform.
  * It is selected. One undo step. */
 editor_node_id_t EditorNodeUI_PlacePoint (const char *name, const float origin[3], editor_node_id_t parent);
