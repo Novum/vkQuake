@@ -28,6 +28,66 @@ written beside its copy of the map in its package instead.
 
 ## In the editor
 
+### The Hierarchy and the Inspector
+
+In a window at least 900 interface units wide the editor shows the node
+document as panels around the scene, laid out the way scene editors usually
+are:
+
+- **Toolbar** under the menus: the map tools (Select, Box, Face, Vertex,
+  Edge, Knife, Merge) and **Play** in the middle (`map.play`, Ctrl+P / F9).
+- **Hierarchy** at the left: every node as a tree by parent. Click a row to
+  select the node (the map's selection is let go). Drag a row onto another to
+  make it that node's child, or onto the empty space below the rows to make it
+  a root; a loop is refused. The **+** on its title, or a right click, opens
+  **Create Node** (a node with a Transform in front of the camera, or under
+  the cursor in a 2D view, snapped to the grid), **Create Empty** (no
+  components), **Create Child Node**, the templates there are, **Unparent** and
+  **Delete**.
+- **Inspector** at the right, with a second tab, **Map Properties**, that is
+  the map's own inspector as it was (brushes, lights, models, entity
+  properties). The dock turns to the Inspector when a node is selected and to
+  Map Properties when something of the map is.
+- **Create > Node** (`N`) and the scene's right-click **Create Node Here** make
+  a node at the pointer the same way.
+
+**The node is the object.** Its card, **Node**, is the object itself: its name,
+its parent (a dropdown of the other nodes), its id and Delete. The components
+are the cards below it, each with a fold arrow, its title and a **x** that
+removes it. A PhysicsJoint's card is titled by its type: **Hinge Joint**
+(revolute), **Slider Joint** (prismatic), **Fixed Joint**. There is no Hinge
+component in the document: **Add Component > Hinge** adds a revolute
+PhysicsJoint, and an Interactable and a Transform if the node lacks them, so a
+hinge is the grab path Interactable + PhysicsJoint. **Slider** and **Fixed
+Joint** do the same with their types (a slider's axis starts as 1 0 0); on a
+node that already has a joint they change its type. **Add Component** also
+offers Transform, Model, Geometry, Interactable and Physics Joint on their own;
+what the node has already is greyed.
+
+Fields: three boxes with red, green and blue X, Y and Z tags for a vector;
+number boxes whose tag or label can be dragged left and right to scrub the
+value; text boxes; dropdowns for the joint type, the interaction kind and the
+parent; a checkbox for **Use Limits** (`joint.enable_limit`), and Min and Max
+for the limits, in degrees or units by the joint's type. A Model has its path
+with a **...** list of the game's `progs/*.mdl`, `progs/*.bsp` and
+`maps/*.bsp`, and its bounds; a new Model's bounds start as a 32-unit box. A
+node with a Model has the model drawn at its Transform in every view, and its
+bounds drawn as a box (both follow a drag).
+
+Every edit goes through the same checks as `editor_node_set`
+(`EditorNodeUI_SetField`) and is one undo step: a typed value when Enter is
+pressed or the field is left (Escape gives it up), a dropdown choice, a
+checkbox, a component added (a preset with all it adds) or removed, a
+reparenting drag, and a whole scrub from press to release. A refused value
+stays in its box with the reason on the status line. The panels are
+`editor_node_panels.c`, built on the retained controls (`ui_control.c`) with
+nothing of the engine, and tested headless (`editor_node_panels_test`).
+
+A narrower window has no toolbar, Hierarchy or cards: the map's inspector
+floats over the scene and lists the selected node's fields as rows, as below,
+and the scene shows the node overlay at its bottom left. The console commands
+work at any size.
+
 ### Markers in the views
 
 Every node with a Transform is drawn as a diamond at its origin, in the 3D
@@ -74,8 +134,8 @@ node. Otherwise use the console:
 
 ### Fields
 
-The inspector lists the selected node's fields first, as rows like an
-entity's properties: a heading `Node <id> <name>`, a row for each field the
+In a narrow window (no panels) the floating inspector lists the selected
+node's fields first, as rows like an entity's properties: a heading `Node <id> <name>`, a row for each field the
 node has, and a `Set field` row that takes a field's name and value (and adds
 its component). Enter applies a row; a refused value stays in the row to mend,
 with the reason on the status line. `editor_node_set` does the same from the
@@ -113,10 +173,10 @@ parent (or become roots), because the hierarchy is a relation, not ownership.
 Undo brings the node back with its id, components and children. Removing an
 Interactable or a PhysicsJoint makes the node not grabbable, and its marker
 turns blue at once (markers are rebuilt each frame); a node without a
-Transform has no marker. The inspector has no remove button for a component:
-the entity property rows remove a property by emptying the field, and a node's
-fields can be empty by themselves (a prompt, a model path), so removing is
-the command only. One node is selected at a time, so one is deleted.
+Transform has no marker. A component is removed with the **x** on its card or
+`editor_node_remove` (a node's fields can be empty by themselves, a prompt or
+a model path, so emptying a field does not remove its component). One node is
+selected at a time, so one is deleted.
 
 Every node change is one step of the editor's undo history, in order with the
 map's own steps: a drag, `editor_node_new`, `editor_node_interactable`,
