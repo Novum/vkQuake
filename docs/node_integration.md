@@ -8,7 +8,7 @@ and a PhysicsJoint) live in `maps/<mapname>.nodes.json`. The format is below.
 | Place | What it does |
 | --- | --- |
 | `SV_SpawnServer` (`sv_main.c`), after `ED_LoadFromFile` | `if (!restoring) SV_NodeLoader_TryLoadMap ();` reads `maps/<mapname>.nodes.json` and spawns the `node_entity` entities |
-| `SV_Box3D_Tick` (`sv_box3d.c`) | `SV_NodeLoader_Bind ()` gives grabbable nodes their Box3D body and hinge once the world exists; the use key then grabs them (`sv_grab.c`) |
+| `SV_Box3D_Tick` (`sv_box3d.c`) | `SV_NodeLoader_Bind ()` gives grabbable nodes their Box3D body and joint (hinge, slider or weld) once the world exists; the use key then grabs them (`sv_grab.c`) |
 | `Editor_Init` (`editor.c`) | `EditorNodeUI_Init ()` makes the editor's one shared node document (`editor_node_ui.c`) and gives it to the inspector |
 | `Editor_ResetDocument`, `Editor_ResetSectorDocument` | opening or creating a map reads `maps/<name>.nodes.json` into the shared document, and clears it on a map change |
 | `Editor_Save` | `editor_save` writes the nodes beside the map when there are any or they changed; a file that could not be read is never overwritten |
@@ -34,7 +34,9 @@ Every node with a Transform is drawn as a diamond at its origin, in the 3D
 view and the 2D views: blue, or green with a centre dot if it is grabbable
 (an Interactable and a PhysicsJoint), white and larger if selected. A revolute
 joint also draws its hinge: a short line along the axis from the pivot
-(origin + anchor). The Transform origin is in the world, so a child's marker
+(origin + anchor). A prismatic joint draws its slide instead: a line running
+both ways along the axis through the pivot, with a tick across each end, so
+the two are told apart at a glance. A fixed joint draws no line. The Transform origin is in the world, so a child's marker
 is at its own origin; the hierarchy is not walked. A node without a Transform
 has no place in the map and no marker (select it by name). At most 256
 markers are drawn.
@@ -92,9 +94,9 @@ document every frame.
 | `joint.type` | revolute, prismatic, fixed |
 | `joint.axis` | x y z, not zero; made unit length |
 | `joint.anchor` | x y z from the node's origin |
-| `joint.limits` | lower upper, degrees in -180..180, lower <= upper; a range turns `enable_limit` on, `0 0` off |
+| `joint.limits` | lower upper, lower <= upper; degrees in -180..180 for a revolute joint, any units for a prismatic one (the unit is the joint type's; changing `joint.type` to revolute is refused while the limits are beyond 180 degrees). A range turns `enable_limit` on, `0 0` off |
 | `joint.enable_limit` | 1/0 (yes/no, on/off); on needs a range |
-| `joint.mass`, `joint.damping` | 0 or more (0: the server's default) |
+| `joint.mass`, `joint.damping` | 0 or more (0: the server's default); damping is angular for a hinge, linear for a slider |
 | `model.path` | one path, or nothing |
 | `model.mins`, `model.maxs` | x y z; mins <= maxs unless the other is all zero |
 | `geometry.ref` | `worldspawn` or `*N` |
@@ -151,14 +153,36 @@ is `docs/examples/door.nodes.json`.
 | node | `id` (a fresh one), `name`, `parent` (0, none: a relation, a parent may come after its child; loops are cut) |
 | Transform | `origin` 0, `angles` 0, `scale` 1. World space; `scale` is kept, not used yet. Optional |
 | Interactable | `kind` "grab", `prompt` "", `strength` 1 |
-| PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees, `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`; 0 for mass or damping is the server's 50 kg and 1.0 |
+| PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`; 0 for mass or damping is the server's 50 kg and 1.0 |
 | Model | `path`, `mins`, `maxs`: the body's box about the node's origin |
 | Geometry | `ref`: "worldspawn" or "*N", a reference to brush data that stays in the map |
 
 `axis` is in the world; the pivot is the Transform's `origin` plus `anchor`.
 Limits are measured from the pose the body starts in. A node with an
-Interactable and a PhysicsJoint gets a Box3D body (revolute only so far),
-whose box is the Model's bounds, else the bounds of the model `path` names,
+Interactable and a PhysicsJoint gets a Box3D body and joint, whose box is the Model's bounds, else the bounds of the model `path` names,
 else the brush model of the Geometry `ref` (about the origin), else a cube of
 32 units. A Model `path` that exists is precached and shown while the map is
 loading.
+
+## Joint types and the grab
+
+The grab (`sv_grab.c`, use key held, look moving) finds any node entity
+with an Interactable and a PhysicsJoint, and the joint's type decides what it
+does (the pure part is `sv_grab_joint.c`). The loader (`sv_node_loader.c`)
+keeps each body's type, pivot and axis, and `SV_NodeLoader_Joint` gives them
+to the grab at find time.
+
+| `joint` | Box3D | Axis | Limits | Grab applies |
+| --- | --- | --- | --- | --- |
+| `revolute` | revolute joint to a still anchor body at the pivot (`PhysB3_CreateHinge`) | the hinge axis | degrees, -180..180 | a torque about the axis: lever from the axis to the held point x the pull of the look |
+| `prismatic` | prismatic joint (`PhysB3_CreateSlider`; `b3CreatePrismaticJoint`) | the slide direction | **game units** (32 to a metre), any ordered pair, from the starting position | a force along the axis (`PhysB3_ApplyForce`, newtons): the look's pull projected on the axis; a pull across it does nothing |
+| `fixed` | weld joint to the world (`PhysB3_CreateWeld`; `b3CreateWeldJoint`, maximum stiffness) | unused | ignored | nothing: it can be taken hold of and does not give; a solid prop |
+
+A prismatic body does not turn and does not move off its axis, and stops at
+its limits when `enable_limit` is set; without them it slides on, slowed only
+by `damping` (a linear damping a second, 1.0 by default). The Box3D weld is a
+soft constraint solved iteratively, so a very large force can still stretch it
+a little; the grab never applies any. Force is in newtons as Box3D has it: the
+grab's strength (`sv_grab_strength`, newtons) times the share of effort, along
+a unit direction, so nothing is converted; a torque's lever is in units, so
+its newton-units are divided by 32 to newton metres.

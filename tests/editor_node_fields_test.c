@@ -143,6 +143,19 @@ static void TestJoint (void)
 	CHECK (Set ("joint.mass", "20") && Joint ()->mass == 20 && Set ("joint.mass", "0") && Is ("joint.mass", "0"), "mass, 0 default");
 	CHECK (Refused ("joint.mass", "-5", "0 or more"), "mass >= 0");
 	CHECK (Set ("joint.damping", "0.5") && Is ("joint.damping", "0.5"), "damping");
+
+	/* limits are read by joint type: degrees (-180..180) for a hinge, units (any, ordered) for a slider */
+	CHECK (Set ("joint.limits", "-90 90") && Set ("joint.type", "prismatic"), "a hinge's limits, then a slider");
+	CHECK (Set ("joint.limits", "-500 2000") && Is ("joint.limits", "-500 2000") && Is ("joint.enable_limit", "1"), "a slider's limits in units go past 180");
+	CHECK (Refused ("joint.limits", "40 -40", "above upper"), "a slider's limits are ordered");
+	CHECK (Refused ("joint.limits", "0 x", "units"), "and say units");
+	CHECK (Set ("joint.limits", "-1e6 1e6") && Set ("joint.limits", "0.5 320.5") && Is ("joint.limits", "0.5 320.5"), "fractions of a unit");
+	CHECK (Refused ("joint.type", "revolute", "beyond -180 to 180"), "back to a hinge, limits too wide: refused");
+	CHECK (Is ("joint.type", "prismatic"), "and the type stays");
+	CHECK (Set ("joint.limits", "-45 45") && Set ("joint.type", "revolute") && Is ("joint.limits", "-45 45"), "within range, a hinge again");
+	CHECK (Refused ("joint.limits", "-100 500", "-180 to 180 degrees"), "a hinge's limits stay in degrees");
+	CHECK (Set ("joint.type", "fixed") && Set ("joint.limits", "-500 500") && Set ("joint.type", "prismatic"), "a fixed joint takes any ordered limits (it ignores them)");
+	CHECK (Refused ("joint.type", "revolute", "beyond"), "a wide range does not go to a hinge from a slider either");
 	CHECK (Refused ("joint.damping", "-0.1", "0 or more"), "damping >= 0");
 	CHECK (Refused ("joint.mass", "", "a number"), "empty");
 }

@@ -6,7 +6,10 @@
  * in the world (editor_node.h): the hierarchy is a relation and is not walked,
  * so a child's marker is at its own origin. A node with no Transform has no
  * place and no marker. A revolute PhysicsJoint's hinge is drawn at the pivot,
- * origin + anchor, along its axis. */
+ * origin + anchor, as a line from it along its axis (one way: the way the
+ * axis points). A prismatic one's slide is drawn through the pivot as a
+ * line both ways along its axis, with a tick at each end. A fixed one has
+ * no line. */
 #ifndef QUIVER_EDITOR_NODE_MARKERS_H
 #define QUIVER_EDITOR_NODE_MARKERS_H
 
@@ -16,8 +19,9 @@ typedef struct
 {
 	editor_node_id_t id;
 	float			 origin[3];
-	float			 pivot[3]; /* a revolute joint's: origin + anchor */
-	float			 axis[3];  /* unit; zero if there is no revolute joint */
+	float			 pivot[3]; /* a revolute or prismatic joint's: origin + anchor */
+	float			 axis[3];  /* unit; zero unless there is a revolute or prismatic joint */
+	bool			 slides;   /* the joint is prismatic: its axis is drawn both ways */
 	bool			 grabbable; /* an Interactable and a PhysicsJoint */
 	bool			 selected;
 } editor_node_marker_t;

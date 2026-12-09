@@ -3047,11 +3047,27 @@ static void EditorUI_DrawNodeMarkers (cb_context_t *cbx)
 		float x, y; EditorUI_WorldToScreen (origin[h], origin[v], &x, &y);
 		if (m->axis[0] || m->axis[1] || m->axis[2])
 		{
-			/* the hinge: its axis from the pivot, as it falls on this plane */
+			/* the joint's axis through the pivot, as it falls on this plane: a hinge's
+			 * runs one way from a square at the pivot; a slider's runs both ways,
+			 * with a tick across each end */
 			float px, py; EditorUI_WorldToScreen (pivot[h], pivot[v], &px, &py);
 			const float dx = m->axis[h], dy = -m->axis[v], length = sqrtf (dx * dx + dy * dy);
-			EditorUI_FillClipped (cbx, px - 2 * scale, py - 2 * scale, 4 * scale + 1, 4 * scale + 1, color, 1);
-			if (length > 0.05f) EditorUI_DrawTopLine (cbx, px, py, px + dx * 24 * scale, py + dy * 24 * scale, color);
+			if (m->slides)
+			{
+				if (length > 0.05f)
+				{
+					const float ax = px - dx * 24 * scale, ay = py - dy * 24 * scale, bx = px + dx * 24 * scale, by = py + dy * 24 * scale;
+					const float nx = -dy / length * 4 * scale, ny = dx / length * 4 * scale;
+					EditorUI_DrawTopLine (cbx, ax, ay, bx, by, color);
+					EditorUI_DrawTopLine (cbx, ax - nx, ay - ny, ax + nx, ay + ny, color);
+					EditorUI_DrawTopLine (cbx, bx - nx, by - ny, bx + nx, by + ny, color);
+				}
+			}
+			else
+			{
+				EditorUI_FillClipped (cbx, px - 2 * scale, py - 2 * scale, 4 * scale + 1, 4 * scale + 1, color, 1);
+				if (length > 0.05f) EditorUI_DrawTopLine (cbx, px, py, px + dx * 24 * scale, py + dy * 24 * scale, color);
+			}
 		}
 		const float r = (m->selected ? 8.0f : 6.0f) * scale;
 		if (x < EditorUI_Left () - r || x > EditorUI_Right () + r || y < EditorUI_Top () - r || y > EditorUI_Bottom () + r) continue;
@@ -3070,9 +3086,30 @@ static void Editor3D_DrawNodeMarkers (cb_context_t *cbx)
 		const int color = EditorUI_NodeColor (m);
 		if (m->axis[0] || m->axis[1] || m->axis[2])
 		{
-			vec3_t end; VectorMA (pivot, 24.0f, m->axis, end);
 			float edge[2][3];
-			if (Editor3D_ProjectEdge (pivot, end, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+			if (m->slides)
+			{
+				/* a slider: both ways along the axis, with a tick across each end (square to the axis, on a world axis) */
+				vec3_t a, b, tick;
+				VectorMA (pivot, -24.0f, m->axis, a); VectorMA (pivot, 24.0f, m->axis, b);
+				if (Editor3D_ProjectEdge (a, b, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+				const vec3_t other = {fabsf (m->axis[2]) < 0.9f ? 0.0f : 1.0f, 0.0f, fabsf (m->axis[2]) < 0.9f ? 1.0f : 0.0f};
+				CrossProduct (m->axis, other, tick);
+				const float tick_length = sqrtf (DotProduct (tick, tick));
+				if (tick_length > 1e-6f) VectorScale (tick, 1.0f / tick_length, tick);
+				for (int end_at = 0; end_at < 2; ++end_at)
+				{
+					vec3_t lo, hi, centre;
+					VectorCopy (end_at ? b : a, centre);
+					VectorMA (centre, -4.0f, tick, lo); VectorMA (centre, 4.0f, tick, hi); 
+					if (Editor3D_ProjectEdge (lo, hi, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+				}
+			}
+			else
+			{
+				vec3_t end; VectorMA (pivot, 24.0f, m->axis, end);
+				if (Editor3D_ProjectEdge (pivot, end, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+			}
 		}
 		float c[3]; if (!Editor3D_ProjectPoint (origin, c)) continue;
 		const float r = (m->selected ? 8.0f : 6.0f) * scale;

@@ -37,12 +37,19 @@ typedef enum
  *    axis and anchor are in the WORLD: axis is the direction the joint turns
  *    (revolute) or slides (prismatic) about, any length but not zero; the
  *    pivot is origin_of_node + anchor, so anchor is an OFFSET from the node's
- *    Transform origin. limits are {lower, upper} in degrees away from the
- *    pose the body starts in; limits are used only if enable_limit is set,
- *    and 0/0 means no limit. mass is kilograms, damping Box3D's angular
- *    damping a second; 0 for either means "the server's default" (50 kg,
- *    1.0). Default: revolute, axis (0,0,1), anchor 0, no limit.
- *    Only revolute joints are made into bodies so far.
+ *    Transform origin. limits are {lower, upper} away from the pose the body
+ *    starts in, in DEGREES (-180..180) for a revolute joint and in game UNITS
+ *    (any ordered pair) for a prismatic one; a fixed joint ignores them.
+ *    They are used only if enable_limit is set, and 0/0 means no limit. mass
+ *    is kilograms, damping a second's decay of the body's speed (angular for
+ *    a revolute joint, linear for a prismatic one); 0 for either means "the
+ *    server's default" (50 kg, 1.0). Default: revolute, axis (0,0,1),
+ *    anchor 0, no limit.
+ *    All three are made into bodies: a revolute joint is a hinge, a prismatic
+ *    one a slider (the body moves along the axis only and does not turn), a
+ *    fixed one a weld to the world (a solid prop; a grab takes hold of it and
+ *    moves nothing). The grab applies a torque about the axis to a revolute
+ *    joint and a force along it to a prismatic one.
  *  Model: `path` is a model to show (precached by the server if the file
  *    exists); mins and maxs are the box of the body, about the node's origin.
  *    A box that is not larger than 0 on every axis is "unsaid".

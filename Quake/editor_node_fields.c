@@ -43,10 +43,10 @@ static const editor_node_field_t fields[F_COUNT] = {
 	[F_JOINT_TYPE] = {"joint.type", "Joint", "revolute, prismatic or fixed.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_AXIS] = {"joint.axis", "Axis", "The direction the joint turns or slides about, in the world: x y z, not zero.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_ANCHOR] = {"joint.anchor", "Anchor", "The pivot, from the node's origin: x y z.", EDITOR_COMP_PHYSICS_JOINT},
-	[F_LIMITS] = {"joint.limits", "Limits", "lower upper, degrees from the starting pose, -180 to 180.", EDITOR_COMP_PHYSICS_JOINT},
+	[F_LIMITS] = {"joint.limits", "Limits", "lower upper from the starting pose: degrees, -180 to 180, for a revolute joint; units, any, for a prismatic one.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_ENABLE_LIMIT] = {"joint.enable_limit", "Use limits", "1 to hold the joint within its limits, 0 not to.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_MASS] = {"joint.mass", "Mass", "Kilograms, 0 or more; 0 is the server's default (50).", EDITOR_COMP_PHYSICS_JOINT},
-	[F_DAMPING] = {"joint.damping", "Damping", "Angular damping, 0 or more; 0 is the server's default (1).", EDITOR_COMP_PHYSICS_JOINT},
+	[F_DAMPING] = {"joint.damping", "Damping", "Per second, 0 or more; 0 is the server's default (1). Angular for a hinge, linear for a slider.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_MODEL_PATH] = {"model.path", "Model", "A model to show, such as progs/door.mdl; empty for none.", EDITOR_COMP_MODEL},
 	[F_MINS] = {"model.mins", "Box mins", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
 	[F_MAXS] = {"model.maxs", "Box maxs", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
@@ -321,6 +321,13 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 			if (!strcmp (value, joint_names[i])) type = i;
 		if (type < 0) { Say (error, error_size, "joint.type: revolute, prismatic or fixed"); return false; }
 		c.joint.type = (editor_joint_type_t)type;
+		/* Limits already set are read in the new type's unit: a hinge's are
+		 * degrees and cannot pass a half turn. */
+		if (c.joint.type == EDITOR_JOINT_REVOLUTE && (c.joint.limits[0] < -180 || c.joint.limits[1] > 180))
+		{
+			Say (error, error_size, "joint.type: limits %g %g are beyond -180 to 180 degrees; set joint.limits first", c.joint.limits[0], c.joint.limits[1]);
+			return false;
+		}
 		break;
 	}
 	case F_AXIS:
@@ -337,9 +344,10 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 		memcpy (c.joint.anchor, v, sizeof (v));
 		break;
 	case F_LIMITS:
-		if (!ReadNumbers (value, v, 2)) { Say (error, error_size, "joint.limits: two numbers, lower upper (degrees)"); return false; }
+		const bool turns = c.joint.type == EDITOR_JOINT_REVOLUTE;
+		if (!ReadNumbers (value, v, 2)) { Say (error, error_size, "joint.limits: two numbers, lower upper (%s)", turns ? "degrees" : "units"); return false; }
 		if (v[0] > v[1]) { Say (error, error_size, "joint.limits: lower (%g) is above upper (%g)", v[0], v[1]); return false; }
-		if (v[0] < -180 || v[1] > 180) { Say (error, error_size, "joint.limits: each within -180 to 180 degrees"); return false; }
+		if (turns && (v[0] < -180 || v[1] > 180)) { Say (error, error_size, "joint.limits: each within -180 to 180 degrees for a revolute joint"); return false; }
 		c.joint.limits[0] = v[0];
 		c.joint.limits[1] = v[1];
 		if (c.joint.enable_limit != (v[0] < v[1])) Say (note, note_size, v[0] < v[1] ? "limits turned on" : "limits turned off");

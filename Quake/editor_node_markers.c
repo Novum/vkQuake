@@ -22,8 +22,9 @@ size_t EditorNodeMarkers_Build (const editor_document_t *doc, editor_node_id_t s
 		memcpy (m->pivot, xf->origin, sizeof (m->pivot));
 		const editor_comp_physics_joint_t *joint = EditorNode_GetComponent (node, EDITOR_COMP_PHYSICS_JOINT);
 		m->grabbable = joint && EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE);
-		if (joint && joint->type == EDITOR_JOINT_REVOLUTE)
+		if (joint && (joint->type == EDITOR_JOINT_REVOLUTE || joint->type == EDITOR_JOINT_PRISMATIC))
 		{
+			m->slides = joint->type == EDITOR_JOINT_PRISMATIC;
 			const float length = sqrtf (joint->axis[0] * joint->axis[0] + joint->axis[1] * joint->axis[1] + joint->axis[2] * joint->axis[2]);
 			for (int k = 0; k < 3; ++k)
 			{

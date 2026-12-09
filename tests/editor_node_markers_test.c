@@ -62,7 +62,8 @@ static void TestBuild (void)
 	 * parent's is not added. */
 	CHECK (m[1].id == handle && Near (m[1].origin, 96, 8, 40), "child at its own world origin");
 	CHECK (!m[1].grabbable && m[1].selected, "handle not grabbable, selected");
-	CHECK (Near (m[1].axis, 0, 0, 0) && Near (m[1].pivot, 96, 8, 40), "no hinge drawn for a prismatic joint");
+	CHECK (m[1].slides && Near (m[1].axis, 0, 0, 1) && Near (m[1].pivot, 64, 8, 40), "a prismatic joint's slide: both ways along its axis, not a hinge");
+	CHECK (!m[0].slides, "the hinge is not a slide");
 
 	/* re-parenting moves nothing */
 	EditorNode_SetParent (&doc, handle, EDITOR_NODE_NONE);
@@ -78,6 +79,13 @@ static void TestBuild (void)
 	EditorNode_AddComponent (EditorNode_Get (&doc, door), EDITOR_COMP_PHYSICS_JOINT, &joint, sizeof (joint));
 	n = EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, m, 8);
 	CHECK (Near (m[0].axis, 0, 0, 1), "zero axis shown as z");
+
+	/* a fixed joint has no line, but is still grabbable */
+	EditorNode_RemoveComponent (EditorNode_Get (&doc, door), EDITOR_COMP_PHYSICS_JOINT);
+	joint.type = EDITOR_JOINT_FIXED;
+	EditorNode_AddComponent (EditorNode_Get (&doc, door), EDITOR_COMP_PHYSICS_JOINT, &joint, sizeof (joint));
+	n = EditorNodeMarkers_Build (&doc, EDITOR_NODE_NONE, m, 8);
+	CHECK (Near (m[0].axis, 0, 0, 0) && !m[0].slides && m[0].grabbable, "a fixed joint: no line, still grabbable");
 	EditorNode_Free (&doc);
 }
 
