@@ -36,5 +36,9 @@ editor_node_id_t EditorNodeUI_PlacePoint (const char *name, const float origin[3
 /* Gives a node an Interactable and a PhysicsJoint of a type, with the
  * components' defaults. False if it has either. */
 bool EditorNodeUI_MakeGrabbable (editor_node_id_t id, editor_joint_type_t joint_type);
+/* Moves a node's Transform origin (in the world) and marks the document
+ * changed if it moved. False if the node has no Transform. Its joint's anchor
+ * is relative to the origin, so the hinge moves with it. */
+bool EditorNodeUI_SetOrigin (editor_node_id_t id, const float origin[3]);
 
 #endif

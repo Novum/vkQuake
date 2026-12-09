@@ -2,6 +2,7 @@
 /* The editor's shared node document. See editor_node_ui.h. */
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
+#include <string.h>
 
 static editor_document_t node_doc;
 static bool				 node_ready, node_dirty;
@@ -93,5 +94,19 @@ bool EditorNodeUI_MakeGrabbable (editor_node_id_t id, editor_joint_type_t joint_
 		return false;
 	}
 	node_dirty = true;
+	return true;
+}
+
+bool EditorNodeUI_SetOrigin (editor_node_id_t id, const float origin[3])
+{
+	EditorNodeUI_Init ();
+	editor_node_t			*node = EditorNode_Get (&node_doc, id);
+	editor_comp_transform_t *xf = node && origin ? EditorNode_GetComponent (node, EDITOR_COMP_TRANSFORM) : NULL;
+	if (!xf) return false;
+	if (memcmp (xf->origin, origin, sizeof (xf->origin)))
+	{
+		memcpy (xf->origin, origin, sizeof (xf->origin));
+		node_dirty = true;
+	}
 	return true;
 }
