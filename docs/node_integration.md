@@ -181,6 +181,14 @@ are folded into the world at compile time and would lose the name. Ctrl-click
 selects more than one brush. The name is what `geometry.ref` stores, and at
 spawn the server uses that entity's brush model for the body's box.
 
+In a sector map the same command names the selected props. A world room is
+empty space, so it is refused: press `O` to make the sector a prop first.
+One prop is named `brush` (then `brush2`, and so on); several share `group`.
+At playtest they compile as one brush model, a `func_wall` (or a
+`func_illusionary` when every one of them has collision off), with that
+targetname, instead of being folded into the world. The name is listed in
+the Geometry dropdown with `worldspawn`.
+
 ### Undo
 
 Deleting a node (`editor_node_delete`, or Delete) and removing a component are

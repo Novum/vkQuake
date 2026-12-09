@@ -183,6 +183,7 @@ bool EditorSector_Clone(editor_sector_map_t *dest, const editor_sector_map_t *sr
             b->prop_type = a->prop_type;
             b->prop_no_collision = a->prop_no_collision;
             memcpy(b->prop_velocity,a->prop_velocity,sizeof(b->prop_velocity));
+            memcpy(b->ref,a->ref,sizeof(b->ref));
             if (a->num_faces > SECTOR_MAX_FACES || (a->num_faces && !a->faces)) goto bad;
             if (!a->num_faces) continue;
             b->faces = calloc(a->num_faces, sizeof(*b->faces)); if (!b->faces) goto bad; b->num_faces = a->num_faces;
@@ -425,6 +426,14 @@ static bool validate_prop_vertex_ownership(const editor_sector_map_t *map,char *
             owner[v]=kind;}}
     free(owner);return true;
 }
+/* The same word a brush map accepts as a Geometry ref. */
+static bool ref_word(const char *name)
+{
+    if(!name||!*name||strlen(name)>=EDITOR_MAP_REF_NAME)return false;
+    if(!isalpha((unsigned char)name[0])&&name[0]!='_')return false;
+    for(const char *p=name+1;*p;++p)if(!isalnum((unsigned char)*p)&&*p!='_')return false;
+    return true;
+}
 
 bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error_size)
 {
@@ -445,6 +454,10 @@ bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error
             return fail(error,error_size,"Sector %zu has an invalid prop type",s);
         if(sec->prop_no_collision&&sec->prop_type!=EDITOR_SECTOR_PROP_STATIC)
             return fail(error,error_size,"Sector %zu collision setting requires a static prop",s);
+        if(sec->ref[0]){
+            if(sec->prop_type==EDITOR_SECTOR_WORLD)return fail(error,error_size,"Sector %zu names a brush but is a world room",s);
+            if(!ref_word(sec->ref))return fail(error,error_size,"Sector %zu has an invalid brush name",s);
+        }
         for(int k=0;k<3;++k)if(!isfinite(sec->prop_velocity[k])||fabs(sec->prop_velocity[k])>1000000.0)
             return fail(error,error_size,"Sector %zu has an invalid prop velocity",s);
         if(sec->num_faces<4||sec->num_faces>SECTOR_MAX_FACES||!sec->faces) return fail(error,error_size,"Sector %zu needs a closed shell",s);
@@ -865,6 +878,7 @@ bool EditorSector_SetPropType(editor_sector_map_t *map,size_t sector,editor_sect
     }
     free(shared);free(remap);next.sectors[sector].prop_type=type;
     if(type!=EDITOR_SECTOR_PROP_STATIC)next.sectors[sector].prop_no_collision=false;
+    if(type==EDITOR_SECTOR_WORLD)next.sectors[sector].ref[0]=0;
     if(!EditorSector_Validate(&next,error,error_size)){EditorSector_Free(&next);return false;}
     EditorSector_Free(map);*map=next;return true;
 }
@@ -885,6 +899,78 @@ bool EditorSector_SetPropVelocity(editor_sector_map_t *map,size_t sector,const d
     for(int i=0;i<3;++i)if(!isfinite(velocity[i])||fabs(velocity[i])>1000000.0)
         return fail(error,error_size,"Prop velocity must be finite and within +/-1000000");
     memcpy(map->sectors[sector].prop_velocity,velocity,3*sizeof(*velocity));return true;
+}
+static int cmp_size(const void *a,const void *b)
+{
+    const size_t x=*(const size_t *)a,y=*(const size_t *)b;
+    return (x>y)-(x<y);
+}
+static bool ref_taken(const editor_sector_map_t *map,const char *name,const bool *replacing)
+{
+    for(size_t s=0;s<map->num_sectors;++s){
+        if(replacing&&replacing[s])continue;
+        if(map->sectors[s].ref[0]&&!strcmp(map->sectors[s].ref,name))return true;
+    }
+    for(size_t e=0;e<map->entities.num_entities;++e){
+        const char *target=EditorMap_GetProperty(&map->entities.entities[e],"targetname");
+        if(target&&!strcmp(target,name))return true;
+    }
+    return false;
+}
+static void pick_ref_name(const editor_sector_map_t *map,bool group,const bool *replacing,char *out,size_t size)
+{
+    const char *base=group?"group":"brush";
+    if(!ref_taken(map,base,replacing)){snprintf(out,size,"%s",base);return;}
+    for(int n=2;n<100000;++n){
+        snprintf(out,size,"%s%d",base,n);
+        if(!ref_taken(map,out,replacing))return;
+    }
+    snprintf(out,size,"%s",base);
+}
+bool EditorSector_MakeReferencable(editor_sector_map_t *map,const size_t *sectors,size_t count,char *name,size_t name_size,char *error,size_t error_size)
+{
+    if(error&&error_size)error[0]=0;
+    if(!map||!sectors||!count||!name||name_size<16)return fail(error,error_size,"Select a prop");
+    if(!EditorSector_Validate(map,error,error_size))return false;
+    size_t *order=malloc(count*sizeof(*order));
+    bool *replacing=calloc(map->num_sectors,sizeof(*replacing));
+    if(!order||(map->num_sectors&&!replacing)){free(order);free(replacing);return fail(error,error_size,"Out of memory");}
+    memcpy(order,sectors,count*sizeof(*order));
+    qsort(order,count,sizeof(*order),cmp_size);
+    bool ok=true;
+    for(size_t i=0;ok&&i<count;++i){
+        ok=order[i]<map->num_sectors&&(i==0||order[i]!=order[i-1]);
+        if(ok&&map->sectors[order[i]].prop_type==EDITOR_SECTOR_WORLD){
+            free(order);free(replacing);
+            return fail(error,error_size,"A world room is empty space; press O to make it a prop, then Make Referencable");
+        }
+        if(ok)replacing[order[i]]=true;
+    }
+    if(!ok){free(order);free(replacing);return fail(error,error_size,"No such sector");}
+    const char *existing=map->sectors[order[0]].ref;
+    bool keep=ref_word(existing);
+    for(size_t i=1;keep&&i<count;++i)keep=!strcmp(map->sectors[order[i]].ref,existing);
+    for(size_t s=0;keep&&s<map->num_sectors;++s)if(!replacing[s]&&map->sectors[s].ref[0]&&!strcmp(map->sectors[s].ref,existing))keep=false;
+    if(!keep)pick_ref_name(map,count>1,replacing,name,name_size);
+    else snprintf(name,name_size,"%s",existing);
+    if(!ref_word(name)){free(order);free(replacing);return fail(error,error_size,"Could not name the prop");}
+    for(size_t i=0;i<count;++i)snprintf(map->sectors[order[i]].ref,sizeof(map->sectors[order[i]].ref),"%s",name);
+    free(order);free(replacing);
+    return true;
+}
+size_t EditorSector_BrushRefs(const editor_sector_map_t *map,char names[][EDITOR_MAP_REF_NAME],size_t max)
+{
+    if(!map||!names||!max)return 0;
+    size_t count=0;
+    snprintf(names[count++],EDITOR_MAP_REF_NAME,"worldspawn");
+    for(size_t s=0;s<map->num_sectors&&count<max;++s){
+        const char *ref=map->sectors[s].ref;
+        if(!ref[0])continue;
+        bool seen=false;
+        for(size_t i=0;i<count;++i)seen=seen||!strcmp(names[i],ref);
+        if(!seen)snprintf(names[count++],EDITOR_MAP_REF_NAME,"%s",ref);
+    }
+    return count;
 }
 bool EditorSector_DuplicateProp(editor_sector_map_t *map,size_t sector,const double offset[3],size_t *out_sector,char *error,size_t error_size)
 {
@@ -987,6 +1073,7 @@ static bool triangulate_marked_faces(editor_sector_map_t *map,const bool *marked
         replacement[s].prop_type=sector->prop_type;
         replacement[s].prop_no_collision=sector->prop_no_collision;
         memcpy(replacement[s].prop_velocity,sector->prop_velocity,sizeof(replacement[s].prop_velocity));
+        memcpy(replacement[s].ref,sector->ref,sizeof(replacement[s].ref));
         size_t next_group=0;
         for(size_t f=0;f<sector->num_faces;++f)if(sector->faces[f].source_group>next_group)next_group=sector->faces[f].source_group;
         for(size_t f=0;f<sector->num_faces;++f){
@@ -1426,6 +1513,10 @@ bool EditorSector_Serialize(const editor_sector_map_t *map,char **out,size_t *le
     for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_no_collision){has_no_collision=true;break;}
     if(has_no_collision){if(!appendf(&b,"SECTOR_COLLISION\n"))goto bad;
         for(size_t s=0;s<map->num_sectors;++s)if(!appendf(&b,"%d\n",map->sectors[s].prop_no_collision?0:1))goto bad;}
+    bool has_refs=false;
+    for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].ref[0]){has_refs=true;break;}
+    if(has_refs){if(!appendf(&b,"SECTOR_REFS\n"))goto bad;
+        for(size_t s=0;s<map->num_sectors;++s)if(!appendf(&b,"%s\n",map->sectors[s].ref[0]?map->sectors[s].ref:"-"))goto bad;}
     /* Only the faces that have been aligned, each by its sector and number. */
     size_t aligned=0;
     for(size_t s=0;s<map->num_sectors;++s)for(size_t f=0;f<map->sectors[s].num_faces;++f)if(EditorSector_FaceAlignment(&map->sectors[s].faces[f],NULL))++aligned;
@@ -1550,6 +1641,16 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
         }
         if(!token(&r,section,sizeof(section)))goto malformed;
     }
+    if(!strcmp(section,"SECTOR_REFS")){
+        for(size_t s=0;s<next.num_sectors;++s){char ref[EDITOR_MAP_REF_NAME];
+            if(!token(&r,ref,sizeof(ref)))goto malformed;
+            if(strcmp(ref,"-")){
+                if(!ref_word(ref))goto malformed;
+                memcpy(next.sectors[s].ref,ref,strlen(ref)+1);
+            }
+        }
+        if(!token(&r,section,sizeof(section)))goto malformed;
+    }
     if(!strcmp(section,"FACE_ALIGNMENT")){size_t aligned;
         if(!tok_size(&r,&aligned,false))goto malformed;
         for(size_t i=0;i<aligned;++i){size_t s,f;editor_sector_alignment_t a={{0,0},{0,0},0,0};
@@ -1611,6 +1712,35 @@ static bool compiled_brushes_valid(const editor_map_t *map,char *error,size_t er
         }
     return true;
 }
+/* Props that share a Geometry name are one brush model. The first keeps the
+ * brushes; a solid member makes the whole model solid. */
+static bool merge_named_walls(editor_map_t *map,size_t first,char *error,size_t error_size)
+{
+    for(size_t e=first;e<map->num_entities;++e){
+        const char *name=EditorMap_GetProperty(&map->entities[e],"targetname");
+        if(!name||!*name)continue;
+        for(size_t f=e+1;f<map->num_entities;){
+            const char *other=EditorMap_GetProperty(&map->entities[f],"targetname");
+            if(!other||strcmp(other,name)){++f;continue;}
+            editor_map_entity_t *dst=&map->entities[e],*src=&map->entities[f];
+            const char *src_class=EditorMap_GetProperty(src,"classname");
+            if(src_class&&!strcmp(src_class,"func_wall")&&!EditorMap_SetProperty(dst,"classname","func_wall"))
+                return fail(error,error_size,"Could not join referencable props");
+            if(src->num_brushes){
+                if(dst->num_brushes>SIZE_MAX/sizeof(*dst->brushes)-src->num_brushes)
+                    return fail(error,error_size,"Out of memory joining referencable props");
+                void *grown=realloc(dst->brushes,(dst->num_brushes+src->num_brushes)*sizeof(*dst->brushes));
+                if(!grown)return fail(error,error_size,"Out of memory joining referencable props");
+                dst->brushes=grown;
+                memcpy(&dst->brushes[dst->num_brushes],src->brushes,src->num_brushes*sizeof(*src->brushes));
+                dst->num_brushes+=src->num_brushes;
+                free(src->brushes);src->brushes=NULL;src->num_brushes=0;
+            }
+            if(!EditorMap_RemoveEntity(map,f))return fail(error,error_size,"Could not join referencable props");
+        }
+    }
+    return true;
+}
 bool EditorSector_Compile(const editor_sector_map_t *map,editor_map_t *out,char *error,size_t error_size)
 {
     return EditorSector_CompileFences(map,NULL,out,error,error_size);
@@ -1642,9 +1772,15 @@ bool EditorSector_CompileFences(const editor_sector_map_t *map,const bool *fence
     memcpy(&world->brushes[world->num_brushes],solid.brushes,solid.num_brushes*sizeof(*solid.brushes));
     world->num_brushes+=solid.num_brushes;free(solid.brushes);
     for(size_t s=0;s<map->num_sectors;++s){
-        if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD)continue;
+        if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD||map->sectors[s].ref[0])continue;
         if(!sector_prop_export(map,s,&meshes[s],fences&&fences[s],&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
     }
+    const size_t named_from=next.num_entities;
+    for(size_t s=0;s<map->num_sectors;++s){
+        if(map->sectors[s].prop_type==EDITOR_SECTOR_WORLD||!map->sectors[s].ref[0])continue;
+        if(!sector_prop_export(map,s,&meshes[s],false,&next,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
+    }
+    if(!merge_named_walls(&next,named_from,error,error_size)){for(size_t i=0;i<map->num_sectors;++i){shell_mesh_free(&meshes[i]);}free(meshes);EditorMap_Free(&next);return false;}
     for(size_t i=0;i<map->num_sectors;++i)shell_mesh_free(&meshes[i]);
     free(meshes);
     if(!compiled_brushes_valid(&next,error,error_size)){EditorMap_Free(&next);return false;}

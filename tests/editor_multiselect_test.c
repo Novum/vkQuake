@@ -319,6 +319,8 @@ static qboolean SelectionTranslate (void *ctx, const vec3_t delta)
 }
 static qboolean SelectionRemove (void *ctx) { (void)ctx; ++group_removes; EditorSelection_Clear (&selection); return true; }
 static qboolean SelectionMerge (void *ctx) { (void)ctx; if (reject_merge) return false; ++merges; return true; }
+static int references;
+static qboolean SelectionReference (void *ctx) { (void)ctx; ++references; return true; }
 
 /* ---- Helpers ---- */
 static qboolean Has (editor_item_kind_t kind, int index) { return EditorSelection_Contains (&selection, (editor_item_t){kind, index}); }
@@ -1860,6 +1862,28 @@ static void TestMerge (void)
 	ClickAt (32, 32); assert (!EditorActions_Enabled (EditorActions_Find ("edit.merge")));
 }
 
+/* Make Referencable follows the selection in a sector map as well as a brush map.
+ * It used to stay grey in a sector map no matter what was selected. */
+static void TestReference (void)
+{
+	Scene (true);
+	editor_ui_adapter_t api = *EditorUI_Adapter ();
+	api.selection_reference = SelectionReference;
+	EditorUI_SetActive (false); EditorUI_SetAdapter (&api); EditorUI_SetView (EDITOR_VIEW_TOP); EditorUI_SetActive (true); Mouse (640, 360);
+	const editor_action_t *ref = EditorActions_Find ("edit.reference");
+	assert (ref && !EditorActions_Enabled (ref));
+	ClickAt (32, 32); assert (selection.count == 1 && EditorActions_Enabled (ref));
+	CtrlClickAt (288, 16); assert (selection.count == 2 && !EditorActions_Enabled (ref)); /* a light as well */
+	CtrlClickAt (288, 16); assert (selection.count == 1 && EditorActions_Enabled (ref));
+	sector_document = false; assert (EditorActions_Enabled (ref));
+	references = 0; EditorActions_Run (ref); assert (references == 1);
+	Press (32, 32); Mouse (mouse_x + 16, mouse_y); assert (!EditorActions_Enabled (ref));
+	EditorActions_Run (ref); assert (references == 1);
+	Click (K_MOUSE1, false); assert (EditorActions_Enabled (ref));
+	Select (NULL, -1); assert (!EditorActions_Enabled (ref));
+	RightClick (32, 32); Draw (); assert (Drew ("Make Referencable")); Escape ();
+}
+
 /* A document that keeps one selected item works as it always has. */
 static void TestWithoutASet (void)
 {
@@ -1895,6 +1919,7 @@ int main (void)
 	TestSelectionBox ();
 	TestBoxTool ();
 	TestMerge ();
+	TestReference ();
 	TestWithoutASet ();
 	puts ("editor multiple selection tests passed");
 	return 0;

@@ -25,6 +25,7 @@ Every command is an action. In the editor, **Help > Command Palette...** searche
 | Edit | Select All | `Ctrl+A` | `edit.select_all` |
 | Edit | Select None | `Ctrl+Shift+A` | `edit.select_none` |
 | Edit | Merge Rooms | `Ctrl+M` | `edit.merge` |
+| Edit | Make Referencable |  | `edit.reference` |
 | Edit | Move Along View Axis + | `PgUp` | `edit.nudge_forward` |
 | Edit | Move Along View Axis - | `PgDn` | `edit.nudge_back` |
 | Edit | Extend Along View Axis | `Shift+PgUp` | `edit.extend` |

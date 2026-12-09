@@ -61,6 +61,10 @@ typedef struct
 	/* Inverted so zero-initialized and legacy static props remain solid. */
 	bool prop_no_collision;
 	double prop_velocity[3];
+	/* A name a node's Geometry can point at. Empty unless this prop was made
+	 * referencable. Several props may share one name; they compile as one
+	 * brush model. A world room has none: it is air, not a brush. */
+	char ref[EDITOR_MAP_REF_NAME];
 } editor_sector_t;
 typedef struct { size_t a, b; } editor_sector_edge_t;
 typedef struct
@@ -150,6 +154,15 @@ bool EditorSector_SetPropCollisionEnabled (editor_sector_map_t *map, size_t sect
 	char *error, size_t error_size);
 bool EditorSector_SetPropVelocity (editor_sector_map_t *map, size_t sector, const double velocity[3],
 	char *error, size_t error_size);
+/* The selected props share one name a node's Geometry can point at, the way
+ * a brush map's Make Referencable names brushes. A world room is refused: it
+ * is air. One prop is "brush" (or "brush2" and so on); several are "group".
+ * A name they already share is kept. The document is unchanged on failure.
+ * `name` receives the name. */
+bool EditorSector_MakeReferencable (editor_sector_map_t *map, const size_t *sectors, size_t count,
+	char *name, size_t name_size, char *error, size_t error_size);
+/* "worldspawn", then each distinct prop ref, in sector order. */
+size_t EditorSector_BrushRefs (const editor_sector_map_t *map, char names[][EDITOR_MAP_REF_NAME], size_t max);
 /* Duplicate a prop as an independent sector with an offset and all its face
  * materials and entity settings. World rooms and linked portals are excluded. */
 bool EditorSector_DuplicateProp (editor_sector_map_t *map, size_t sector, const double offset[3],

@@ -1548,11 +1548,12 @@ static void EditorUI_ActMerge (void *user)
 	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
 	if (!ui.api.selection_merge (ui.api.context)) EditorUI_FallbackError (old_status, "Merge rejected; the rooms must be joined by portals");
 }
-/* A brush or several of them, named so a node's Geometry can point at them. */
+/* Brushes, or sector props, named so a node's Geometry can point at them.
+ * A world room is still offered: choosing it explains why a room cannot be. */
 static bool EditorUI_CanReference (void *user)
 {
 	(void)user;
-	if (!ui.api.selection_reference || !EditorUI_MultiSelect () || EditorUI_SectorMode () || EditorUI_DragInProgress ()) return false;
+	if (!ui.api.selection_reference || !EditorUI_MultiSelect () || EditorUI_DragInProgress ()) return false;
 	editor_item_t item; const int count = ui.api.selection_count (ui.api.context);
 	int volumes = 0;
 	for (int i = 0; i < count; ++i)

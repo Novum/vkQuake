@@ -186,7 +186,8 @@ typedef struct
 	 * writes. Optional. */
 	size_t (*node_brush_refs) (void *context, char names[][64], size_t capacity);
 	/* Give the selected brushes one name a Geometry can point at. One undo
-	 * step. Optional; a brush map only. */
+	 * step. Optional. In a sector map the selection must be props; a world
+	 * room is empty space and is refused. */
 	qboolean (*selection_reference) (void *context);
 } editor_ui_adapter_t;
 

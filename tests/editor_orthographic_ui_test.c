@@ -459,6 +459,7 @@ static void TestActionRegistry (void)
 		{"file.new", "Ctrl+N", ""}, {"file.open", "Ctrl+O", ""}, {"file.save", "Ctrl+S", ""}, {"file.save_as", "Ctrl+Shift+S", ""},
 		{"recent.1", "", ""}, {"recent.2", "", ""}, {"recent.3", "", ""}, {"recent.4", "", ""}, {"edit.undo", "Ctrl+Z", ""}, {"edit.redo", "Ctrl+Y", "Ctrl+Shift+Z"},
 		{"edit.duplicate", "Ctrl+D", ""}, {"edit.delete", "Del", ""}, {"edit.select_all", "Ctrl+A", ""}, {"edit.select_none", "Ctrl+Shift+A", ""}, {"edit.merge", "Ctrl+M", ""},
+		{"edit.reference", "", ""},
 		{"edit.nudge_forward", "PgUp", ""}, {"edit.nudge_back", "PgDn", ""}, {"edit.extend", "Shift+PgUp", ""}, {"edit.shorten", "Shift+PgDn", ""},
 		{"view.perspective", "4", ""}, {"view.top", "1", ""}, {"view.front", "2", ""}, {"view.right", "3", ""},
 		{"view.next", "Tab", ""}, {"view.grid_smaller", "[", ""}, {"view.grid_larger", "]", ""}, {"view.materials", "", ""}, {"view.inspector", "I", ""}, {"view.screenshot", "F12", ""},

@@ -952,6 +952,79 @@ static void test_move_edge(void)
     assert(EditorSector_Validate(&m,error,sizeof(error)));
     EditorSector_Free(&m);
 }
+static int count_class(const editor_map_t *map,const char *classname)
+{
+    int n=0;
+    for(size_t e=0;e<map->num_entities;++e)
+        if(EditorMap_GetProperty(&map->entities[e],"classname")&&!strcmp(EditorMap_GetProperty(&map->entities[e],"classname"),classname))++n;
+    return n;
+}
+static const editor_map_entity_t *find_target(const editor_map_t *map,const char *name)
+{
+    for(size_t e=0;e<map->num_entities;++e){
+        const char *target=EditorMap_GetProperty(&map->entities[e],"targetname");
+        if(target&&!strcmp(target,name))return &map->entities[e];
+    }
+    return NULL;
+}
+static void test_referencable(void)
+{
+    char error[256]={0},name[EDITOR_MAP_REF_NAME],names[8][EDITOR_MAP_REF_NAME];
+    editor_sector_map_t m={0},loaded={0},copy={0};
+    editor_map_t compiled={0};
+    const double lo[]={-128,-128,0},hi[]={128,128,128};
+    const double a0[]={-80,-40,32},a1[]={-16,-8,80},b0[]={16,-40,32},b1[]={80,-8,80};
+    const double out0[]={160,-32,0},out1[]={224,32,64};
+    const double nudge[]={0,80,0};
+    assert(EditorSector_Init(&m));
+    expect_box(&m,lo,hi);
+    assert(EditorSector_AddBoxOfType(&m,a0,a1,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof error));
+    assert(EditorSector_AddBoxOfType(&m,b0,b1,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof error));
+    assert(EditorSector_AddBoxOfType(&m,out0,out1,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof error));
+    const size_t world[]={0},one[]={1},other[]={2},both[]={2,1},outside[]={3};
+    assert(!EditorSector_MakeReferencable(&m,world,1,name,sizeof name,error,sizeof error));
+    assert(strstr(error,"world room")&&!m.sectors[0].ref[0]&&!m.sectors[1].ref[0]);
+    assert(EditorSector_MakeReferencable(&m,one,1,name,sizeof name,error,sizeof error)&&!strcmp(name,"brush"));
+    assert(!strcmp(m.sectors[1].ref,"brush")&&!m.sectors[2].ref[0]);
+    assert(EditorSector_MakeReferencable(&m,one,1,name,sizeof name,error,sizeof error)&&!strcmp(name,"brush"));
+    size_t light;assert(EditorMap_AddEntity(&m.entities,"light",&light));
+    assert(EditorMap_SetProperty(&m.entities.entities[light],"targetname","brush2"));
+    assert(EditorSector_MakeReferencable(&m,other,1,name,sizeof name,error,sizeof error)&&!strcmp(name,"brush3"));
+    assert(EditorSector_MakeReferencable(&m,both,2,name,sizeof name,error,sizeof error)&&!strcmp(name,"group"));
+    assert(!strcmp(m.sectors[1].ref,"group")&&!strcmp(m.sectors[2].ref,"group")&&!m.sectors[3].ref[0]);
+    assert(EditorSector_MakeReferencable(&m,outside,1,name,sizeof name,error,sizeof error)&&!strcmp(name,"brush"));
+    assert(EditorSector_SetPropType(&m,3,EDITOR_SECTOR_WORLD,error,sizeof error)&&!m.sectors[3].ref[0]);
+    assert(EditorSector_BrushRefs(&m,names,8)==2&&!strcmp(names[0],"worldspawn")&&!strcmp(names[1],"group"));
+    char *text=NULL;size_t length=0;
+    assert(EditorSector_Serialize(&m,&text,&length)&&strstr(text,"SECTOR_REFS\n-\ngroup\ngroup\n-\n"));
+    assert(EditorSector_Parse(&loaded,text,length,error,sizeof error));free(text);
+    assert(!loaded.sectors[0].ref[0]&&!strcmp(loaded.sectors[1].ref,"group")&&!strcmp(loaded.sectors[2].ref,"group")&&!loaded.sectors[3].ref[0]);
+    assert(EditorSector_Clone(&copy,&loaded)&&!strcmp(copy.sectors[1].ref,"group"));
+    size_t dup=0;
+    assert(EditorSector_DuplicateProp(&copy,1,nudge,&dup,error,sizeof error));
+    assert(!copy.sectors[dup].ref[0]&&!strcmp(copy.sectors[1].ref,"group"));
+    EditorSector_Free(&copy);
+    size_t corner=loaded.sectors[1].faces[0].vertices[0];
+    double moved[3];memcpy(moved,loaded.vertices[corner].position,sizeof moved);moved[0]+=4;
+    if(!EditorSector_SetVertex(&loaded,corner,moved,error,sizeof error)){fprintf(stderr,"referencable vertex: %s\n",error);abort();}
+    assert(!strcmp(loaded.sectors[1].ref,"group")&&!strcmp(loaded.sectors[2].ref,"group"));
+    if(!EditorSector_Compile(&loaded,&compiled,error,sizeof error)){fprintf(stderr,"referencable compile: %s\n",error);abort();}
+    const editor_map_entity_t *wall=find_target(&compiled,"group");
+    assert(wall&&!strcmp(EditorMap_GetProperty(wall,"classname"),"func_wall")&&wall->num_brushes>=2);
+    assert(count_class(&compiled,"func_wall")==1);
+    EditorMap_Free(&compiled);EditorSector_Free(&loaded);EditorSector_Free(&m);
+
+    assert(EditorSector_Init(&m));
+    expect_box(&m,lo,hi);
+    assert(EditorSector_AddBoxOfType(&m,a0,a1,"stone1",EDITOR_SECTOR_PROP_STATIC,NULL,error,sizeof error));
+    assert(EditorSector_SetPropCollisionEnabled(&m,1,false,error,sizeof error));
+    assert(EditorSector_MakeReferencable(&m,one,1,name,sizeof name,error,sizeof error));
+    if(!EditorSector_Compile(&m,&compiled,error,sizeof error)){fprintf(stderr,"illusionary compile: %s\n",error);abort();}
+    wall=find_target(&compiled,name);
+    assert(wall&&!strcmp(EditorMap_GetProperty(wall,"classname"),"func_illusionary")&&wall->num_brushes>=1);
+    assert(count_class(&compiled,"func_wall")==0);
+    EditorMap_Free(&compiled);EditorSector_Free(&m);
+}
 int main(int argc,char **argv)
 {
     test_alignment();
@@ -968,6 +1041,7 @@ int main(int argc,char **argv)
     test_point_open_world();
     test_duplicate_prop();
     test_sector_props();
+    test_referencable();
     test_static_collision();
     test_coincident_vertex_edit();
     test_merge_vertices();

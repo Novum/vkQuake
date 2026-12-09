@@ -834,23 +834,35 @@ static qboolean Editor_SelectionMerge (void *ctx)
 	char message[64]; q_snprintf (message, sizeof (message), "Merged %u rooms into sector %u", (unsigned)nv, (unsigned)merged);
 	Editor_Status (message); return true;
 }
-/* The selected brushes become one named brush model a Geometry can point at. */
+/* The selected brushes, or sector props, become one named brush model a Geometry can point at. */
 static qboolean Editor_MakeReferencable (void *ctx)
 {
 	(void)ctx;
 	static size_t volumes[EDITOR_SELECTION_MAX], points[EDITOR_SELECTION_MAX]; size_t nv, np;
-	if (!editor.has_map || editor.sector_mode) { Editor_Status ("Brush references are for a brush map"); return false; }
+	if (!editor.has_map) { Editor_Status ("No map is open"); return false; }
 	Editor_SelectedIndices (volumes, &nv, points, &np);
 	if (!nv || np) { Editor_Status (np ? "A point entity is not a brush" : "Select a brush"); return false; }
-	editor_map_t map; char name[EDITOR_MAP_REF_NAME], error[160] = ""; size_t first = 0;
-	if (!Editor_Clone (&map)) return false;
-	if (!EditorMap_MakeReferencable (&map, volumes, nv, name, sizeof (name), &first, error, sizeof (error)))
-	{ EditorMap_Free (&map); Editor_Status (*error ? error : "Could not make the selection referencable"); return false; }
-	Editor_Commit (&map);
-	EditorSelection_Clear (&editor.selection);
-	for (size_t i = 0; i < nv && first + i <= (size_t)INT_MAX; ++i)
-		EditorSelection_Add (&editor.selection, (editor_item_t){EDITOR_ITEM_VOLUME, (int)(first + i)});
-	Editor_ApplyPrimary ();
+	char name[EDITOR_MAP_REF_NAME], error[160] = "";
+	if (editor.sector_mode)
+	{
+		editor_sector_map_t next;
+		if (!Editor_CloneSector (&next)) return false;
+		if (!EditorSector_MakeReferencable (&next, volumes, nv, name, sizeof (name), error, sizeof (error)))
+		{ EditorSector_Free (&next); Editor_Status (*error ? error : "Could not make the selection referencable"); return false; }
+		Editor_CommitSector (&next);
+	}
+	else
+	{
+		editor_map_t map; size_t first = 0;
+		if (!Editor_Clone (&map)) return false;
+		if (!EditorMap_MakeReferencable (&map, volumes, nv, name, sizeof (name), &first, error, sizeof (error)))
+		{ EditorMap_Free (&map); Editor_Status (*error ? error : "Could not make the selection referencable"); return false; }
+		Editor_Commit (&map);
+		EditorSelection_Clear (&editor.selection);
+		for (size_t i = 0; i < nv && first + i <= (size_t)INT_MAX; ++i)
+			EditorSelection_Add (&editor.selection, (editor_item_t){EDITOR_ITEM_VOLUME, (int)(first + i)});
+		Editor_ApplyPrimary ();
+	}
 	char message[96];
 	q_snprintf (message, sizeof (message), nv > 1 ? "Brush group referencable as %s" : "Brush referencable as %s", name);
 	Editor_Status (message); return true;
@@ -2222,12 +2234,13 @@ static void Editor_AddModelPath (char paths[][64], size_t *count, size_t capacit
 static size_t Editor_BrushRefs (void *ctx, char names[][64], size_t capacity)
 {
 	(void)ctx;
-	if (!editor.has_map || editor.sector_mode)
+	if (!editor.has_map)
 	{
 		if (!capacity) return 0;
 		q_strlcpy (names[0], "worldspawn", 64);
 		return 1;
 	}
+	if (editor.sector_mode) return EditorSector_BrushRefs (&editor.sectors, names, capacity);
 	return EditorMap_BrushRefs (&editor.map, names, capacity);
 }
 static size_t Editor_NodeModels (void *ctx, char paths[][64], size_t capacity)

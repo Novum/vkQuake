@@ -88,22 +88,29 @@ static bool sector_prop_export(const editor_sector_map_t *map,size_t sector,cons
     bool fence,editor_map_t *out,char *error,size_t error_size)
 {
     const editor_sector_t *sec=&map->sectors[sector];
+    /* A name has to survive into the game as its own brush model. func_detail
+     * and a baked static prop would not: the compiler folds them into the
+     * world and the name is gone. World coordinates, so several props that
+     * share a name can be one model. */
+    const bool named=sec->ref[0]!=0;
     /* A solid static prop with see-through faces is a fence: solid to the
      * player, but it must not cut the floor away under its holes. */
-    fence=fence&&sec->prop_type==EDITOR_SECTOR_PROP_STATIC&&!sec->prop_no_collision;
-    const char *classname=fence?"func_detail_fence":
+    fence=fence&&!named&&sec->prop_type==EDITOR_SECTOR_PROP_STATIC&&!sec->prop_no_collision;
+    const char *classname=named?(sec->prop_no_collision&&sec->prop_type==EDITOR_SECTOR_PROP_STATIC?"func_illusionary":"func_wall"):fence?"func_detail_fence":
         sec->prop_type==EDITOR_SECTOR_PROP_STATIC?(sec->prop_no_collision?"func_detail_illusionary":"prop_static"):sec->prop_type==EDITOR_SECTOR_PROP_DYNAMIC?"prop_dynamic":
         sec->prop_type==EDITOR_SECTOR_PROP_MOVABLE?"prop_movable":NULL;
     if(!classname)return fail(error,error_size,"Invalid prop type on sector %zu",sector);
     /* Static props are world brushes: keep their points in world coordinates.
-     * Moving props remain brush submodels with a local origin. */
-    bool worldcoords=sec->prop_type==EDITOR_SECTOR_PROP_STATIC;
-    bool bake=worldcoords&&!sec->prop_no_collision&&!fence;
+     * Moving props remain brush submodels with a local origin. A named prop
+     * is always in world coordinates, so a group of them is one model. */
+    bool worldcoords=named||sec->prop_type==EDITOR_SECTOR_PROP_STATIC;
+    bool bake=!named&&worldcoords&&!sec->prop_no_collision&&!fence;
     double origin[3];for(int k=0;k<3;++k)origin[k]=worldcoords?0:(mesh->mins[k]+mesh->maxs[k])*0.5;
     editor_map_t tmp={0};size_t entity_index=0;sector_clip_plane_t *planes=NULL;size_t nplanes=0;
     sector_clip_list_t cells={0};sector_clip_poly_t box={0};bool ok=false;size_t work=0;
     char text[160];
     if(!EditorMap_AddEntity(&tmp,classname,&entity_index))goto done;
+    if(named&&!EditorMap_SetProperty(&tmp.entities[entity_index],"targetname",sec->ref))goto done;
     if(!worldcoords){snprintf(text,sizeof(text),"%.17g %.17g %.17g",origin[0],origin[1],origin[2]);
         if(!EditorMap_SetProperty(&tmp.entities[entity_index],"origin",text))goto done;}
     if(worldcoords&&sec->prop_no_collision&&!EditorMap_SetProperty(&tmp.entities[entity_index],"_shadow","1"))goto done;
