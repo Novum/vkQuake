@@ -4,6 +4,7 @@
 #include "editor_node_fields.h"
 #include "editor_node_inspector.h"
 #include "editor_node_ui.h"
+#include "editor_script.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -11,12 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NP_FIELDS	  64
+#define NP_FIELDS	  128
 #define NP_ROWS		  256
-#define NP_CARDS	  8
+#define NP_CARDS	  40
 #define NP_MENU_ITEMS 320
-#define NP_BUTTONS	  24
+#define NP_BUTTONS	  64
 #define NP_SIGNATURE  8192
+#define NP_FOLD		  (EDITOR_COMP_COUNT + EDITOR_SCRIPT_MAX)
 
 /* Sizes, in interface units. */
 #define NP_TITLE_HEIGHT 24.0f
@@ -40,7 +42,7 @@ typedef struct
 {
 	np_kind_t		 kind;
 	ui_control_t	*edit, *handle, *button; /* the text box, the scrub handle, a dropdown's button or the checkbox */
-	char			 key[32];
+	char			 key[96];
 	int				 part, parts;
 	float			 speed; /* per unit of drag */
 	editor_node_id_t node;
@@ -95,8 +97,10 @@ static struct
 	char			 card_title_text[NP_CARDS][32];
 	ui_control_t	*card_headers[NP_CARDS];
 	int				 card_count;
-	char			 tree_signature[NP_SIGNATURE], card_signature[1024];
-	bool			 folded[EDITOR_COMP_COUNT];
+	char			 tree_signature[NP_SIGNATURE], card_signature[4096];
+	bool			 folded[NP_FOLD];
+	char			 script_fold_name[EDITOR_SCRIPT_MAX][EDITOR_SCRIPT_NAME];
+	int				 script_fold_count;
 	/* a drag in the Hierarchy */
 	editor_node_id_t press_node, drop_node;
 	float			 press_x, press_y;
@@ -401,8 +405,8 @@ static bool ScrubEvent (ui_control_t *control, const ui_event_t *event, void *us
 		np.scrub = -1;
 		if (EditorNodeUI_EndStep (before))
 		{
-			char message[96];
-			snprintf (message, sizeof (message), "%s set", f->key);
+			char message[160];
+			snprintf (message, sizeof (message), "%.90s set", f->key);
 			Status (message);
 		}
 		return true;
@@ -622,12 +626,14 @@ static void CheckRow (ui_control_t *body, editor_node_id_t node, const char *key
 static void HeaderDraw (ui_control_t *control, ui_rect_t rect, ui_rect_t clip, void *user)
 {
 	const int type = (int)(intptr_t)user;
+	const bool shut = type >= 0 && type < NP_FOLD && np.folded[type];
 	Fill (rect, clip, UI_GetHover (UI_GetContext (control)) == control ? np_header_hover : np_header_bg);
 	Fill ((ui_rect_t){rect.x, rect.y, rect.width, 1}, clip, (ui_color_t){0.33f, 0.33f, 0.35f, 1});
 	Fill ((ui_rect_t){rect.x, rect.y + rect.height - 1, rect.width, 1}, clip, np_border);
-	Arrow (rect.x + 7, rect.y + floorf (rect.height * 0.5f) - (np.folded[type] ? 4 : 2), 8, !np.folded[type], clip, np_dim);
+	Arrow (rect.x + 7, rect.y + floorf (rect.height * 0.5f) - (shut ? 4 : 2), 8, !shut, clip, np_dim);
 	/* A small square, the card's mark, then its title. */
-	const ui_color_t mark = type == EDITOR_COMP_NONE ? np_accent_light : type == EDITOR_COMP_TRANSFORM ? np_axis[2] :
+	const ui_color_t script_mark = {0.62f, 0.45f, 0.85f, 1};
+	const ui_color_t mark = type >= EDITOR_COMP_COUNT ? script_mark : type == EDITOR_COMP_NONE ? np_accent_light : type == EDITOR_COMP_TRANSFORM ? np_axis[2] :
 		type == EDITOR_COMP_PHYSICS_JOINT ? (ui_color_t){0.85f, 0.62f, 0.25f, 1} : type == EDITOR_COMP_INTERACTABLE ? np_axis[1] : np_dim;
 	Fill ((ui_rect_t){rect.x + 20, rect.y + floorf (rect.height * 0.5f) - 4, 8, 8}, clip, mark);
 	TextMiddle (rect.x + 34, rect, UI_GetText (control), clip, np_text);
@@ -638,7 +644,7 @@ static bool HeaderEvent (ui_control_t *control, const ui_event_t *event, void *u
 	const int type = (int)(intptr_t)user;
 	if (event->type == UI_EVENT_MOUSE_DOWN && event->button == 1)
 	{
-		np.folded[type] = !np.folded[type];
+		if (type >= 0 && type < NP_FOLD) np.folded[type] = !np.folded[type];
 		return true;
 	}
 	return event->type == UI_EVENT_MOUSE_UP;
@@ -649,6 +655,16 @@ static void RemoveAction (ui_control_t *control, void *user)
 	const np_button_t *b = &np.buttons[(intptr_t)user];
 	const editor_node_id_t id = EditorNodeInspector_Selected ();
 	char message[96];
+	if (b->value < 0)
+	{
+		const char *title = b->name + 7; /* "remove:" */
+		if (EditorNodeUI_RemoveScript (id, title))
+		{
+			snprintf (message, sizeof (message), "Removed %s", title);
+			Status (message);
+		}
+		return;
+	}
 	if (EditorNodeUI_RemoveComponent (id, (editor_component_type_t)b->value))
 	{
 		snprintf (message, sizeof (message), "Removed %s", b->name + 7);
@@ -692,11 +708,11 @@ static ui_control_t *Card (const char *title, int type, bool removable)
 	{
 		char name[48];
 		snprintf (name, sizeof (name), "remove:%s", title);
-		np_button_t *b = AddButton (header, name, "x", RemoveAction, type);
+		np_button_t *b = AddButton (header, name, "x", RemoveAction, type >= EDITOR_COMP_COUNT ? -1 : type);
 		if (b) UI_SetRect (b->control, (ui_edges_t){1, 0, 1, 0}, (ui_edges_t){-22, 3, -4, NP_HEADER_HEIGHT - 3});
 		if (b) UI_SetTooltip (b->control, "Remove Component");
 	}
-	if (np.folded[type]) return NULL;
+	if (type < 0 || type >= NP_FOLD || np.folded[type]) return NULL;
 	ui_control_t *body = UI_Add (card, UI_VBOX, "");
 	if (!body) return NULL;
 	UI_SetPadding (body, 6);
@@ -751,6 +767,19 @@ static void AddComponentAction (ui_control_t *control, void *user)
 	MenuItem ("Hinge", AddChosen, 0, NULL, !(joint && inter && joint->type == EDITOR_JOINT_REVOLUTE));
 	MenuItem ("Slider", AddChosen, 0, NULL, !(joint && inter && joint->type == EDITOR_JOINT_PRISMATIC));
 	MenuItem ("Fixed Joint", AddChosen, 0, NULL, !(joint && inter && joint->type == EDITOR_JOINT_FIXED));
+	const editor_script_registry_t *reg = EditorScript_Registry ();
+	if (reg->count || reg->error[0])
+	{
+		MenuSeparator ();
+		if (reg->error[0] && !reg->count)
+		{
+			char line[192];
+			snprintf (line, sizeof (line), "%s", reg->error);
+			MenuItem (line, NULL, 0, NULL, false);
+		}
+		for (int i = 0; i < reg->count; ++i)
+			MenuItem (reg->items[i].name, AddChosen, 0, NULL, !EditorNode_FindScript (node, reg->items[i].name));
+	}
 	const ui_rect_t r = UI_GetRect (control);
 	MenuOpen (r.x, r.y + r.height);
 }
@@ -775,6 +804,37 @@ static void Hint (ui_control_t *parent, const char *text)
 	UI_SetMinSize (hint, 0, NP_ROW_HEIGHT);
 	UI_SetDraw (hint, HintDraw, NULL);
 	UI_SetMouseFilter (hint, UI_MOUSE_IGNORE);
+}
+
+static int ScriptFold (const char *name)
+{
+	for (int i = 0; i < np.script_fold_count; ++i)
+		if (!strcmp (np.script_fold_name[i], name)) return EDITOR_COMP_COUNT + i;
+	if (np.script_fold_count >= EDITOR_SCRIPT_MAX) return EDITOR_COMP_COUNT;
+	snprintf (np.script_fold_name[np.script_fold_count], EDITOR_SCRIPT_NAME, "%s", name);
+	np.folded[EDITOR_COMP_COUNT + np.script_fold_count] = false;
+	return EDITOR_COMP_COUNT + np.script_fold_count++;
+}
+
+static void ScriptRows (ui_control_t *body, editor_node_id_t id, const editor_script_instance_t *inst)
+{
+	const editor_script_component_t *schema = EditorScript_Find (inst->name);
+	if (schema && schema->persist) Hint (body, "Kept between levels");
+	const int nfields = schema ? schema->nfields : (int)inst->num_fields;
+	for (int f = 0; f < nfields; ++f)
+	{
+		const char *fname = schema ? schema->fields[f].name : inst->fields[f].name;
+		const char	kind = schema ? schema->fields[f].kind : inst->fields[f].kind;
+		char		key[96];
+		snprintf (key, sizeof (key), "qs.%s.%s", inst->name, fname);
+		switch (kind)
+		{
+		case 'b': CheckRow (body, id, key, fname); break;
+		case 'v': VectorRow (body, id, key, fname, 3, 0.05f); break;
+		case 'f': NumberRow (body, id, key, fname, 0.1f); break;
+		default: TextRow (body, id, key, fname); break;
+		}
+	}
 }
 
 static void BuildInspector (void)
@@ -863,6 +923,11 @@ static void BuildInspector (void)
 			NumberRow (body, id, "joint.damping", "Damping", 0.05f);
 		}
 	}
+	for (size_t s = 0; s < node->num_scripts; ++s)
+	{
+		const editor_script_instance_t *inst = &node->scripts[s];
+		if ((body = Card (inst->name, ScriptFold (inst->name), true))) ScriptRows (body, id, inst);
+	}
 	SpacerRow (np.content, 8);
 	ui_control_t *row = UI_Add (np.content, UI_HBOX, "");
 	if (row)
@@ -895,7 +960,11 @@ static void CardSignature (char *out, size_t size)
 			const int				  sub = c->type == EDITOR_COMP_PHYSICS_JOINT ? (int)((const editor_comp_physics_joint_t *)c->data)->type : 0;
 			used += (size_t)snprintf (out + used, size - used, "%d.%d,", (int)c->type, sub);
 		}
-	for (int i = 0; i < EDITOR_COMP_COUNT && used < size; ++i) used += (size_t)snprintf (out + used, size - used, "%d", np.folded[i] ? 1 : 0);
+	if (node)
+		for (size_t s = 0; s < node->num_scripts && used < size; ++s)
+			used += (size_t)snprintf (out + used, size - used, "S%s,", node->scripts[s].name);
+	if (used < size) used += (size_t)snprintf (out + used, size - used, "g%u", EditorScript_Generation ());
+	for (int i = 0; i < NP_FOLD && used < size; ++i) used += (size_t)snprintf (out + used, size - used, "%d", np.folded[i] ? 1 : 0);
 }
 
 /* ---- the Hierarchy ---- */
@@ -1159,8 +1228,22 @@ bool EditorNodePanels_AddComponent (const char *entry)
 	int which = -1;
 	for (int i = 0; i < (int)(sizeof (table) / sizeof (table[0])); ++i)
 		if (entry && !strcmp (entry, table[i].entry)) which = i;
-	if (which < 0) { Status ("No such component"); return false; }
 	const editor_node_id_t id = node->id;
+	if (which < 0)
+	{
+		const editor_script_component_t *schema = entry ? EditorScript_Find (entry) : NULL;
+		if (!schema) { Status ("No such component"); return false; }
+		if (EditorNode_FindScript (node, schema->name)) { Status ("The node has that component already"); return false; }
+		char	  *before = EditorNodeUI_BeginStep ();
+		node = EditorNode_Get (Doc (), id);
+		const bool added = node && EditorScript_AddToNode (node, schema->name);
+		const bool stepped = EditorNodeUI_EndStep (before);
+		if (!added || !stepped) { Status ("Nothing to add"); return false; }
+		char message[96];
+		snprintf (message, sizeof (message), "%s added", schema->name);
+		Status (message);
+		return true;
+	}
 	char				  *before = EditorNodeUI_BeginStep ();
 	node = EditorNode_Get (Doc (), id);
 	bool		  added = false;
@@ -1339,10 +1422,15 @@ bool EditorNodePanels_Create (ui_control_t *hierarchy, ui_control_t *inspector, 
 void EditorNodePanels_Destroy (void)
 {
 	free (np.scrub_before);
-	bool keep[EDITOR_COMP_COUNT];
+	bool keep[NP_FOLD];
+	char names[EDITOR_SCRIPT_MAX][EDITOR_SCRIPT_NAME];
+	const int folds = np.script_fold_count;
 	memcpy (keep, np.folded, sizeof (keep));
+	memcpy (names, np.script_fold_name, sizeof (names));
 	memset (&np, 0, sizeof (np));
 	memcpy (np.folded, keep, sizeof (keep));
+	memcpy (np.script_fold_name, names, sizeof (names));
+	np.script_fold_count = folds;
 	np.scrub = -1;
 	dropdown_field = -1;
 }

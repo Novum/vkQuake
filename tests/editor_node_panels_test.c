@@ -3,6 +3,7 @@
  * typed, chosen, checked and scrubbed edits through the fields' checks, one
  * undo step each, and reparenting by dragging a row. */
 #include "editor_node_panels.h"
+#include "editor_script.h"
 #include "editor_node_inspector.h"
 #include "editor_node_ui.h"
 
@@ -327,6 +328,32 @@ int main (void)
 	Click (EditorNodePanels_Button ("create"), 1);
 	CHECK (ChooseItem ("Template: door_hinged") && !strcmp (placed_template, "door_hinged"), "template placed");
 	CHECK (EditorNodeInspector_Selected () != EDITOR_NODE_NONE && !strcmp (Node (EditorNodeInspector_Selected ())->name, "from_template"), "and selected");
+
+	/* A component the map's script declares: offered, edited, removed, undone. */
+	{
+		editor_script_registry_t reg;
+		const char			  *qs = "component Spin { float turns; vector axis; bool fast; }\n";
+		CHECK (EditorScript_Parse (&reg, qs, strlen (qs)) && reg.count == 1 && !reg.error[0], "script: %s", reg.error);
+		EditorScript_Set (&reg);
+		EditorNodeInspector_Select (handle);
+		Frame ();
+		CHECK (Click (EditorNodePanels_Button ("add_component"), 1), "Add Component");
+		CHECK (EditorNodePanels_MenuItem ("Spin") != NULL, "Spin is offered");
+		CHECK (ChooseItem ("Spin"), "Spin chosen");
+		CHECK (CardsAre ("Node,Transform,Spin"), "a Spin card");
+		const editor_script_field_value_t *turns = EditorNode_ScriptField (Node (handle), "Spin", "turns");
+		CHECK (turns && turns->kind == 'f' && turns->number == 0, "turns starts at 0");
+		CHECK (Type ("qs.Spin.turns", 0, "3.5", true), "typed turns");
+		turns = EditorNode_ScriptField (Node (handle), "Spin", "turns");
+		CHECK (turns && turns->number == 3.5f, "turns set: %g", turns ? turns->number : -1);
+		CHECK (Click (EditorNodePanels_Button ("remove:Spin"), 1), "remove Spin");
+		Frame ();
+		CHECK (!EditorNode_FindScript (Node (handle), "Spin"), "Spin gone");
+		CHECK (Undo () == EDITOR_HISTORY_NODE && EditorNode_FindScript (Node (handle), "Spin"), "removing it is one step");
+		turns = EditorNode_ScriptField (Node (handle), "Spin", "turns");
+		CHECK (turns && turns->number == 3.5f, "and the value comes back");
+		EditorScript_Clear ();
+	}
 
 	EditorNodePanels_Destroy ();
 	UI_Destroy (ctx);

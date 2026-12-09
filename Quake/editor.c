@@ -16,6 +16,7 @@
 #include "editor_node_inspector.h"
 #include "editor_node_fields.h"
 #include "editor_node_template.h"
+#include "editor_script.h"
 #include "sv_node_source.h"
 #include <ctype.h>
 #include <limits.h>
@@ -252,6 +253,7 @@ static void Editor_UndoRedo (qboolean redo)
 		/* Select what was selected when the document was last in this state. */
 		editor.selection = (redo ? editor.selection_redo : editor.selection_undo)[*nfrom];
 		Editor_ApplyPrimary (); Editor_ReconcileSelection ();
+		Editor_ScriptRefresh ();
 		Editor_Status (redo ? "Redid change" : "Undid change");
 		return;
 	}
@@ -262,6 +264,7 @@ static void Editor_UndoRedo (qboolean redo)
 	editor.map = from[--*nfrom]; memset (&from[*nfrom], 0, sizeof (*from));
 	editor.selected = editor.selected_point = -1; editor.dirty = true; ++editor.revision;
 	Editor_RebuildGeometry ();
+	Editor_ScriptRefresh ();
 	Editor_Status (redo ? "Redid change" : "Undid change");
 }
 static editor_map_brush_t *Editor_Brush (editor_map_t *map, int index, size_t *entity_out, size_t *brush_out)
@@ -512,6 +515,8 @@ static const char *Editor_WorldScript (void *ctx)
 	const char *value = map && map->num_entities ? EditorMap_GetProperty (&map->entities[0], "_quiver_script") : NULL;
 	return value ? value : "";
 }
+static void		Editor_ScriptOpen (void);
+static void		Editor_ScriptRefresh (void);
 static qboolean Editor_SetWorldScript (void *ctx, const char *path)
 {
 	(void)ctx;
@@ -534,7 +539,13 @@ static qboolean Editor_SetWorldScript (void *ctx, const char *path)
 		{ EditorMap_Free (&next); Editor_Status ("Could not update script path"); return false; }
 		Editor_Commit (&next);
 	}
-	Editor_Status ("World script updated"); return true;
+	Editor_Status ("World script updated");
+	/* The nodes take the new script's fields as one step, so undo gives them back. */
+	char *before = EditorNodeUI_BeginStep ();
+	Editor_ScriptOpen ();
+	EditorScript_Align (EditorNodeUI_Document ());
+	EditorNodeUI_EndStep (before);
+	return true;
 }
 static qboolean Editor_IsLight (const editor_map_t *map, int index)
 {
@@ -1341,6 +1352,47 @@ static void Editor_NoteRecent (const char *name, qboolean keep)
 	for (int i = 0; i < count; ++i) { if (i) q_strlcat (joined, ";", sizeof (joined)); q_strlcat (joined, names[i], sizeof (joined)); }
 	Cvar_SetQuick (&editor_recent, joined);
 }
+/* The map's QuiverScript, so Add Component and the Inspector know the
+ * components it declares. The nodes are read after this, and the path is
+ * read again when it changes (a new script, or an undo of one). */
+static void Editor_ScriptOpen (void)
+{
+	editor_script_registry_t reg;
+	memset (&reg, 0, sizeof (reg));
+	const char *rel = Editor_WorldScript (NULL);
+	if (rel && *rel)
+	{
+		q_strlcpy (reg.path, rel, sizeof (reg.path));
+		if (!Editor_ValidScriptPath (rel))
+			q_snprintf (reg.error, sizeof (reg.error), "the map's script is not a project-relative .qs path");
+		else
+		{
+			byte *data = COM_LoadFile (rel, NULL);
+			if (!data)
+				q_snprintf (reg.error, sizeof (reg.error), "could not read %s", rel);
+			else
+			{
+				const size_t				 length = com_filesize > 0 ? (size_t)com_filesize : 0;
+				editor_script_registry_t parsed;
+				EditorScript_Parse (&parsed, (const char *)data, length);
+				Mem_Free (data);
+				q_strlcpy (parsed.path, rel, sizeof (parsed.path));
+				reg = parsed;
+			}
+		}
+	}
+	EditorScript_Set (&reg);
+	if (reg.error[0]) Con_Printf ("Nodes: %s\n", reg.error);
+	else if (reg.count) Con_DPrintf ("Nodes: %d components in %s\n", reg.count, reg.path);
+}
+/* Reloads the script only when the map's path is no longer the one read. */
+static void Editor_ScriptRefresh (void)
+{
+	const char *rel = Editor_WorldScript (NULL);
+	if (!rel) rel = "";
+	if (!strcmp (EditorScript_Registry ()->path, rel)) return;
+	Editor_ScriptOpen ();
+}
 /* The node document (maps/<name>.nodes.json) goes with the map: it is read
  * when the map is opened and written when the map is saved. A file that
  * cannot be read is left alone, and not written over. */
@@ -1348,6 +1400,7 @@ static qboolean editor_nodes_unreadable;
 #define EDITOR_MAX_NODES_FILE (4 * 1024 * 1024)
 static void Editor_NodesOpen (const char *name)
 {
+	Editor_ScriptOpen (); /* before the nodes, so a field takes the script's kind */
 	EditorNodeUI_Clear ();
 	editor_nodes_unreadable = false;
 	char path[MAX_OSPATH];
@@ -1362,6 +1415,7 @@ static void Editor_NodesOpen (const char *name)
 	free (data);
 	if (!ok) { editor_nodes_unreadable = true; Con_Printf ("Could not read %s as a node document; it will not be overwritten\n", path); }
 	else Con_DPrintf ("Read %zu nodes from %s\n", EditorNodeUI_Document ()->num_nodes, path);
+	EditorScript_Align (EditorNodeUI_Document ());
 }
 /* Writes the nodes of the map `name`, if there are any or they changed.
  * Returns whether a file was written. */

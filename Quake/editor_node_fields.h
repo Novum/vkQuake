@@ -23,6 +23,11 @@
  *   model.mins, model.maxs  x y z; mins <= maxs on each axis unless the other
  *                         is unsaid (all zero)
  *   geometry.ref          "worldspawn" or "*N"
+ *   qs.<Component>.<field>  a field of a component the map's script declares:
+ *                         a number, 1 or 0, x y z, a targetname (or nothing,
+ *                         the world), or any text for a string. Setting one
+ *                         of a component the node has not got gives it that
+ *                         component, with the script's defaults, first.
  * "origin" and "angles" are short for the transform's. */
 #ifndef QUIVER_EDITOR_NODE_FIELDS_H
 #define QUIVER_EDITOR_NODE_FIELDS_H

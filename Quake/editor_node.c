@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "editor_node.h"
+#include "editor_script.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
+
+static void CopyText (char *to, size_t size, const char *from);
 
 void EditorNode_Init (editor_document_t *doc)
 {
@@ -20,6 +23,9 @@ static void FreeNode (editor_node_t *node)
 	for (size_t i = 0; i < node->num_components; ++i)
 		free (node->components[i].data);
 	free (node->components);
+	for (size_t i = 0; i < node->num_scripts; ++i)
+		free (node->scripts[i].fields);
+	free (node->scripts);
 }
 
 void EditorNode_Free (editor_document_t *doc)
@@ -115,6 +121,112 @@ bool EditorNode_RemoveComponent (editor_node_t *node, editor_component_type_t ty
 		return true;
 	}
 	return false;
+}
+
+/* ------------------------------------------------------------------------
+ * Script components (a map's QuiverScript). Several may sit on one node,
+ * so they are not an editor_component_type_t.
+ * ---------------------------------------------------------------------- */
+
+static bool ScriptIdent (const char *s)
+{
+	size_t n = 0;
+	if (!s || !(isalpha ((unsigned char)s[0]) || s[0] == '_')) return false;
+	for (; s[n]; ++n)
+		if (!(isalnum ((unsigned char)s[n]) || s[n] == '_')) return false;
+	return n > 0 && n < EDITOR_SCRIPT_NAME;
+}
+
+editor_script_instance_t *EditorNode_FindScript (const editor_node_t *node, const char *name)
+{
+	if (!node || !name) return NULL;
+	for (size_t i = 0; i < node->num_scripts; ++i)
+		if (!strcmp (node->scripts[i].name, name)) return &node->scripts[i];
+	return NULL;
+}
+
+bool EditorNode_AddScript (editor_node_t *node, const char *name)
+{
+	if (!node || !ScriptIdent (name) || EditorNode_FindScript (node, name)) return false;
+	editor_script_instance_t *grown = realloc (node->scripts, (node->num_scripts + 1) * sizeof (*grown));
+	if (!grown) return false;
+	node->scripts = grown;
+	editor_script_instance_t *inst = &node->scripts[node->num_scripts++];
+	memset (inst, 0, sizeof (*inst));
+	memcpy (inst->name, name, strlen (name) + 1);
+	return true;
+}
+
+bool EditorNode_RemoveScript (editor_node_t *node, const char *name)
+{
+	if (!node) return false;
+	for (size_t i = 0; i < node->num_scripts; ++i)
+	{
+		if (strcmp (node->scripts[i].name, name ? name : "")) continue;
+		free (node->scripts[i].fields);
+		memmove (&node->scripts[i], &node->scripts[i + 1], (node->num_scripts - i - 1) * sizeof (*node->scripts));
+		--node->num_scripts;
+		return true;
+	}
+	return false;
+}
+
+const editor_script_field_value_t *EditorNode_ScriptField (const editor_node_t *node, const char *component, const char *field)
+{
+	const editor_script_instance_t *inst = EditorNode_FindScript (node, component);
+	if (!inst || !field) return NULL;
+	for (size_t i = 0; i < inst->num_fields; ++i)
+		if (!strcmp (inst->fields[i].name, field)) return &inst->fields[i];
+	return NULL;
+}
+
+bool EditorNode_SetScriptField (editor_node_t *node, const char *component, const char *field, char kind, float number, const float vector[3], const char *text)
+{
+	editor_script_instance_t *inst = EditorNode_FindScript (node, component);
+	if (!inst || !ScriptIdent (field) || !strchr ("fbves", kind)) return false;
+	if (kind == 'b') number = number != 0 ? 1.0f : 0.0f;
+	/* Copied first: the caller may pass this field's own text or vector, and
+	 * a new field may move the array. */
+	float vector_copy[3] = {0, 0, 0};
+	char  text_copy[EDITOR_SCRIPT_TEXT];
+	text_copy[0] = 0;
+	if (kind == 'v' && vector) memcpy (vector_copy, vector, sizeof (vector_copy));
+	if ((kind == 's' || kind == 'e') && text) CopyText (text_copy, sizeof (text_copy), text);
+	editor_script_field_value_t *slot = NULL;
+	for (size_t i = 0; i < inst->num_fields; ++i)
+		if (!strcmp (inst->fields[i].name, field)) slot = &inst->fields[i];
+	if (!slot)
+	{
+		if (inst->num_fields >= EDITOR_SCRIPT_FIELDS) return false;
+		editor_script_field_value_t *grown = realloc (inst->fields, (inst->num_fields + 1) * sizeof (*grown));
+		if (!grown) return false;
+		inst->fields = grown;
+		slot = &inst->fields[inst->num_fields++];
+		memset (slot, 0, sizeof (*slot));
+		memcpy (slot->name, field, strlen (field) + 1);
+	}
+	slot->kind = kind;
+	slot->number = kind == 'f' || kind == 'b' ? number : 0;
+	if (kind == 'v') memcpy (slot->vector, vector_copy, sizeof (slot->vector));
+	else memset (slot->vector, 0, sizeof (slot->vector));
+	CopyText (slot->text, sizeof (slot->text), (kind == 's' || kind == 'e') ? text_copy : "");
+	return true;
+}
+
+bool EditorNode_CopyScripts (editor_node_t *to, const editor_node_t *from)
+{
+	if (!to || !from) return false;
+	for (size_t i = 0; i < from->num_scripts; ++i)
+	{
+		const editor_script_instance_t *src = &from->scripts[i];
+		if (!EditorNode_AddScript (to, src->name)) return false;
+		for (size_t f = 0; f < src->num_fields; ++f)
+		{
+			const editor_script_field_value_t *field = &src->fields[f];
+			if (!EditorNode_SetScriptField (to, src->name, field->name, field->kind, field->number, field->vector, field->text)) return false;
+		}
+	}
+	return true;
 }
 
 /* ------------------------------------------------------------------------
@@ -285,10 +397,13 @@ void EditorNode_DefaultComponent (editor_component_type_t type, void *out, size_
  *           "anchor": [x,y,z], "limits": [lower, upper], "enableLimit": true,
  *           "mass": 40, "damping": 1 },
  *         { "type": "Model", "path": "progs/door.mdl", "mins": [..], "maxs": [..] },
- *         { "type": "Geometry", "ref": "*1" } ] } ] }
+ *         { "type": "Geometry", "ref": "*1" },
+ *         { "type": "Spin", "turns": 1.5, "axis": [0,0,1], "fast": true } ] } ] }
  *
- * Every key but "type" may be left out, and keys not listed are ignored.
- * Version 1 files have only {"type": ...} for a component.
+ * A component whose type is not one of those five is a script component: its
+ * other keys are its fields (a number, a bool, a vector of three, or a
+ * string). Every key but "type" may be left out, and keys not listed are
+ * ignored on the five. Version 1 files have only {"type": ...} for a component.
  * ---------------------------------------------------------------------- */
 
 typedef struct
@@ -407,6 +522,47 @@ static void PutComponent (sbuf_t *b, const editor_component_t *c)
 	Put (b, "}");
 }
 
+static const editor_script_field_value_t *ScriptStored (const editor_script_instance_t *inst, const char *name)
+{
+	for (size_t i = 0; i < inst->num_fields; ++i)
+		if (!strcmp (inst->fields[i].name, name)) return &inst->fields[i];
+	return NULL;
+}
+
+static void PutScriptField (sbuf_t *b, const editor_script_field_value_t *field)
+{
+	if (!field) return;
+	switch (field->kind)
+	{
+	case 'b': Put (b, ",\"%s\":%s", field->name, field->number != 0 ? "true" : "false"); break;
+	case 'v': PutFloats (b, field->name, field->vector, 3); break;
+	case 'e':
+	case 's': PutText (b, field->name, field->text); break;
+	default: PutFloat (b, field->name, field->number); break;
+	}
+}
+
+/* Schema order when the map's script declares it, then any field the file
+ * had that the script does not, so a value is not dropped because the script
+ * was read after the nodes. */
+static void PutScript (sbuf_t *b, const editor_script_instance_t *inst)
+{
+	const editor_script_component_t *schema = EditorScript_Find (inst->name);
+	Put (b, "{\"type\":\"%s\"", inst->name);
+	if (schema)
+		for (int i = 0; i < schema->nfields; ++i)
+			PutScriptField (b, ScriptStored (inst, schema->fields[i].name));
+	for (size_t i = 0; i < inst->num_fields; ++i)
+	{
+		bool known = false;
+		if (schema)
+			for (int k = 0; k < schema->nfields && !known; ++k)
+				known = !strcmp (schema->fields[k].name, inst->fields[i].name);
+		if (!known) PutScriptField (b, &inst->fields[i]);
+	}
+	Put (b, "}");
+}
+
 bool EditorNode_Serialize (const editor_document_t *doc, char **out, size_t *out_length)
 {
 	if (!doc || !out || !out_length) return false;
@@ -418,10 +574,18 @@ bool EditorNode_Serialize (const editor_document_t *doc, char **out, size_t *out
 		Put (&b, "%s\n{\"id\":%u,\"name\":", i ? "," : "", node->id);
 		PutString (&b, node->name ? node->name : "");
 		Put (&b, ",\"parent\":%u,\"components\":[", node->parent);
+		bool any = false;
 		for (size_t c = 0; c < node->num_components; ++c)
 		{
-			if (c) Put (&b, ",");
+			if (any) Put (&b, ",");
+			any = true;
 			PutComponent (&b, &node->components[c]);
+		}
+		for (size_t c = 0; c < node->num_scripts; ++c)
+		{
+			if (any) Put (&b, ",");
+			any = true;
+			PutScript (&b, &node->scripts[c]);
 		}
 		Put (&b, "]}");
 	}
@@ -627,9 +791,62 @@ typedef struct
 	bool	 has_kind, has_prompt, has_joint, has_path, has_ref;
 } bag_t;
 
-static bool ReadComponentObject (reader_t *r, bag_t *g)
+/* A script field met while reading a component, in the order the file says
+ * it. Known keys (origin, axis, ...) fill the bag and one of these. */
+typedef struct
+{
+	char  name[EDITOR_SCRIPT_NAME];
+	char  kind;
+	float number;
+	float vector[3];
+	char  text[EDITOR_SCRIPT_TEXT];
+} scratch_field_t;
+
+static bool Remember (scratch_field_t *extra, int *nextra, const char *key, char kind, float number, const float *vector, const char *text)
+{
+	if (!extra || !nextra || *nextra >= EDITOR_SCRIPT_FIELDS || !ScriptIdent (key) || !strcmp (key, "type")) return true;
+	for (int i = 0; i < *nextra; ++i)
+		if (!strcmp (extra[i].name, key)) return true;
+	scratch_field_t *f = &extra[(*nextra)++];
+	memset (f, 0, sizeof (*f));
+	memcpy (f->name, key, strlen (key) + 1);
+	f->kind = kind;
+	f->number = number;
+	if (kind == 'v' && vector) memcpy (f->vector, vector, sizeof (f->vector));
+	if ((kind == 's' || kind == 'e') && text) CopyText (f->text, sizeof (f->text), text);
+	return true;
+}
+
+static bool ReadScriptValue (reader_t *r, scratch_field_t *f)
+{
+	if (Peek (r, '"')) { f->kind = 's'; return ReadString (r, f->text, sizeof (f->text)); }
+	if (Peek (r, 't') || Peek (r, 'f'))
+	{
+		bool on;
+		if (!ReadBool (r, &on)) return false;
+		f->kind = 'b';
+		f->number = on ? 1.0f : 0.0f;
+		return true;
+	}
+	if (Peek (r, '['))
+	{
+		bool had = false;
+		if (!ReadFloats (r, f->vector, 3, &had)) return false;
+		if (had) f->kind = 'v';
+		return true;
+	}
+	if (Peek (r, '{') || Peek (r, 'n')) return SkipValue (r);
+	double d;
+	if (!ReadNumber (r, &d)) return false;
+	f->kind = 'f';
+	f->number = (float)d;
+	return true;
+}
+
+static bool ReadComponentObject (reader_t *r, bag_t *g, scratch_field_t *extra, int *nextra)
 {
 	memset (g, 0, sizeof (*g));
+	if (nextra) *nextra = 0;
 	if (!Eat (r, '{')) return false;
 	if (Eat (r, '}')) return true;
 	for (;;)
@@ -642,6 +859,7 @@ static bool ReadComponentObject (reader_t *r, bag_t *g)
 	{                                                           \
 		ok = ReadString (r, g->field, sizeof (g->field));       \
 		flag = true;                                            \
+		if (ok) Remember (extra, nextra, key, 's', 0, NULL, g->field); \
 	}                                                           \
 	else
 		if (!strcmp (key, "type") && Peek (r, '"')) ok = ReadString (r, g->type, sizeof (g->type));
@@ -650,22 +868,30 @@ static bool ReadComponentObject (reader_t *r, bag_t *g)
 		STR ("joint", joint, g->has_joint)
 		STR ("path", path, g->has_path)
 		STR ("ref", ref, g->has_ref)
-		if (!strcmp (key, "origin")) ok = ReadFloats (r, g->origin, 3, &g->has_origin);
-		else if (!strcmp (key, "angles")) ok = ReadFloats (r, g->angles, 3, &g->has_angles);
-		else if (!strcmp (key, "scale")) ok = ReadFloat (r, &g->scale, &g->has_scale);
-		else if (!strcmp (key, "strength")) ok = ReadFloat (r, &g->strength, &g->has_strength);
-		else if (!strcmp (key, "axis")) ok = ReadFloats (r, g->axis, 3, &g->has_axis);
-		else if (!strcmp (key, "anchor")) ok = ReadFloats (r, g->anchor, 3, &g->has_anchor);
+		if (!strcmp (key, "origin")) { ok = ReadFloats (r, g->origin, 3, &g->has_origin); if (ok && g->has_origin) Remember (extra, nextra, key, 'v', 0, g->origin, NULL); }
+		else if (!strcmp (key, "angles")) { ok = ReadFloats (r, g->angles, 3, &g->has_angles); if (ok && g->has_angles) Remember (extra, nextra, key, 'v', 0, g->angles, NULL); }
+		else if (!strcmp (key, "scale")) { ok = ReadFloat (r, &g->scale, &g->has_scale); if (ok && g->has_scale) Remember (extra, nextra, key, 'f', g->scale, NULL, NULL); }
+		else if (!strcmp (key, "strength")) { ok = ReadFloat (r, &g->strength, &g->has_strength); if (ok && g->has_strength) Remember (extra, nextra, key, 'f', g->strength, NULL, NULL); }
+		else if (!strcmp (key, "axis")) { ok = ReadFloats (r, g->axis, 3, &g->has_axis); if (ok && g->has_axis) Remember (extra, nextra, key, 'v', 0, g->axis, NULL); }
+		else if (!strcmp (key, "anchor")) { ok = ReadFloats (r, g->anchor, 3, &g->has_anchor); if (ok && g->has_anchor) Remember (extra, nextra, key, 'v', 0, g->anchor, NULL); }
 		else if (!strcmp (key, "limits")) ok = ReadFloats (r, g->limits, 2, &g->has_limits);
 		else if (!strcmp (key, "enableLimit") && (Peek (r, 't') || Peek (r, 'f') || isdigit ((unsigned char)(r->p < r->end ? *r->p : 0))))
 		{
 			ok = ReadBool (r, &g->enable);
 			g->has_enable = true;
+			if (ok) Remember (extra, nextra, key, 'b', g->enable ? 1.0f : 0.0f, NULL, NULL);
 		}
-		else if (!strcmp (key, "mass")) ok = ReadFloat (r, &g->mass, &g->has_mass);
-		else if (!strcmp (key, "damping")) ok = ReadFloat (r, &g->damping, &g->has_damping);
-		else if (!strcmp (key, "mins")) ok = ReadFloats (r, g->mins, 3, &g->has_mins);
-		else if (!strcmp (key, "maxs")) ok = ReadFloats (r, g->maxs, 3, &g->has_maxs);
+		else if (!strcmp (key, "mass")) { ok = ReadFloat (r, &g->mass, &g->has_mass); if (ok && g->has_mass) Remember (extra, nextra, key, 'f', g->mass, NULL, NULL); }
+		else if (!strcmp (key, "damping")) { ok = ReadFloat (r, &g->damping, &g->has_damping); if (ok && g->has_damping) Remember (extra, nextra, key, 'f', g->damping, NULL, NULL); }
+		else if (!strcmp (key, "mins")) { ok = ReadFloats (r, g->mins, 3, &g->has_mins); if (ok && g->has_mins) Remember (extra, nextra, key, 'v', 0, g->mins, NULL); }
+		else if (!strcmp (key, "maxs")) { ok = ReadFloats (r, g->maxs, 3, &g->has_maxs); if (ok && g->has_maxs) Remember (extra, nextra, key, 'v', 0, g->maxs, NULL); }
+		else if (ScriptIdent (key) && extra && nextra && *nextra < EDITOR_SCRIPT_FIELDS)
+		{
+			scratch_field_t got;
+			memset (&got, 0, sizeof (got));
+			ok = ReadScriptValue (r, &got);
+			if (ok && got.kind) Remember (extra, nextra, key, got.kind, got.number, got.vector, got.text);
+		}
 		else ok = SkipValue (r);
 #undef STR
 		if (!ok) return false;
@@ -732,6 +958,58 @@ static bool AddFromBag (editor_node_t *node, editor_component_type_t type, const
 	return EditorNode_AddComponent (node, type, &c, EditorNode_ComponentSize (type));
 }
 
+static const scratch_field_t *ScratchFind (const scratch_field_t *extra, int count, const char *name)
+{
+	for (int i = 0; i < count; ++i)
+		if (!strcmp (extra[i].name, name)) return &extra[i];
+	return NULL;
+}
+
+/* A component the five built-in types do not name. Its fields are whatever
+ * the file said; if the map's script declares it, those fields are stored in
+ * the script's order and the ones the file left out are the defaults. */
+static bool AddScriptFrom (editor_node_t *node, const char *type, const scratch_field_t *extra, int nextra)
+{
+	if (!EditorNode_AddScript (node, type)) return false;
+	const editor_script_component_t *schema = EditorScript_Find (type);
+	if (!schema)
+	{
+		for (int i = 0; i < nextra; ++i)
+			if (!EditorNode_SetScriptField (node, type, extra[i].name, extra[i].kind, extra[i].number, extra[i].vector, extra[i].text)) return false;
+		return true;
+	}
+	for (int i = 0; i < schema->nfields; ++i)
+	{
+		const editor_script_field_t *field = &schema->fields[i];
+		const scratch_field_t		 *got = ScratchFind (extra, nextra, field->name);
+		float						  number = 0, vector[3] = {0, 0, 0};
+		const char					 *text = "";
+		bool						  compatible = got == NULL;
+		if (got)
+		{
+			const bool number_ok = (got->kind == 'f' || got->kind == 'b') && (field->kind == 'f' || field->kind == 'b');
+			const bool text_ok = (got->kind == 's' || got->kind == 'e') && (field->kind == 's' || field->kind == 'e');
+			compatible = number_ok || text_ok || got->kind == field->kind;
+			if (compatible)
+			{
+				number = field->kind == 'b' ? (got->number != 0) : got->number;
+				memcpy (vector, got->vector, sizeof (vector));
+				text = got->text;
+			}
+		}
+		if (!compatible) { number = 0; text = ""; memset (vector, 0, sizeof (vector)); }
+		if (!EditorNode_SetScriptField (node, type, field->name, field->kind, number, vector, text)) return false;
+	}
+	for (int i = 0; i < nextra; ++i)
+	{
+		bool known = false;
+		for (int k = 0; k < schema->nfields && !known; ++k)
+			known = !strcmp (schema->fields[k].name, extra[i].name);
+		if (!known && !EditorNode_SetScriptField (node, type, extra[i].name, extra[i].kind, extra[i].number, extra[i].vector, extra[i].text)) return false;
+	}
+	return true;
+}
+
 static bool ReadNode (reader_t *r, editor_document_t *doc, editor_node_id_t *parents, size_t *parent_room)
 {
 	if (!Eat (r, '{')) return false;
@@ -776,13 +1054,16 @@ static bool ReadNode (reader_t *r, editor_document_t *doc, editor_node_id_t *par
 					for (;;)
 					{
 						bag_t *g = malloc (sizeof (*g));
+						scratch_field_t extra[EDITOR_SCRIPT_FIELDS];
+						int				nextra = 0;
 						if (!g) return false;
-						if (Peek (r, '{')) ok = ReadComponentObject (r, g);
+						if (Peek (r, '{')) ok = ReadComponentObject (r, g, extra, &nextra);
 						else ok = SkipValue (r) && (memset (g, 0, sizeof (*g)), true);
 						if (ok && g->type[0])
 						{
 							const editor_component_type_t ct = CompFromName (g->type);
 							if (ct != EDITOR_COMP_NONE) AddFromBag (node, ct, g);
+							else if (ScriptIdent (g->type)) AddScriptFrom (node, g->type, extra, nextra);
 						}
 						free (g);
 						if (!ok) return false;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Typed node fields. See editor_node_fields.h. */
 #include "editor_node_fields.h"
+#include "editor_script.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -106,10 +107,14 @@ static void Numbers (char *out, size_t size, const float *values, int count)
 	}
 }
 
+static bool ScriptGet (const editor_document_t *doc, editor_node_id_t id, const char *key, char *out, size_t size);
+static bool ScriptSet (editor_document_t *doc, editor_node_id_t id, const char *key, const char *text, char *error, size_t error_size, char *note, size_t note_size);
+
 bool EditorNodeFields_Get (const editor_document_t *doc, editor_node_id_t id, const char *key, char *out, size_t size)
 {
 	if (!out || !size) return false;
 	out[0] = 0;
+	if (key && !strncmp (key, "qs.", 3)) return ScriptGet (doc, id, key, out, size);
 	const editor_node_field_t *field = EditorNodeFields_Find (key);
 	const editor_node_t		  *node = FindNode (doc, id);
 	if (!field || !node || !EditorNodeFields_Has (doc, id, field)) return false;
@@ -188,6 +193,122 @@ static bool IsWord (const char *text)
 	return true;
 }
 
+/* qs.Component.field: the component and the field, both identifiers. */
+static bool ReadBool (const char *text, bool *out);
+static bool ScriptKey (const char *key, char *component, size_t component_size, char *field, size_t field_size)
+{
+	if (!key || strncmp (key, "qs.", 3)) return false;
+	const char *dot = strchr (key + 3, '.');
+	if (!dot || dot == key + 3 || !dot[1] || strchr (dot + 1, '.')) return false;
+	const size_t cn = (size_t)(dot - (key + 3)), fn = strlen (dot + 1);
+	if (cn >= component_size || fn >= field_size || cn >= EDITOR_SCRIPT_NAME || fn >= EDITOR_SCRIPT_NAME) return false;
+	memcpy (component, key + 3, cn);
+	component[cn] = 0;
+	memcpy (field, dot + 1, fn + 1);
+	for (const char *s = component; *s; ++s)
+		if (!(isalnum ((unsigned char)*s) || *s == '_') || (s == component && !isalpha ((unsigned char)*s) && *s != '_')) return false;
+	if (!(isalpha ((unsigned char)component[0]) || component[0] == '_')) return false;
+	if (!(isalpha ((unsigned char)field[0]) || field[0] == '_')) return false;
+	for (const char *s = field; *s; ++s)
+		if (!(isalnum ((unsigned char)*s) || *s == '_')) return false;
+	return true;
+}
+
+static char ScriptKind (const editor_node_t *node, const char *component, const char *field)
+{
+	const editor_script_component_t *schema = EditorScript_Find (component);
+	if (schema)
+		for (int i = 0; i < schema->nfields; ++i)
+			if (!strcmp (schema->fields[i].name, field)) return schema->fields[i].kind;
+	const editor_script_field_value_t *stored = EditorNode_ScriptField (node, component, field);
+	return stored ? stored->kind : 0;
+}
+
+static bool ScriptGet (const editor_document_t *doc, editor_node_id_t id, const char *key, char *out, size_t size)
+{
+	char component[EDITOR_SCRIPT_NAME], field[EDITOR_SCRIPT_NAME];
+	if (!ScriptKey (key, component, sizeof (component), field, sizeof (field))) return false;
+	const editor_node_t *node = FindNode (doc, id);
+	if (!node || !EditorNode_FindScript (node, component)) return false;
+	const char kind = ScriptKind (node, component, field);
+	if (!kind) return false;
+	const editor_script_field_value_t *stored = EditorNode_ScriptField (node, component, field);
+	switch (kind)
+	{
+	case 'b': snprintf (out, size, "%d", stored && stored->number != 0 ? 1 : 0); break;
+	case 'v':
+	{
+		static const float zero[3];
+		Numbers (out, size, stored ? stored->vector : zero, 3);
+		break;
+	}
+	case 'e':
+	case 's': snprintf (out, size, "%s", stored ? stored->text : ""); break;
+	default: Number (out, size, stored ? stored->number : 0); break;
+	}
+	return true;
+}
+
+static bool ScriptSet (editor_document_t *doc, editor_node_id_t id, const char *key, const char *text, char *error, size_t error_size, char *note, size_t note_size)
+{
+	char component[EDITOR_SCRIPT_NAME], field[EDITOR_SCRIPT_NAME];
+	if (!ScriptKey (key, component, sizeof (component), field, sizeof (field))) return false;
+	editor_node_t *node = FindNode (doc, id);
+	if (!node) { Say (error, error_size, "No such node"); return false; }
+	const char kind = ScriptKind (node, component, field);
+	if (!kind)
+	{
+		Say (error, error_size, EditorScript_Find (component) ? "%s has no field %s" : "the map's script does not declare %s", EditorScript_Find (component) ? component : component, field);
+		return false;
+	}
+	if (!text) text = "";
+	char value[EDITOR_SCRIPT_TEXT];
+	if (!Trimmed (text, value, sizeof (value))) { Say (error, error_size, "%s: too long", key); return false; }
+	float		number = 0, vector[3] = {0, 0, 0};
+	const char *store = "";
+	switch (kind)
+	{
+	case 'f':
+		if (!ReadNumbers (value, &number, 1)) { Say (error, error_size, "%s: a number", key); return false; }
+		break;
+	case 'b':
+	{
+		bool on;
+		if (!ReadBool (value, &on)) { Say (error, error_size, "%s: 1 or 0", key); return false; }
+		number = on ? 1.0f : 0.0f;
+		break;
+	}
+	case 'v':
+		if (!ReadNumbers (value, vector, 3)) { Say (error, error_size, "%s: three numbers, x y z", key); return false; }
+		break;
+	case 'e':
+		if (value[0] && strcmp (value, "world") && strcmp (value, "none") && !IsWord (value))
+		{
+			Say (error, error_size, "%s: a targetname, or nothing for the world", key);
+			return false;
+		}
+		if (!strcmp (value, "world") || !strcmp (value, "none")) value[0] = 0;
+		store = value;
+		break;
+	default:
+		store = value;
+		break;
+	}
+	const bool had = EditorNode_FindScript (node, component) != NULL;
+	if (!had && !EditorScript_AddToNode (node, component))
+	{
+		Say (error, error_size, "%s: could not add %s", key, component);
+		return false;
+	}
+	if (!EditorNode_SetScriptField (node, component, field, kind, number, vector, store))
+	{
+		Say (error, error_size, "%s: could not be set", key);
+		return false;
+	}
+	if (!had) Say (note, note_size, "%s added", component);
+	return true;
+}
+
 static bool ReadBool (const char *text, bool *out)
 {
 	static const char *const yes[] = {"1", "yes", "true", "on"}, *const no[] = {"0", "no", "false", "off"};
@@ -230,6 +351,7 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 {
 	Say (error, error_size, "");
 	Say (note, note_size, "");
+	if (key && !strncmp (key, "qs.", 3)) return ScriptSet (doc, id, key, text, error, error_size, note, note_size);
 	const editor_node_field_t *field = EditorNodeFields_Find (key);
 	if (!field) { Say (error, error_size, "No node field \"%s\"", key ? key : ""); return false; }
 	editor_node_t *node = FindNode (doc, id);

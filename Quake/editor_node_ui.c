@@ -344,3 +344,14 @@ bool EditorNodeUI_RemoveComponent (editor_node_id_t id, editor_component_type_t 
 	NodeUI_EndStep (before, id);
 	return true;
 }
+
+bool EditorNodeUI_RemoveScript (editor_node_id_t id, const char *name)
+{
+	EditorNodeUI_Init ();
+	editor_node_t *node = EditorNode_Get (&node_doc, id);
+	if (!node || !EditorNode_FindScript (node, name)) return false;
+	char *before = EditorNodeUI_BeginStep ();
+	EditorNode_RemoveScript (node, name);
+	NodeUI_EndStep (before, id);
+	return true;
+}

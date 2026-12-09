@@ -63,7 +63,12 @@ hinge is the grab path Interactable + PhysicsJoint. **Slider** and **Fixed
 Joint** do the same with their types (a slider's axis starts as 1 0 0); on a
 node that already has a joint they change its type. **Add Component** also
 offers Transform, Model, Geometry, Interactable and Physics Joint on their own;
-what the node has already is greyed.
+what the node has already is greyed. It also lists every component the map's
+QuiverScript declares (`_quiver_script`, read from the `.qs` while the map is
+open). **Add Component > Spin** gives the node that component, every field at
+its default, as one undo step. A script that does not parse is said on the
+status line and in the menu, and the components read before the error are
+still offered. The **x** on a script component's card removes it, one step.
 
 Fields: three boxes with red, green and blue X, Y and Z tags for a vector;
 number boxes whose tag or label can be dragged left and right to scrub the
@@ -161,6 +166,7 @@ document every frame.
 | `model.path` | one path, or nothing |
 | `model.mins`, `model.maxs` | x y z; mins <= maxs unless the other is all zero |
 | `geometry.ref` | `worldspawn` or `*N` |
+| `qs.<Component>.<field>` | a field of a component the map's script declares. A number, `1` or `0`, `x y z`, a targetname (or nothing, the world), or any text for a string. Setting one of a component the node has not got gives it that component first |
 
 Examples: `editor_node_set joint.axis 0 0 1`, `editor_node_set joint.limits
 -100 0`, `editor_node_set interactable.prompt "Open the door"`,
@@ -238,9 +244,15 @@ The node components are not a model of their own on the server. Each node's
 entity has them as components of the server's ECS, the same kind a
 QuiverScript script declares: `NodeTransform`, `NodeInteractable`,
 `NodeJoint`, `NodeModel` and `NodeGeometry`, with the values of the file, and
-the engine's `NodeBody` for a grabbable one. Scripts see them by name in
-`with`, `without` and `ecs_has` and read and write their fields; a saved game
-keeps them. The layouts, the names and how a body is made are in
+the engine's `NodeBody` for a grabbable one. A component the script declares,
+attached in the editor, is given too, by that name, once the game code has
+registered it (`ecs_add` sees the same component). A float field is the
+number, a bool is `0` or `1`, a vector is three words, a string is a level
+string, and an entity field is the entity of that targetname, or a node of
+this file by its name when no targetname matches, or the world. A component
+the loaded game does not declare is skipped. Scripts see all of these by name
+in `with`, `without` and `ecs_has` and read and write their fields; a saved
+game keeps them. The layouts, the names and how a body is made are in
 [ecs.md](ecs.md#the-node-components); a script's view of them in
 [quiverscript.md](quiverscript.md#the-engines-node-components).
 `ecs_components <entity>` in the console lists what one entity has.
@@ -277,8 +289,14 @@ is `docs/examples/door.nodes.json`.
 | PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`; 0 for mass or damping is the server's 50 kg and 1.0 |
 | Model | `path`, `mins`, `maxs`: the body's box about the node's origin |
 | Geometry | `ref`: "worldspawn" or "*N", a reference to brush data that stays in the map |
+| a script component | `type` is the name the script declares (`Spin`), and every other key is a field: a number, `true`/`false`, a vector of three, or a string. A key the script does not name is kept. A field the file leaves out is the default (0, false, or nothing) once the script is known |
 
-`axis` is in the world; the pivot is the Transform's `origin` plus `anchor`.
+```json
+{"type": "Spin", "turns": 1.5, "axis": [0, 0, 1], "fast": true, "partner": "lever", "note": "creaks"}
+```
+
+A node with a Transform, an Interactable, or any script component becomes an
+entity. `axis` is in the world; the pivot is the Transform's `origin` plus `anchor`.
 Limits are measured from the pose the body starts in. A node with an
 Interactable and a PhysicsJoint gets a Box3D body and joint, whose box is the Model's bounds, else the bounds of the model `path` names,
 else the brush model of the Geometry `ref` (about the origin), else a cube of

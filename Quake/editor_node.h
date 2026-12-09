@@ -103,6 +103,33 @@ typedef struct
 	char ref[64];
 } editor_comp_geometry_t;
 
+/* A component a map's QuiverScript declares (component Spin { ... }), kept
+ * beside the built-in ones: a node may have several, so they are not another
+ * value of editor_component_type_t (one of each of those). A field's kind is
+ * f float, b bool, v vector, e entity (a targetname, or nothing for the
+ * world) or s string. The map's script says which exist; a file may still
+ * carry one the script does not name yet, and it is kept. */
+#define EDITOR_SCRIPT_NAME	 32
+#define EDITOR_SCRIPT_TEXT	 128
+#define EDITOR_SCRIPT_FIELDS 32
+#define EDITOR_SCRIPT_MAX	 32
+
+typedef struct
+{
+	char  name[EDITOR_SCRIPT_NAME];
+	char  kind;
+	float number;
+	float vector[3];
+	char  text[EDITOR_SCRIPT_TEXT];
+} editor_script_field_value_t;
+
+typedef struct
+{
+	char						  name[EDITOR_SCRIPT_NAME];
+	editor_script_field_value_t *fields;
+	size_t						  num_fields;
+} editor_script_instance_t;
+
 /* The component of a type as it is when a file says nothing of it. */
 void EditorNode_DefaultComponent (editor_component_type_t type, void *out, size_t size);
 size_t EditorNode_ComponentSize (editor_component_type_t type);
@@ -121,8 +148,10 @@ typedef struct editor_node_s
 	editor_node_id_t parent;
 	editor_node_id_t *children;
 	size_t num_children;
-	editor_component_t *components;
-	size_t num_components;
+	editor_component_t		 *components;
+	size_t					  num_components;
+	editor_script_instance_t *scripts;
+	size_t					  num_scripts;
 } editor_node_t;
 
 typedef struct
@@ -144,6 +173,17 @@ editor_node_t *EditorNode_Get (editor_document_t *doc, editor_node_id_t id);
 bool EditorNode_AddComponent (editor_node_t *node, editor_component_type_t type, const void *data, size_t size);
 bool EditorNode_RemoveComponent (editor_node_t *node, editor_component_type_t type);
 void *EditorNode_GetComponent (const editor_node_t *node, editor_component_type_t type);
+
+/* A script component, by the name the script declares. Add fails if the node
+ * has one of that name already, or the name is not an identifier. SetField
+ * makes the field if the component has it not, and refuses a component the
+ * node has not got. CopyScripts is a deep copy, for a template. */
+editor_script_instance_t	   *EditorNode_FindScript (const editor_node_t *node, const char *name);
+bool							EditorNode_AddScript (editor_node_t *node, const char *name);
+bool							EditorNode_RemoveScript (editor_node_t *node, const char *name);
+bool							EditorNode_SetScriptField (editor_node_t *node, const char *component, const char *field, char kind, float number, const float vector[3], const char *text);
+const editor_script_field_value_t *EditorNode_ScriptField (const editor_node_t *node, const char *component, const char *field);
+bool							EditorNode_CopyScripts (editor_node_t *to, const editor_node_t *from);
 
 /* Hierarchy helpers. */
 bool EditorNode_SetParent (editor_document_t *doc, editor_node_id_t id, editor_node_id_t parent);

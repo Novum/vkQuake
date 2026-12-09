@@ -83,6 +83,8 @@ bool EditorNodeUI_MoveOrigin (editor_node_id_t id, const float origin[3]);
 bool EditorNodeUI_DeleteNode (editor_node_id_t id);
 /* Removes a component the node has, as one undo step. False if it has none. */
 bool EditorNodeUI_RemoveComponent (editor_node_id_t id, editor_component_type_t type);
+/* Removes a script component the node has, as one undo step. */
+bool EditorNodeUI_RemoveScript (editor_node_id_t id, const char *name);
 /* The document's text now (malloc'd, or NULL), for EndStep. */
 char *EditorNodeUI_BeginStep (void);
 /* Takes BeginStep's text: if the document is different now, that is one undo

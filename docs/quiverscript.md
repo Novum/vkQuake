@@ -127,6 +127,13 @@ Declaring one of them is an error. They
 do not count towards the 32 components a script may declare. The example is
 `Misc/scripts/node_components.qs`.
 
+The same script's own components can be put on a node in the editor. Add
+Component lists every `component` the map's `_quiver_script` declares, the
+fields edit like the built-in ones, and at map start the node's entity is
+given those components in the ECS (see
+[node_integration.md](node_integration.md)). `e->Spin.turns` is then the value
+set in the inspector.
+
 The ripple example is `Misc/scripts/ecs_ripple.qs`: one system, given every
 ripple marker of the stress levels. It receives the actual authoritative
 entity, and `setorigin` updates it. Game code built before systems existed,

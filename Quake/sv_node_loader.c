@@ -5,8 +5,11 @@
  *
  * A node's components are the engine's node components on its entity, in the
  * server's ECS (node_components.h), as a script's components are: game code
- * sees and changes them there, and they are saved with the game. Nothing of
- * the document is kept once the entities are made.
+ * sees and changes them there, and they are saved with the game. A component
+ * the map's QuiverScript declares (component Spin { ... } in the node file)
+ * is given the same way, by the name the game code registered, with the
+ * file's values in its fields. Nothing of the document is kept once the
+ * entities are made.
  *
  * Any entity with a NodeInteractable and a NodeJoint is grabbable: its
  * NodeBody says what body it is given (described from its components when it
@@ -21,6 +24,9 @@
 #include "sv_box3d.h"
 #include "sv_ecs.h"
 #include "sv_node_loader.h"
+
+#include <stdlib.h>
+#include <string.h>
 
 /* What a grabbable node's body is made of when its components leave it
  * unsaid. */
@@ -229,6 +235,86 @@ static void SV_NodeLoader_GiveComponents (edict_t *ent, const editor_node_t *nod
 	}
 }
 
+/* The field of that name on a script component, or NULL. */
+static const editor_script_field_value_t *SV_NodeLoader_ScriptField (const editor_script_instance_t *inst, const char *name)
+{
+	if (!name || !name[0]) return NULL;
+	for (size_t i = 0; i < inst->num_fields; ++i)
+		if (!strcmp (inst->fields[i].name, name)) return &inst->fields[i];
+	return NULL;
+}
+
+/* An entity a component's field names. Nothing, "world" and "none" are the
+ * world. A targetname in the map wins; otherwise a node of this file, by the
+ * name it was given. The word is the entity's number times the edict size,
+ * as the ECS keeps an entity field. */
+static uint32_t SV_NodeLoader_EntityWord (const char *name, edict_t *const *ents, const editor_node_t *const *nodes, size_t count)
+{
+	if (!name || !*name || !strcmp (name, "world") || !strcmp (name, "none")) return 0;
+	for (int i = 1; i < sv.qcvm.num_edicts; ++i)
+	{
+		edict_t *e = EDICT_NUM (i);
+		if (!e || e->free) continue;
+		const char *target = PR_GetString (e->v.targetname);
+		if (target && target[0] && !strcmp (target, name))
+			return (uint32_t)i * (uint32_t)sv.qcvm.edict_size;
+	}
+	for (size_t i = 0; i < count; ++i)
+		if (nodes[i] && nodes[i]->name && ents[i] && !strcmp (nodes[i]->name, name))
+			return (uint32_t)NUM_FOR_EDICT (ents[i]) * (uint32_t)sv.qcvm.edict_size;
+	Con_DPrintf ("NodeLoader: no entity \"%s\" for a component field\n", name);
+	return 0;
+}
+
+/* A component the map's script declares, on the entity, with the file's
+ * values. A component this game does not know is skipped: the progs were
+ * built without it. A bool is the float the ECS stores; an entity field is
+ * resolved once every node of the file exists. */
+static void SV_NodeLoader_GiveScripts (edict_t *ent, const editor_node_t *node, edict_t *const *ents, const editor_node_t *const *nodes, size_t count)
+{
+	const uint32_t slot = (uint32_t)NUM_FOR_EDICT (ent);
+	for (size_t s = 0; s < node->num_scripts; ++s)
+	{
+		const editor_script_instance_t *inst = &node->scripts[s];
+		const char					   *layout = NULL;
+		const char					   *fields[SV_ECS_FIELDS_MAX];
+		memset (fields, 0, sizeof (fields));
+		if (!SV_ECS_Describe (inst->name, &layout, fields) || !layout)
+		{
+			Con_DPrintf ("NodeLoader: %s is not a component of this game\n", inst->name);
+			continue;
+		}
+		uint32_t *words = SV_ECS_Give (slot, inst->name);
+		if (!words) continue;
+		uint32_t total = 0;
+		for (const char *p = layout; *p; ++p)
+			total += *p == 'v' ? 3 : 1;
+		if (total) memset (words, 0, total * sizeof (uint32_t));
+		uint32_t *word = words;
+		for (int f = 0; layout[f]; ++f)
+		{
+			const int							   n = layout[f] == 'v' ? 3 : 1;
+			const editor_script_field_value_t	  *val = SV_NodeLoader_ScriptField (inst, fields[f]);
+			if (layout[f] == 'v')
+			{
+				if (val && val->kind == 'v') memcpy (word, val->vector, 3 * sizeof (float));
+			}
+			else if (layout[f] == 's')
+			{
+				if (val && (val->kind == 's' || val->kind == 'e')) *word = (uint32_t)SV_ECS_NewString (val->text);
+			}
+			else if (layout[f] == 'e')
+				*word = SV_NodeLoader_EntityWord (val && (val->kind == 'e' || val->kind == 's') ? val->text : "", ents, nodes, count);
+			else if (val && (val->kind == 'f' || val->kind == 'b'))
+			{
+				const float number = val->number;
+				memcpy (word, &number, sizeof (number));
+			}
+			word += n;
+		}
+	}
+}
+
 void SV_NodeLoader_Load (const char *json, size_t length)
 {
 	editor_document_t doc;
@@ -238,11 +324,23 @@ void SV_NodeLoader_Load (const char *json, size_t length)
 		return;
 	}
 	Con_Printf ("NodeLoader: %zu nodes\n", doc.num_nodes);
+	edict_t			   **made_ent = doc.num_nodes ? calloc (doc.num_nodes, sizeof (*made_ent)) : NULL;
+	const editor_node_t **made_node = doc.num_nodes ? calloc (doc.num_nodes, sizeof (*made_node)) : NULL;
+	size_t				 made = 0;
+	if (doc.num_nodes && (!made_ent || !made_node))
+	{
+		free (made_ent);
+		free (made_node);
+		made_ent = NULL;
+		made_node = NULL;
+	}
 	for (size_t i = 0; i < doc.num_nodes; ++i)
 	{
 		editor_node_t *node = &doc.nodes[i];
-		/* Spawn a point entity for any node that has Transform or Interactable. */
-		if (!EditorNode_GetComponent (node, EDITOR_COMP_TRANSFORM) && !EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE)) continue;
+		/* A node with a Transform, an Interactable, or a script component is an entity.
+		 * One with nothing of those has nowhere to be and nothing to carry. */
+		if (!EditorNode_GetComponent (node, EDITOR_COMP_TRANSFORM) && !EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE) && !node->num_scripts)
+			continue;
 		edict_t *ent = ED_Alloc ();
 		if (!ent) continue;
 		ent->v.classname = PR_SetEngineString ("node_entity");
@@ -267,7 +365,19 @@ void SV_NodeLoader_Load (const char *json, size_t length)
 		if (SV_NodeLoader_Of (slot, NODE_COMP_INTERACTABLE) && SV_NodeLoader_Of (slot, NODE_COMP_JOINT))
 			SV_NodeLoader_Describe (ent, slot);
 		SV_LinkEdict (ent, false);
+		if (made_ent && made < doc.num_nodes)
+		{
+			made_ent[made] = ent;
+			made_node[made] = node;
+			++made;
+		}
+		else SV_NodeLoader_GiveScripts (ent, node, NULL, NULL, 0);
 	}
+	/* Script components after every node exists, so a field can name one of them. */
+	for (size_t i = 0; i < made; ++i)
+		SV_NodeLoader_GiveScripts (made_ent[i], made_node[i], made_ent, made_node, made);
+	free (made_ent);
+	free (made_node);
 	EditorNode_Free (&doc);
 }
 

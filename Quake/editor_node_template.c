@@ -80,6 +80,7 @@ editor_node_id_t EditorNodeTemplate_Place (editor_document_t *doc, const char *n
 			}
 			ok = EditorNode_AddComponent (to, component->type, data, size);
 		}
+		ok = ok && EditorNode_CopyScripts (to, from);
 	}
 	/* the relation as the template has it; the root (and any other node
 	 * whose parent is not in it) under `parent` */
@@ -142,6 +143,7 @@ bool EditorNodeTemplate_Write (const editor_document_t *doc, editor_node_id_t id
 					for (int k = 0; k < 3; ++k) ((editor_comp_transform_t *)data)->origin[k] -= base[k];
 				ok = EditorNode_AddComponent (to, from->components[c].type, data, size);
 			}
+			ok = ok && to && EditorNode_CopyScripts (to, from);
 			map_from[mapped] = from->id;
 			map_to[mapped++] = made;
 		}
