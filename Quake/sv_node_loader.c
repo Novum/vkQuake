@@ -229,7 +229,7 @@ static void SV_NodeLoader_GiveComponents (edict_t *ent, const editor_node_t *nod
 			to->limited = from->enable_limit ? 1 : 0;
 			to->mass = from->mass;
 			to->damping = from->damping;
-			to->stop = from->stop_player ? 1 : 0;
+			to->stop = (float)from->stop_player;
 			break;
 		}
 		case EDITOR_COMP_MODEL:
@@ -665,18 +665,21 @@ qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec
 	return true;
 }
 
-/* A node with a joint is a physics object. `*stops` is whether walking into
- * it stops the player: Stop Player is on, or the joint is fixed. False if
- * `ent` is not one. */
-qboolean SV_NodeLoader_StopPlayer (const edict_t *ent, qboolean *stops)
+/* A node with a joint. `*mode` is NODE_STOP_OFF, ALWAYS or LIMITS. A fixed
+ * joint is ALWAYS. False if `ent` is not one. */
+qboolean SV_NodeLoader_StopMode (const edict_t *ent, int *mode)
 {
-	if (!ent || ent->free || !stops || !sv.qcvm.ecs_world) return false;
+	if (!ent || ent->free || !mode || !sv.qcvm.ecs_world) return false;
 	const node_joint_t *joint = SV_NodeLoader_Of ((uint32_t)NUM_FOR_EDICT ((edict_t *)ent), NODE_COMP_JOINT);
 	if (!joint) return false;
-	/* A weld cannot be pushed, so it is a wall whatever Stop Player says: a
-	 * locked door stops the player. A hinge or a slider stops only when that
-	 * option is on; otherwise the player walks into it and shoves it. */
-	*stops = joint->stop != 0 || (int)joint->joint == NODE_JOINT_FIXED;
+	/* A weld cannot be pushed, so it is a wall whatever Stop Player says. */
+	if ((int)joint->joint == NODE_JOINT_FIXED)
+	{
+		*mode = NODE_STOP_ALWAYS;
+		return true;
+	}
+	const int stop = (int)joint->stop;
+	*mode = stop == NODE_STOP_ALWAYS ? NODE_STOP_ALWAYS : stop == NODE_STOP_LIMITS ? NODE_STOP_LIMITS : NODE_STOP_OFF;
 	return true;
 }
 

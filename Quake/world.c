@@ -1340,9 +1340,10 @@ static void SV_ClipToLinks (areanode_t *node, moveclip_t *clip, const sv_ignore_
 		}
 
 		/* A door or a loose body lets a walking player through and is pushed,
-		 * unless its Stop Player option is on, or the joint is fixed (a weld
-		 * is a wall). A floor still holds them: the same slope a walk stands on. */
-		if (clip->yield && SV_Box3D_Yields (touch))
+		 * unless Stop Player is Always, or When At Limits and this walk would
+		 * drive the joint past a stop. A fixed joint is a wall. A floor still
+		 * holds them: the same slope a walk stands on. */
+		if (clip->yield && SV_Box3D_Yields (touch, clip->passedict, trace.fraction < 1 ? trace.endpos : NULL))
 		{
 			const qboolean blocked = trace.allsolid || trace.startsolid || trace.fraction < 1;
 			const qboolean floor = blocked && !trace.startsolid && !trace.allsolid && trace.plane.normal[2] > 0.7f;

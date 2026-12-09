@@ -5,6 +5,7 @@
 #include "sv_box3d.h"
 #include "world_cutout.h"
 #include "phys_box3d.h"
+#include "phys_box3d_torque.h"
 #include "sv_stance.h"
 #include "sv_ragdoll.h"
 #include "sv_grab.h"
@@ -520,15 +521,62 @@ void SV_Box3D_Touch (edict_t *pusher, edict_t *thing)
 	SV_Box3D_Shove (pusher, thing, thing, sv_b3.of[e].body, NULL);
 }
 
-qboolean SV_Box3D_Yields (const edict_t *hit)
+/* True when a push whose sign is positive toward the upper limit cannot move
+ * a joint that is `below` from its lower limit and `above` from its upper.
+ * `eps` is how close "at the limit" is. A push inside `dead` has no lever. */
+static qboolean SV_Box3D_LimitHolds (float below, float above, float sign, float eps, float dead)
+{
+	const qboolean at_lower = below <= eps, at_upper = above <= eps;
+	if (!at_lower && !at_upper) return false;
+	if (at_lower && at_upper) return true;
+	if (at_upper && sign >= -dead) return true;
+	if (at_lower && sign <= dead) return true;
+	return false;
+}
+
+/* When At Limits: stop the player only if this walk would drive the hinge or
+ * slider further into a stop. A push that swings or slides it off the stop
+ * does not. No limits at all is the same as Off. */
+static qboolean SV_Box3D_LimitBlocks (edict_t *node, edict_t *walker, edict_t *thing, const vec3_t at)
+{
+	const physb3_body_t body = SV_Box3D_BodyOf (node);
+	float				below, above;
+	if (body < 0 || !PhysB3_JointRoom (sv_b3.world, body, &below, &above)) return false;
+	editor_joint_type_t type;
+	vec3_t				pivot, axis;
+	if (!SV_NodeLoader_Joint (node, &type, pivot, axis)) return true;
+	const qboolean slides = type == EDITOR_JOINT_PRISMATIC;
+	const float	   eps = slides ? 2.0f : 3.0f * 3.14159265f / 180.0f;
+	vec3_t		   way;
+	float		   speed, sign;
+	if (!walker || !SV_Box3D_Wish (walker, thing, way, &speed)) return SV_Box3D_LimitHolds (below, above, 0, eps, 0);
+	(void)speed;
+	if (slides) sign = DotProduct (way, axis);
+	else
+	{
+		vec3_t r, tangent, point;
+		if (at) VectorCopy (at, point);
+		else VectorCopy (walker->v.origin, point);
+		VectorSubtract (point, pivot, r);
+		CrossProduct (axis, r, tangent);
+		sign = DotProduct (tangent, way);
+	}
+	return SV_Box3D_LimitHolds (below, above, sign, eps, slides ? 0.25f : 8.0f);
+}
+
+qboolean SV_Box3D_Yields (const edict_t *hit, edict_t *walker, const vec3_t at)
 {
 	if (!hit || hit->free || !qcvm || qcvm != &sv.qcvm || hit == qcvm->edicts) return false;
 	/* A brush a node drives is that node. Either one's Stop Player holds.
-	 * A fixed joint never yields: Stop Player is reported on for a weld. */
-	const edict_t *node = SV_NodeLoader_Drives (hit) ? SV_NodeLoader_Driver (hit) : hit;
-	qboolean	   stops = false;
-	if (node && SV_NodeLoader_StopPlayer (node, &stops))
-		return !(stops || hit->stop_player);
+	 * A fixed joint never yields: its mode is Always. */
+	edict_t	  *node = SV_NodeLoader_Drives (hit) ? SV_NodeLoader_Driver (hit) : (edict_t *)hit;
+	int		   mode = NODE_STOP_OFF;
+	if (node && SV_NodeLoader_StopMode (node, &mode))
+	{
+		if (mode == NODE_STOP_ALWAYS || hit->stop_player) return false;
+		if (mode == NODE_STOP_LIMITS && SV_Box3D_LimitBlocks (node, walker, (edict_t *)hit, at)) return false;
+		return true;
+	}
 	/* A loose prop that is not a node. Off unless its entity says otherwise. */
 	return SV_Box3D_BodyOf (hit) >= 0 && !hit->stop_player;
 }

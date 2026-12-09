@@ -141,11 +141,11 @@ static void TestMissingAndUnknown (void)
 	const char *text =
 		"{ \"future\": {\"a\": [1, 2, {\"b\": null}], \"c\": \"x\"}, \"nodes\": [\n"
 		"  {\"id\": 9, \"name\": \"child\", \"parent\": 2, \"extra\": [true, false], \"components\": [\n"
-		"    {\"type\": \"PhysicsJoint\", \"joint\": \"revolute\", \"limits\": [-10, 80], \"axis\": [0, 1, 0], \"unknown\": {\"k\": [1]}},\n"
+		"    {\"type\": \"PhysicsJoint\", \"joint\": \"revolute\", \"limits\": [-10, 80], \"axis\": [0, 1, 0], \"stopPlayer\": \"limits\", \"unknown\": {\"k\": [1]}},\n"
 		"    {\"type\": \"Mystery\", \"x\": 1},\n"
 		"    {\"type\": \"Transform\", \"origin\": [1, 2, 3], \"hologram\": \"yes\"} ]},\n"
 		"  {\"id\": 2, \"components\": [ {\"type\": \"Interactable\", \"prompt\": \"Use\"},\n"
-		"    {\"type\": \"PhysicsJoint\", \"mass\": 5}, {\"type\": \"Transform\", \"origin\": \"bad\", \"scale\": 3e0} ]},\n"
+		"    {\"type\": \"PhysicsJoint\", \"mass\": 5, \"stopPlayer\": true}, {\"type\": \"Transform\", \"origin\": \"bad\", \"scale\": 3e0} ]},\n"
 		"  {\"id\": 9, \"name\": \"same id\", \"parent\": 9},\n"
 		"  {\"name\": \"no id\", \"parent\": 77}\n"
 		"], \"trailing\": 1 }";
@@ -157,13 +157,16 @@ static void TestMissingAndUnknown (void)
 		CHECK (child->id == 9 && child->parent == 2 && parent->id == 2 && parent->num_children == 1 && parent->children[0] == 9, "a parent after its child");
 		CHECK (child->num_components == 2, "an unknown component type is left out (%zu)", child->num_components);
 		const editor_comp_physics_joint_t *j = EditorNode_GetComponent (child, EDITOR_COMP_PHYSICS_JOINT);
-		CHECK (j && j->limits[0] == -10 && j->limits[1] == 80 && j->enable_limit && Same3 (j->axis, (float[3]){0, 1, 0}) && j->mass == 0, "limits said enable them");
+		CHECK (j && j->limits[0] == -10 && j->limits[1] == 80 && j->enable_limit && Same3 (j->axis, (float[3]){0, 1, 0}) && j->mass == 0 &&
+				   j->stop_player == EDITOR_STOP_LIMITS,
+			"limits said enable them, stop when at limits");
 		const editor_comp_transform_t *xf = EditorNode_GetComponent (child, EDITOR_COMP_TRANSFORM);
 		CHECK (xf && Same3 (xf->origin, (float[3]){1, 2, 3}) && xf->scale == 1, "origin said, scale not");
 		const editor_comp_interactable_t *it = EditorNode_GetComponent (parent, EDITOR_COMP_INTERACTABLE);
 		CHECK (it && !strcmp (it->prompt, "Use") && !strcmp (it->type, "grab") && it->strength == 1, "prompt said, the rest default");
 		const editor_comp_physics_joint_t *pj = EditorNode_GetComponent (parent, EDITOR_COMP_PHYSICS_JOINT);
-		CHECK (pj && pj->mass == 5 && !pj->enable_limit && pj->limits[0] == 0 && pj->limits[1] == 0, "mass said, no limit");
+		CHECK (pj && pj->mass == 5 && !pj->enable_limit && pj->limits[0] == 0 && pj->limits[1] == 0 && pj->stop_player == EDITOR_STOP_ALWAYS,
+			"mass said, no limit, stop always");
 		const editor_comp_transform_t *pxf = EditorNode_GetComponent (parent, EDITOR_COMP_TRANSFORM);
 		CHECK (pxf && Same3 (pxf->origin, (float[3]){0, 0, 0}) && pxf->scale == 3, "a value of the wrong kind is left at its default");
 		CHECK (d.nodes[2].id != 9 && d.nodes[2].id != 2 && d.nodes[2].parent == 9 && d.nodes[0].num_children == 1, "a repeated id gets another, its parent is the first of that id");

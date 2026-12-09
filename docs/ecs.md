@@ -198,7 +198,7 @@ they are for the engine and for the QuiverScript compiler.
 | --- | --- | --- | --- |
 | `NodeTransform` | `vvf` | `origin`, `angles`, `scale` | Transform: where the node was placed. The entity's own `origin` and `angles` are where it is now |
 | `NodeInteractable` | `ssf` | `kind`, `prompt`, `strength` | Interactable |
-| `NodeJoint` | `fvvffffff` | `joint` (0 revolute, 1 prismatic, 2 fixed), `axis`, `anchor`, `lower`, `upper`, `limited`, `mass`, `damping`, `stop` | PhysicsJoint (`limits` are `lower` and `upper`, `enableLimit` is `limited`, `stopPlayer` is `stop`). A fixed joint always stops the player; `stop` is ignored |
+| `NodeJoint` | `fvvffffff` | `joint` (0 revolute, 1 prismatic, 2 fixed), `axis`, `anchor`, `lower`, `upper`, `limited`, `mass`, `damping`, `stop` (0 off, 1 always, 2 when at limits) | PhysicsJoint (`limits` are `lower` and `upper`, `enableLimit` is `limited`, `stopPlayer` is `stop`). A fixed joint always stops the player; `stop` is ignored |
 | `NodeModel` | `svv` | `path`, `mins`, `maxs` | Model |
 | `NodeGeometry` | `s` | `ref` | Geometry |
 | `NodeBody` | `ffvvvv` | `body`, `state` (0 waiting, 1 bound, 2 failed), `pivot`, `axis`, `mins`, `maxs` | none: the engine's record of the Box3D body made for the entity |

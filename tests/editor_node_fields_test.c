@@ -143,10 +143,12 @@ static void TestJoint (void)
 	CHECK (Set ("joint.mass", "20") && Joint ()->mass == 20 && Set ("joint.mass", "0") && Is ("joint.mass", "0"), "mass, 0 default");
 	CHECK (Refused ("joint.mass", "-5", "0 or more"), "mass >= 0");
 	CHECK (Set ("joint.damping", "0.5") && Is ("joint.damping", "0.5"), "damping");
-	CHECK (Is ("joint.stop_player", "0"), "stop player defaults off");
-	CHECK (Set ("joint.stop_player", "1") && Joint ()->stop_player && Is ("joint.stop_player", "1"), "stop player on");
-	CHECK (Set ("joint.stop_player", "off") && !Joint ()->stop_player, "stop player off");
-	CHECK (Refused ("joint.stop_player", "maybe", "1 or 0"), "stop player a bool");
+	CHECK (Is ("joint.stop_player", "off"), "stop player defaults off");
+	CHECK (Set ("joint.stop_player", "always") && Joint ()->stop_player == EDITOR_STOP_ALWAYS && Is ("joint.stop_player", "always"), "stop player always");
+	CHECK (Set ("joint.stop_player", "1") && Joint ()->stop_player == EDITOR_STOP_ALWAYS, "1 is always");
+	CHECK (Set ("joint.stop_player", "limits") && Joint ()->stop_player == EDITOR_STOP_LIMITS && Is ("joint.stop_player", "limits"), "stop player at limits");
+	CHECK (Set ("joint.stop_player", "off") && Joint ()->stop_player == EDITOR_STOP_OFF && Is ("joint.stop_player", "off"), "stop player off");
+	CHECK (Refused ("joint.stop_player", "maybe", "off, limits or always"), "stop player a mode");
 
 	/* limits are read by joint type: degrees (-180..180) for a hinge, units (any, ordered) for a slider */
 	CHECK (Set ("joint.limits", "-90 90") && Set ("joint.type", "prismatic"), "a hinge's limits, then a slider");

@@ -811,6 +811,35 @@ void PhysB3_AngularVelocity (const physb3_t *w, physb3_body_t body, float veloci
 	velocity[2] = v.z;
 }
 
+bool PhysB3_JointRoom (const physb3_t *w, physb3_body_t body, float *below, float *above)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE) return false;
+	b3JointId joints[4];
+	const int n = b3Body_GetJoints (slot->id, joints, 4);
+	for (int i = 0; i < n; ++i)
+	{
+		const b3JointType type = b3Joint_GetType (joints[i]);
+		if (type == b3_revoluteJoint)
+		{
+			if (!b3RevoluteJoint_IsLimitEnabled (joints[i])) return false;
+			const float angle = b3RevoluteJoint_GetAngle (joints[i]);
+			if (below) *below = angle - b3RevoluteJoint_GetLowerLimit (joints[i]);
+			if (above) *above = b3RevoluteJoint_GetUpperLimit (joints[i]) - angle;
+			return true;
+		}
+		if (type == b3_prismaticJoint)
+		{
+			if (!b3PrismaticJoint_IsLimitEnabled (joints[i])) return false;
+			const float at = b3PrismaticJoint_GetTranslation (joints[i]) * TO_U;
+			if (below) *below = at - b3PrismaticJoint_GetLowerLimit (joints[i]) * TO_U;
+			if (above) *above = b3PrismaticJoint_GetUpperLimit (joints[i]) * TO_U - at;
+			return true;
+		}
+	}
+	return false;
+}
+
 void PhysB3_Enable (physb3_t *w, physb3_body_t body, bool enabled)
 {
 	physb3_slot_t *slot = Slot (w, body);

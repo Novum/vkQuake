@@ -395,7 +395,7 @@ void EditorNode_DefaultComponent (editor_component_type_t type, void *out, size_
  *         { "type": "Interactable", "kind": "grab", "prompt": "Open", "strength": 1 },
  *         { "type": "PhysicsJoint", "joint": "revolute", "axis": [x,y,z],
  *           "anchor": [x,y,z], "limits": [lower, upper], "enableLimit": true,
- *           "mass": 40, "damping": 1, "stopPlayer": false },
+ *           "mass": 40, "damping": 1, "stopPlayer": "off" },
  *         { "type": "Model", "path": "progs/door.mdl", "mins": [..], "maxs": [..] },
  *         { "type": "Geometry", "ref": "*1" },
  *         { "type": "Spin", "turns": 1.5, "axis": [0,0,1], "fast": true } ] } ] }
@@ -475,6 +475,11 @@ static const char *JointName (editor_joint_type_t t)
 	return t == EDITOR_JOINT_PRISMATIC ? "prismatic" : t == EDITOR_JOINT_FIXED ? "fixed" : "revolute";
 }
 
+static const char *StopName (editor_stop_mode_t mode)
+{
+	return mode == EDITOR_STOP_ALWAYS ? "always" : mode == EDITOR_STOP_LIMITS ? "limits" : "off";
+}
+
 static void PutComponent (sbuf_t *b, const editor_component_t *c)
 {
 	Put (b, "{\"type\":\"%s\"", CompName (c->type));
@@ -506,7 +511,7 @@ static void PutComponent (sbuf_t *b, const editor_component_t *c)
 		Put (b, ",\"enableLimit\":%s", j->enable_limit ? "true" : "false");
 		PutFloat (b, "mass", j->mass);
 		PutFloat (b, "damping", j->damping);
-		Put (b, ",\"stopPlayer\":%s", j->stop_player ? "true" : "false");
+		Put (b, ",\"stopPlayer\":\"%s\"", StopName (j->stop_player));
 		break;
 	}
 	case EDITOR_COMP_MODEL:
@@ -788,8 +793,9 @@ typedef struct
 {
 	char	 type[32], kind[32], prompt[64], joint[32], path[128], ref[64];
 	float	 origin[3], angles[3], scale, strength, axis[3], anchor[3], limits[2], mass, damping, mins[3], maxs[3];
-	bool	 has_scale, has_strength, has_axis, has_limits, has_enable, enable, has_mass, has_damping, has_stop, stop_player, has_mins, has_maxs, has_origin, has_angles, has_anchor;
+	bool	 has_scale, has_strength, has_axis, has_limits, has_enable, enable, has_mass, has_damping, has_stop, has_mins, has_maxs, has_origin, has_angles, has_anchor;
 	bool	 has_kind, has_prompt, has_joint, has_path, has_ref;
+	int		 stop_player;
 } bag_t;
 
 /* A script field met while reading a component, in the order the file says
@@ -884,11 +890,39 @@ static bool ReadComponentObject (reader_t *r, bag_t *g, scratch_field_t *extra, 
 		}
 		else if (!strcmp (key, "mass")) { ok = ReadFloat (r, &g->mass, &g->has_mass); if (ok && g->has_mass) Remember (extra, nextra, key, 'f', g->mass, NULL, NULL); }
 		else if (!strcmp (key, "damping")) { ok = ReadFloat (r, &g->damping, &g->has_damping); if (ok && g->has_damping) Remember (extra, nextra, key, 'f', g->damping, NULL, NULL); }
-		else if (!strcmp (key, "stopPlayer") && (Peek (r, 't') || Peek (r, 'f') || isdigit ((unsigned char)(r->p < r->end ? *r->p : 0))))
+		else if (!strcmp (key, "stopPlayer"))
 		{
-			ok = ReadBool (r, &g->stop_player);
-			g->has_stop = true;
-			if (ok) Remember (extra, nextra, key, 'b', g->stop_player ? 1.0f : 0.0f, NULL, NULL);
+			if (Peek (r, '"'))
+			{
+				char word[32];
+				ok = ReadString (r, word, sizeof (word));
+				if (ok)
+					g->stop_player = !strcmp (word, "always") || !strcmp (word, "on") ? EDITOR_STOP_ALWAYS
+									 : !strcmp (word, "limits") || !strcmp (word, "at_limits") || !strcmp (word, "limit") ? EDITOR_STOP_LIMITS
+																													  : EDITOR_STOP_OFF;
+			}
+			else if (Peek (r, 't') || Peek (r, 'f'))
+			{
+				bool on;
+				ok = ReadBool (r, &on);
+				if (ok) g->stop_player = on ? EDITOR_STOP_ALWAYS : EDITOR_STOP_OFF;
+			}
+			else if (r->p < r->end && (isdigit ((unsigned char)*r->p) || *r->p == '-' || *r->p == '.'))
+			{
+				double v;
+				ok = ReadNumber (r, &v);
+				if (ok)
+				{
+					const int n = (int)v;
+					g->stop_player = n == EDITOR_STOP_LIMITS ? EDITOR_STOP_LIMITS : n == EDITOR_STOP_ALWAYS ? EDITOR_STOP_ALWAYS : EDITOR_STOP_OFF;
+				}
+			}
+			else ok = SkipValue (r);
+			if (ok)
+			{
+				g->has_stop = true;
+				Remember (extra, nextra, key, 'f', (float)g->stop_player, NULL, NULL);
+			}
 		}
 		else if (!strcmp (key, "mins")) { ok = ReadFloats (r, g->mins, 3, &g->has_mins); if (ok && g->has_mins) Remember (extra, nextra, key, 'v', 0, g->mins, NULL); }
 		else if (!strcmp (key, "maxs")) { ok = ReadFloats (r, g->maxs, 3, &g->has_maxs); if (ok && g->has_maxs) Remember (extra, nextra, key, 'v', 0, g->maxs, NULL); }
@@ -947,7 +981,7 @@ static bool AddFromBag (editor_node_t *node, editor_component_type_t type, const
 		c.j.enable_limit = g->has_enable ? g->enable : (g->has_limits && g->limits[0] != g->limits[1]);
 		if (g->has_mass) c.j.mass = g->mass;
 		if (g->has_damping) c.j.damping = g->damping;
-		if (g->has_stop) c.j.stop_player = g->stop_player;
+		if (g->has_stop) c.j.stop_player = (editor_stop_mode_t)g->stop_player;
 		break;
 	case EDITOR_COMP_MODEL:
 		if (g->has_path) CopyText (c.m.path, sizeof (c.m.path), g->path);

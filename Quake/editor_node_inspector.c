@@ -111,6 +111,8 @@ static void Components (const editor_node_t *node, char lines[][EDITOR_NODE_LINE
 				j->axis[0], j->axis[1], j->axis[2]);
 			if (j->enable_limit) Line (lines, max, n, "      limits %g to %g, %g kg", j->limits[0], j->limits[1], j->mass);
 			else Line (lines, max, n, "      no limits, %g kg", j->mass);
+			if (j->type != EDITOR_JOINT_FIXED)
+				Line (lines, max, n, "      stop player %s", j->stop_player == EDITOR_STOP_ALWAYS ? "always" : j->stop_player == EDITOR_STOP_LIMITS ? "when at limits" : "off");
 			break;
 		}
 		case EDITOR_COMP_MODEL:

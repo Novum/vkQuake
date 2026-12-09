@@ -30,10 +30,10 @@ void	 SV_NodeLoader_DriveBrushes (void);
  * unused). False for any other entity. */
 qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis);
 
-/* A node with a joint. `*stops` is whether walking into it stops the player:
- * Stop Player is on, or the joint is fixed (a weld cannot be pushed, so a
- * locked door is a wall). False, and `*stops` untouched, if `ent` is not one. */
-qboolean SV_NodeLoader_StopPlayer (const edict_t *ent, qboolean *stops);
+/* A node with a joint. `*mode` is NODE_STOP_OFF, NODE_STOP_ALWAYS or
+ * NODE_STOP_LIMITS. A fixed joint is ALWAYS: a weld cannot be pushed, so a
+ * locked door is a wall. False, and `*mode` untouched, if `ent` is not one. */
+qboolean SV_NodeLoader_StopMode (const edict_t *ent, int *mode);
 
 /* How far an interactable's prompt is drawn, in units. */
 #define SV_NODE_PROMPT_REACH 1024.0f

@@ -309,9 +309,13 @@ still holds the player, and walking away from it does not push it. A door is
 a node with a joint, or the brush that node drives: the push is on the
 node's body, so a hinge swings. **Stop Player**, off by default, is the
 node's `stopPlayer` and a movable prop's own checkbox (the map key
-`stop_player`). On, the object is a wall again. A fixed joint cannot be
-pushed, so it always stops the player: a locked door is a wall, and Stop
-Player is not offered for one. Box3D is told
+`stop_player`). **Always** makes the object a wall again. **When At Limits**
+stops the player only when the walk would drive a hinge or a slider past a
+stop: a closed door still opens the way it can swing, and does not let you
+through the frame. Between the stops, and with it **Off** (the default), the
+walk pushes the body. A fixed joint cannot be pushed, so it always stops the
+player: a locked door is a wall, and Stop Player is not offered for one.
+Limits have to be on for When At Limits to be different from Off. Box3D is told
 how fast the player means to go, from their movement keys.
 
 ### Settings

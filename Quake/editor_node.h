@@ -44,9 +44,12 @@ typedef enum
  *    is kilograms, damping a second's decay of the body's speed (angular for
  *    a revolute joint, linear for a prismatic one); 0 for either means "the
  *    server's default" (50 kg, 1.0). stop_player is off by default: walking
- *    into the body pushes it and does not stop the player. On, it is a wall.
- *    A fixed joint cannot be pushed, so it always stops the player (a locked
- *    door); stop_player is ignored for one. Default: revolute, axis (0,0,1),
+ *    into the body pushes it and does not stop the player. "always" makes it
+ *    a wall. "limits" stops the player only when that push would drive a
+ *    hinge or a slider past a limit, and pushes it otherwise (a closed door
+ *    still opens the way it can swing, and does not let you through the
+ *    frame). A fixed joint always stops the player; stop_player is ignored
+ *    for one. Default: revolute, axis (0,0,1),
  *    anchor 0, no limit.
  *    All three are made into bodies: a revolute joint is a hinge, a prismatic
  *    one a slider (the body moves along the axis only and does not turn), a
@@ -81,6 +84,8 @@ typedef struct
 
 /* Physics joint (revolute, prismatic, fixed, ...). */
 typedef enum { EDITOR_JOINT_REVOLUTE, EDITOR_JOINT_PRISMATIC, EDITOR_JOINT_FIXED } editor_joint_type_t;
+/* How walking into the body stops the player. A fixed joint ignores this. */
+typedef enum { EDITOR_STOP_OFF = 0, EDITOR_STOP_ALWAYS = 1, EDITOR_STOP_LIMITS = 2 } editor_stop_mode_t;
 typedef struct
 {
 	editor_joint_type_t type;
@@ -90,7 +95,7 @@ typedef struct
 	float damping;
 	float mass;
 	bool enable_limit;
-	bool stop_player; /* walking into it stops the player; off, it is pushed. Ignored for a fixed joint, which always stops */
+	editor_stop_mode_t stop_player; /* off: pushed. always: a wall. limits: a wall only into a stop */
 } editor_comp_physics_joint_t;
 
 /* Model: what is shown and the box of the body. */

@@ -54,4 +54,10 @@ bool PhysB3_ApplyForce (physb3_t *world, physb3_body_t body, const float force[3
 /* How fast a body turns, in radians a second about each world axis. */
 void PhysB3_AngularVelocity (const physb3_t *world, physb3_body_t body, float velocity[3]);
 
+/* How far a limited hinge or slider can still travel. A hinge: radians toward
+ * a smaller angle (`below`) and a larger one (`above`). A slider: the same,
+ * in Quake units. False if the body has no limited revolute or prismatic
+ * joint: a weld, and a joint whose limits are off, are not at a limit. */
+bool PhysB3_JointRoom (const physb3_t *world, physb3_body_t body, float *below, float *above);
+
 #endif

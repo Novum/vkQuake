@@ -55,6 +55,11 @@ static const node_component_def_t node_component_defs[NODE_COMP_COUNT] = {
 #define NODE_JOINT_PRISMATIC 1
 #define NODE_JOINT_FIXED	 2
 
+/* NodeJoint.stop: how walking into the body stops the player. */
+#define NODE_STOP_OFF	 0 /* pushed, and does not stop the player */
+#define NODE_STOP_ALWAYS 1 /* a wall */
+#define NODE_STOP_LIMITS 2 /* a wall only when the push would drive it past a limit */
+
 /* NodeBody.state */
 #define NODE_BODY_WAITING 0 /* described: no body yet, or it was lost and is made again */
 #define NODE_BODY_BOUND	  1 /* moved by Box3D body number `body` */
@@ -82,7 +87,7 @@ typedef struct
 	float lower, upper; /* degrees for a revolute joint, units for a prismatic one */
 	float limited;	   /* the limits are used */
 	float mass, damping; /* 0: the server's default */
-	float stop;		   /* non-zero: walking into it stops the player. 0: it is pushed instead. A fixed joint always stops */
+	float stop;		   /* NODE_STOP_*: 0 pushed, 1 always a wall, 2 a wall only into a limit. A fixed joint always stops */
 } node_joint_t;
 
 typedef struct

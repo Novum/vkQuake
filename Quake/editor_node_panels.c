@@ -483,10 +483,17 @@ static void DropdownAction (ui_control_t *control, void *user)
 		for (size_t i = 0; i < n; ++i)
 			MenuItem (refs[i], DropdownChosen, (int)i, refs[i], true);
 	}
+	else if (!strcmp (f->key, "joint.stop_player"))
+	{
+		static const char *const labels[] = {"Off", "When At Limits", "Always"};
+		for (int i = 0; f->options && f->options[i]; ++i)
+			MenuItem (i < 3 ? labels[i] : f->options[i], DropdownChosen, i, f->options[i], true);
+	}
 	else
 		for (int i = 0; f->options && f->options[i]; ++i) MenuItem (f->options[i], DropdownChosen, i, f->options[i], true);
 	for (int i = 0; i < np.choice_count; ++i)
-		if (np.menu_items[i] && !strcmp (UI_GetText (np.menu_items[i]), current)) UI_SetChecked (np.menu_items[i], true);
+		if (np.menu_items[i] && (!strcmp (UI_GetText (np.menu_items[i]), current) || !strcmp (np.choices[i].text, current)))
+			UI_SetChecked (np.menu_items[i], true);
 	const ui_rect_t r = UI_GetRect (control);
 	MenuOpen (r.x, r.y + r.height);
 }
@@ -497,6 +504,12 @@ static void DropdownDraw (ui_control_t *control, ui_rect_t rect, ui_rect_t clip,
 	char shown[160];
 	FieldText (f, shown, sizeof (shown));
 	if (!strcmp (f->key, "parent") && !strcmp (shown, "none")) snprintf (shown, sizeof (shown), "None");
+	else if (!strcmp (f->key, "joint.stop_player"))
+	{
+		if (!strcmp (shown, "limits")) snprintf (shown, sizeof (shown), "When At Limits");
+		else if (!strcmp (shown, "always")) snprintf (shown, sizeof (shown), "Always");
+		else if (!strcmp (shown, "off")) snprintf (shown, sizeof (shown), "Off");
+	}
 	Fill (rect, clip, np_button);
 	Outline (rect, clip, np_border);
 	TextMiddle (rect.x + 6, rect, shown, clip, np_text);
@@ -734,6 +747,7 @@ static ui_control_t *Card (const char *title, int type, bool removable)
 }
 
 static const char *const joint_types[] = {"revolute", "prismatic", "fixed", NULL};
+static const char *const stop_modes[] = {"off", "limits", "always", NULL};
 static const char *const interaction_kinds[] = {"grab", "use", "toggle", NULL};
 
 static void ModelPicked (int index, const char *text)
@@ -933,8 +947,8 @@ static void BuildInspector (void)
 			}
 			NumberRow (body, id, "joint.mass", "Mass (kg)", 0.5f);
 			NumberRow (body, id, "joint.damping", "Damping", 0.05f);
-			/* A weld is a wall. Stop Player would only say the player walks through, which it does not. */
-			if (joint->type != EDITOR_JOINT_FIXED) CheckRow (body, id, "joint.stop_player", "Stop Player");
+			/* A weld is a wall. Stop Player would not change that. */
+			if (joint->type != EDITOR_JOINT_FIXED) DropdownRow (body, id, "joint.stop_player", "Stop Player", stop_modes);
 		}
 	}
 	for (size_t s = 0; s < node->num_scripts; ++s)
