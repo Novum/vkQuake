@@ -24,6 +24,35 @@ typedef enum
 	EDITOR_COMP_COUNT
 } editor_component_type_t;
 
+/* Conventions for the components, shared by the editor, the JSON file and
+ * the server (sv_node_loader.c). Lengths are Quake units, angles degrees.
+ *
+ *  Transform (optional): origin and angles are in the WORLD, not relative to
+ *    the parent: hierarchy is a relation between nodes (editor_node_t.parent),
+ *    not a transform chain. scale is stored and round-trips but the server
+ *    does not use it yet. Default: origin 0, angles 0, scale 1.
+ *  Interactable: `type` ("grab", "use", "toggle", ...) is the interaction, JSON
+ *    key "kind". Default: "grab", no prompt, strength 1.
+ *  PhysicsJoint: `type` is revolute, prismatic or fixed (JSON key "joint").
+ *    axis and anchor are in the WORLD: axis is the direction the joint turns
+ *    (revolute) or slides (prismatic) about, any length but not zero; the
+ *    pivot is origin_of_node + anchor, so anchor is an OFFSET from the node's
+ *    Transform origin. limits are {lower, upper} in degrees away from the
+ *    pose the body starts in; limits are used only if enable_limit is set,
+ *    and 0/0 means no limit. mass is kilograms, damping Box3D's angular
+ *    damping a second; 0 for either means "the server's default" (50 kg,
+ *    1.0). Default: revolute, axis (0,0,1), anchor 0, no limit.
+ *    Only revolute joints are made into bodies so far.
+ *  Model: `path` is a model to show (precached by the server if the file
+ *    exists); mins and maxs are the box of the body, about the node's origin.
+ *    A box that is not larger than 0 on every axis is "unsaid".
+ *  Geometry: a REFERENCE to brush data that stays where it is, under the
+ *    map's worldspawn: `ref` is "worldspawn" or a brush model "*N". The brush
+ *    data itself is never in a node. If a Model has no bounds the body is the
+ *    box of the referenced brush model, about the node's origin.
+ * The body's box is, in order: the Model's bounds, the bounds of the model
+ * the Model's path names, the Geometry's brush model, a 32-unit cube. */
+
 /* Transform (optional). */
 typedef struct
 {
@@ -50,7 +79,26 @@ typedef struct
 	float limits[2];
 	float damping;
 	float mass;
+	bool enable_limit;
 } editor_comp_physics_joint_t;
+
+/* Model: what is shown and the box of the body. */
+typedef struct
+{
+	char path[128];
+	float mins[3];
+	float maxs[3];
+} editor_comp_model_t;
+
+/* Geometry: a reference to brush data in the map, never the data. */
+typedef struct
+{
+	char ref[64];
+} editor_comp_geometry_t;
+
+/* The component of a type as it is when a file says nothing of it. */
+void EditorNode_DefaultComponent (editor_component_type_t type, void *out, size_t size);
+size_t EditorNode_ComponentSize (editor_component_type_t type);
 
 /* Generic component storage. */
 typedef struct
@@ -93,7 +141,12 @@ void *EditorNode_GetComponent (const editor_node_t *node, editor_component_type_
 /* Hierarchy helpers. */
 bool EditorNode_SetParent (editor_document_t *doc, editor_node_id_t id, editor_node_id_t parent);
 
-/* Serialization (JSON for the editor format). */
+/* Serialization (JSON for the editor format, version 2; see editor_node.c
+ * for the schema). Parse reads version 1 files, that have only each
+ * component's type, and any file with keys missing (they keep their defaults)
+ * or unknown (ignored). It fills `doc` (which it initialises: free a used one
+ * first) and returns false, leaving `doc` empty, if the text is not a
+ * node document. Serialize's `*out` is malloc'd. */
 bool EditorNode_Serialize (const editor_document_t *doc, char **out, size_t *out_length);
 bool EditorNode_Parse (editor_document_t *doc, const char *text, size_t length);
 

@@ -4,6 +4,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
 
 void EditorNode_Init (editor_document_t *doc)
 {
@@ -115,6 +117,54 @@ bool EditorNode_RemoveComponent (editor_node_t *node, editor_component_type_t ty
 	return false;
 }
 
+/* ------------------------------------------------------------------------
+ * Hierarchy
+ * ---------------------------------------------------------------------- */
+
+static bool IsAncestor (editor_document_t *doc, editor_node_id_t ancestor, editor_node_id_t id)
+{
+	for (size_t depth = 0; id != EDITOR_NODE_NONE && depth <= doc->num_nodes; ++depth)
+	{
+		if (id == ancestor) return true;
+		editor_node_t *n = EditorNode_Get (doc, id);
+		if (!n) return false;
+		id = n->parent;
+	}
+	return id != EDITOR_NODE_NONE; /* ran out of depth: a loop, refuse */
+}
+
+bool EditorNode_SetParent (editor_document_t *doc, editor_node_id_t id, editor_node_id_t parent)
+{
+	editor_node_t *node = EditorNode_Get (doc, id);
+	if (!node) return false;
+	if (parent == node->parent) return true;
+	editor_node_t *np = NULL;
+	if (parent != EDITOR_NODE_NONE)
+	{
+		np = EditorNode_Get (doc, parent);
+		if (!np || IsAncestor (doc, id, parent)) return false;
+		editor_node_id_t *grown = realloc (np->children, (np->num_children + 1) * sizeof (*grown));
+		if (!grown) return false;
+		np->children = grown;
+		np->children[np->num_children++] = id;
+	}
+	editor_node_t *op = node->parent != EDITOR_NODE_NONE ? EditorNode_Get (doc, node->parent) : NULL;
+	if (op)
+		for (size_t i = 0; i < op->num_children; ++i)
+			if (op->children[i] == id)
+			{
+				memmove (&op->children[i], &op->children[i + 1], (op->num_children - i - 1) * sizeof (*op->children));
+				--op->num_children;
+				break;
+			}
+	node->parent = parent;
+	return true;
+}
+
+/* ------------------------------------------------------------------------
+ * Components
+ * ---------------------------------------------------------------------- */
+
 static const char *CompName (editor_component_type_t t)
 {
 	switch (t)
@@ -138,185 +188,635 @@ static editor_component_type_t CompFromName (const char *s)
 	return EDITOR_COMP_NONE;
 }
 
+size_t EditorNode_ComponentSize (editor_component_type_t type)
+{
+	switch (type)
+	{
+	case EDITOR_COMP_TRANSFORM: return sizeof (editor_comp_transform_t);
+	case EDITOR_COMP_INTERACTABLE: return sizeof (editor_comp_interactable_t);
+	case EDITOR_COMP_PHYSICS_JOINT: return sizeof (editor_comp_physics_joint_t);
+	case EDITOR_COMP_MODEL: return sizeof (editor_comp_model_t);
+	case EDITOR_COMP_GEOMETRY: return sizeof (editor_comp_geometry_t);
+	default: return 0;
+	}
+}
+
+static void CopyText (char *to, size_t size, const char *from)
+{
+	size_t n = strlen (from);
+	if (n >= size) n = size - 1;
+	memcpy (to, from, n);
+	to[n] = 0;
+}
+
+void EditorNode_DefaultComponent (editor_component_type_t type, void *out, size_t size)
+{
+	if (size < EditorNode_ComponentSize (type) || !EditorNode_ComponentSize (type)) return;
+	memset (out, 0, size);
+	switch (type)
+	{
+	case EDITOR_COMP_TRANSFORM: ((editor_comp_transform_t *)out)->scale = 1.0f; break;
+	case EDITOR_COMP_INTERACTABLE:
+		CopyText (((editor_comp_interactable_t *)out)->type, sizeof (((editor_comp_interactable_t *)out)->type), "grab");
+		((editor_comp_interactable_t *)out)->strength = 1.0f;
+		break;
+	case EDITOR_COMP_PHYSICS_JOINT:
+		((editor_comp_physics_joint_t *)out)->type = EDITOR_JOINT_REVOLUTE;
+		((editor_comp_physics_joint_t *)out)->axis[2] = 1.0f;
+		break;
+	default: break;
+	}
+}
+
+/* ------------------------------------------------------------------------
+ * Serialization. Schema, version 2:
+ *
+ * { "version": 2,
+ *   "nodes": [
+ *     { "id": 1, "name": "door", "parent": 0,
+ *       "components": [
+ *         { "type": "Transform", "origin": [x,y,z], "angles": [p,y,r], "scale": 1 },
+ *         { "type": "Interactable", "kind": "grab", "prompt": "Open", "strength": 1 },
+ *         { "type": "PhysicsJoint", "joint": "revolute", "axis": [x,y,z],
+ *           "anchor": [x,y,z], "limits": [lower, upper], "enableLimit": true,
+ *           "mass": 40, "damping": 1 },
+ *         { "type": "Model", "path": "progs/door.mdl", "mins": [..], "maxs": [..] },
+ *         { "type": "Geometry", "ref": "*1" } ] } ] }
+ *
+ * Every key but "type" may be left out, and keys not listed are ignored.
+ * Version 1 files have only {"type": ...} for a component.
+ * ---------------------------------------------------------------------- */
+
+typedef struct
+{
+	char  *s;
+	size_t length, room;
+	bool   failed;
+} sbuf_t;
+
+static void Put (sbuf_t *b, const char *fmt, ...)
+{
+	if (b->failed) return;
+	va_list ap;
+	va_start (ap, fmt);
+	char	tmp[512];
+	int		n = vsnprintf (tmp, sizeof (tmp), fmt, ap);
+	va_end (ap);
+	if (n < 0 || n >= (int)sizeof (tmp)) { b->failed = true; return; }
+	if (b->length + (size_t)n + 1 > b->room)
+	{
+		size_t room = b->room ? b->room * 2 : 1024;
+		while (room < b->length + (size_t)n + 1)
+			room *= 2;
+		char *grown = realloc (b->s, room);
+		if (!grown) { b->failed = true; return; }
+		b->s = grown;
+		b->room = room;
+	}
+	memcpy (b->s + b->length, tmp, (size_t)n + 1);
+	b->length += (size_t)n;
+}
+
+static void PutString (sbuf_t *b, const char *text)
+{
+	Put (b, "\"");
+	for (; *text; ++text)
+	{
+		const unsigned char c = (unsigned char)*text;
+		if (c == '"' || c == '\\') Put (b, "\\%c", c);
+		else if (c == '\n') Put (b, "\\n");
+		else if (c == '\t') Put (b, "\\t");
+		else if (c < 0x20) Put (b, "\\u%04x", c);
+		else Put (b, "%c", c);
+	}
+	Put (b, "\"");
+}
+
+static void PutFloats (sbuf_t *b, const char *key, const float *v, int n)
+{
+	Put (b, ",\"%s\":[", key);
+	for (int i = 0; i < n; ++i)
+		Put (b, "%s%.9g", i ? "," : "", isfinite (v[i]) ? v[i] : 0.0f);
+	Put (b, "]");
+}
+
+static void PutFloat (sbuf_t *b, const char *key, float v)
+{
+	Put (b, ",\"%s\":%.9g", key, isfinite (v) ? v : 0.0f);
+}
+
+static void PutText (sbuf_t *b, const char *key, const char *v)
+{
+	Put (b, ",\"%s\":", key);
+	PutString (b, v);
+}
+
+static const char *JointName (editor_joint_type_t t)
+{
+	return t == EDITOR_JOINT_PRISMATIC ? "prismatic" : t == EDITOR_JOINT_FIXED ? "fixed" : "revolute";
+}
+
+static void PutComponent (sbuf_t *b, const editor_component_t *c)
+{
+	Put (b, "{\"type\":\"%s\"", CompName (c->type));
+	switch (c->type)
+	{
+	case EDITOR_COMP_TRANSFORM:
+	{
+		const editor_comp_transform_t *t = c->data;
+		PutFloats (b, "origin", t->origin, 3);
+		PutFloats (b, "angles", t->angles, 3);
+		PutFloat (b, "scale", t->scale);
+		break;
+	}
+	case EDITOR_COMP_INTERACTABLE:
+	{
+		const editor_comp_interactable_t *i = c->data;
+		PutText (b, "kind", i->type);
+		PutText (b, "prompt", i->prompt);
+		PutFloat (b, "strength", i->strength);
+		break;
+	}
+	case EDITOR_COMP_PHYSICS_JOINT:
+	{
+		const editor_comp_physics_joint_t *j = c->data;
+		PutText (b, "joint", JointName (j->type));
+		PutFloats (b, "axis", j->axis, 3);
+		PutFloats (b, "anchor", j->anchor, 3);
+		PutFloats (b, "limits", j->limits, 2);
+		Put (b, ",\"enableLimit\":%s", j->enable_limit ? "true" : "false");
+		PutFloat (b, "mass", j->mass);
+		PutFloat (b, "damping", j->damping);
+		break;
+	}
+	case EDITOR_COMP_MODEL:
+	{
+		const editor_comp_model_t *m = c->data;
+		PutText (b, "path", m->path);
+		PutFloats (b, "mins", m->mins, 3);
+		PutFloats (b, "maxs", m->maxs, 3);
+		break;
+	}
+	case EDITOR_COMP_GEOMETRY: PutText (b, "ref", ((const editor_comp_geometry_t *)c->data)->ref); break;
+	default: break;
+	}
+	Put (b, "}");
+}
+
 bool EditorNode_Serialize (const editor_document_t *doc, char **out, size_t *out_length)
 {
-	char buf[131072];
-	int n = snprintf (buf, sizeof (buf), "{\"version\":1,\"nodes\":[");
-	for (size_t i = 0; i < doc->num_nodes && n < (int)sizeof (buf) - 1024; ++i)
+	if (!doc || !out || !out_length) return false;
+	sbuf_t b = {0};
+	Put (&b, "{\"version\":2,\"nodes\":[");
+	for (size_t i = 0; i < doc->num_nodes; ++i)
 	{
 		const editor_node_t *node = &doc->nodes[i];
-		n += snprintf (buf + n, sizeof (buf) - n,
-			"%s{\"id\":%u,\"name\":\"%s\",\"parent\":%u,\"components\":[",
-			i ? "," : "", node->id, node->name ? node->name : "", node->parent);
+		Put (&b, "%s\n{\"id\":%u,\"name\":", i ? "," : "", node->id);
+		PutString (&b, node->name ? node->name : "");
+		Put (&b, ",\"parent\":%u,\"components\":[", node->parent);
 		for (size_t c = 0; c < node->num_components; ++c)
 		{
-			n += snprintf (buf + n, sizeof (buf) - n, "%s{\"type\":\"%s\"}",
-				c ? "," : "", CompName (node->components[c].type));
+			if (c) Put (&b, ",");
+			PutComponent (&b, &node->components[c]);
 		}
-		n += snprintf (buf + n, sizeof (buf) - n, "]}");
+		Put (&b, "]}");
 	}
-	n += snprintf (buf + n, sizeof (buf) - n, "]}");
-	*out = strdup (buf);
-	if (!*out) return false;
-	*out_length = (size_t)n;
+	Put (&b, "\n]}\n");
+	if (b.failed)
+	{
+		free (b.s);
+		return false;
+	}
+	*out = b.s;
+	*out_length = b.length;
 	return true;
 }
 
-/* Minimal constrained parser for the format we emit. */
-static const char *SkipWs (const char *p, const char *end)
+/* ------------------------------------------------------------------------
+ * Parsing: a small JSON reader. Anything it does not know is skipped.
+ * ---------------------------------------------------------------------- */
+
+typedef struct
 {
-	while (p < end && isspace ((unsigned char)*p)) ++p;
-	return p;
+	const char *p, *end;
+	int			depth;
+} reader_t;
+
+#define JSON_DEPTH 32
+
+static void Ws (reader_t *r)
+{
+	while (r->p < r->end && isspace ((unsigned char)*r->p))
+		++r->p;
 }
 
-static const char *Expect (const char *p, const char *end, char c)
+static bool Eat (reader_t *r, char c)
 {
-	p = SkipWs (p, end);
-	return (p < end && *p == c) ? p + 1 : NULL;
+	Ws (r);
+	if (r->p < r->end && *r->p == c) { ++r->p; return true; }
+	return false;
 }
 
-static const char *ParseString (const char *p, const char *end, char *out, size_t out_size)
+static bool Peek (reader_t *r, char c)
 {
-	p = SkipWs (p, end);
-	if (p >= end || *p != '"') return NULL;
-	++p;
+	Ws (r);
+	return r->p < r->end && *r->p == c;
+}
+
+/* A string into out (cut to fit, always ended); NULL out to skip. */
+static bool ReadString (reader_t *r, char *out, size_t size)
+{
+	if (!Eat (r, '"')) return false;
 	size_t n = 0;
-	while (p < end && *p != '"')
+	while (r->p < r->end && *r->p != '"')
 	{
-		if (n + 1 < out_size) out[n++] = *p;
-		++p;
+		char c = *r->p++;
+		if (c == '\\')
+		{
+			if (r->p >= r->end) return false;
+			c = *r->p++;
+			switch (c)
+			{
+			case 'n': c = '\n'; break;
+			case 't': c = '\t'; break;
+			case 'r': c = '\r'; break;
+			case 'b': c = '\b'; break;
+			case 'f': c = '\f'; break;
+			case 'u':
+			{
+				unsigned v = 0;
+				for (int i = 0; i < 4; ++i)
+				{
+					if (r->p >= r->end || !isxdigit ((unsigned char)*r->p)) return false;
+					const char h = *r->p++;
+					v = v * 16 + (unsigned)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10);
+				}
+				c = v < 0x80 && v ? (char)v : '?';
+				break;
+			}
+			default: break; /* \" \\ \/ as they are */
+			}
+		}
+		if (out && n + 1 < size) out[n++] = c;
 	}
-	if (p >= end || *p != '"') return NULL;
-	out[n] = 0;
-	return p + 1;
+	if (r->p >= r->end) return false;
+	++r->p;
+	if (out && size) out[n] = 0;
+	return true;
 }
 
-static const char *ParseUint (const char *p, const char *end, unsigned *out)
+static bool ReadNumber (reader_t *r, double *out)
 {
-	p = SkipWs (p, end);
-	if (p >= end || !isdigit ((unsigned char)*p)) return NULL;
-	unsigned v = 0;
-	while (p < end && isdigit ((unsigned char)*p))
+	Ws (r);
+	char n = 0, tmp[64];
+	while (r->p < r->end && (isdigit ((unsigned char)*r->p) || strchr ("+-.eE", *r->p)))
 	{
-		v = v * 10 + (*p - '0');
-		++p;
+		if (n >= (char)sizeof (tmp) - 1) return false;
+		tmp[(int)n++] = *r->p++;
 	}
+	if (!n) return false;
+	tmp[(int)n] = 0;
+	char *e;
+	const double v = strtod (tmp, &e);
+	if (*e || !isfinite (v)) return false;
 	*out = v;
-	return p;
+	return true;
+}
+
+static bool SkipValue (reader_t *r);
+
+static bool SkipContainer (reader_t *r, char open, char close)
+{
+	if (++r->depth > JSON_DEPTH) return false;
+	if (!Eat (r, open)) return false;
+	if (Eat (r, close)) { --r->depth; return true; }
+	for (;;)
+	{
+		if (open == '{' && (!ReadString (r, NULL, 0) || !Eat (r, ':'))) return false;
+		if (!SkipValue (r)) return false;
+		if (Eat (r, ',')) continue;
+		if (!Eat (r, close)) return false;
+		--r->depth;
+		return true;
+	}
+}
+
+static bool SkipValue (reader_t *r)
+{
+	Ws (r);
+	if (r->p >= r->end) return false;
+	if (*r->p == '"') return ReadString (r, NULL, 0);
+	if (*r->p == '{') return SkipContainer (r, '{', '}');
+	if (*r->p == '[') return SkipContainer (r, '[', ']');
+	static const char *const words[] = {"true", "false", "null"};
+	for (int i = 0; i < 3; ++i)
+	{
+		const size_t n = strlen (words[i]);
+		if ((size_t)(r->end - r->p) >= n && !memcmp (r->p, words[i], n)) { r->p += n; return true; }
+	}
+	double v;
+	return ReadNumber (r, &v);
+}
+
+static bool ReadBool (reader_t *r, bool *out)
+{
+	Ws (r);
+	if ((size_t)(r->end - r->p) >= 4 && !memcmp (r->p, "true", 4)) { r->p += 4; *out = true; return true; }
+	if ((size_t)(r->end - r->p) >= 5 && !memcmp (r->p, "false", 5)) { r->p += 5; *out = false; return true; }
+	double v;
+	if (!ReadNumber (r, &v)) return false;
+	*out = v != 0;
+	return true;
+}
+
+/* Up to n numbers of an array into v; extra ones are skipped, and a value that
+ * is not an array is skipped and leaves v alone. */
+static bool ReadFloats (reader_t *r, float *v, int n, bool *had)
+{
+	if (!Peek (r, '[')) return SkipValue (r);
+	++r->p;
+	float got[4] = {0};
+	int	  count = 0;
+	bool  ok = true;
+	if (!Eat (r, ']'))
+	{
+		for (;;)
+		{
+			double d;
+			if (Peek (r, '"') || Peek (r, '[') || Peek (r, '{'))
+			{
+				if (!SkipValue (r)) return false;
+				ok = false;
+			}
+			else if (!ReadNumber (r, &d)) return false;
+			else if (count < n) got[count++] = (float)d;
+			else ++count;
+			if (Eat (r, ',')) continue;
+			if (!Eat (r, ']')) return false;
+			break;
+		}
+	}
+	if (ok && count >= n)
+	{
+		memcpy (v, got, (size_t)n * sizeof (float));
+		if (had) *had = true;
+	}
+	return true;
+}
+
+static bool ReadFloat (reader_t *r, float *v, bool *had)
+{
+	if (Peek (r, '"') || Peek (r, '[') || Peek (r, '{') || Peek (r, 't') || Peek (r, 'f') || Peek (r, 'n')) return SkipValue (r);
+	double d;
+	if (!ReadNumber (r, &d)) return false;
+	*v = (float)d;
+	if (had) *had = true;
+	return true;
+}
+
+/* Every key a component may have, with whether the file said it. */
+typedef struct
+{
+	char	 type[32], kind[32], prompt[64], joint[32], path[128], ref[64];
+	float	 origin[3], angles[3], scale, strength, axis[3], anchor[3], limits[2], mass, damping, mins[3], maxs[3];
+	bool	 has_scale, has_strength, has_axis, has_limits, has_enable, enable, has_mass, has_damping, has_mins, has_maxs, has_origin, has_angles, has_anchor;
+	bool	 has_kind, has_prompt, has_joint, has_path, has_ref;
+} bag_t;
+
+static bool ReadComponentObject (reader_t *r, bag_t *g)
+{
+	memset (g, 0, sizeof (*g));
+	if (!Eat (r, '{')) return false;
+	if (Eat (r, '}')) return true;
+	for (;;)
+	{
+		char key[48];
+		if (!ReadString (r, key, sizeof (key)) || !Eat (r, ':')) return false;
+		bool ok = true;
+#define STR(name, field, flag)                                  \
+	if (!strcmp (key, name) && Peek (r, '"'))                   \
+	{                                                           \
+		ok = ReadString (r, g->field, sizeof (g->field));       \
+		flag = true;                                            \
+	}                                                           \
+	else
+		if (!strcmp (key, "type") && Peek (r, '"')) ok = ReadString (r, g->type, sizeof (g->type));
+		else STR ("kind", kind, g->has_kind)
+		STR ("prompt", prompt, g->has_prompt)
+		STR ("joint", joint, g->has_joint)
+		STR ("path", path, g->has_path)
+		STR ("ref", ref, g->has_ref)
+		if (!strcmp (key, "origin")) ok = ReadFloats (r, g->origin, 3, &g->has_origin);
+		else if (!strcmp (key, "angles")) ok = ReadFloats (r, g->angles, 3, &g->has_angles);
+		else if (!strcmp (key, "scale")) ok = ReadFloat (r, &g->scale, &g->has_scale);
+		else if (!strcmp (key, "strength")) ok = ReadFloat (r, &g->strength, &g->has_strength);
+		else if (!strcmp (key, "axis")) ok = ReadFloats (r, g->axis, 3, &g->has_axis);
+		else if (!strcmp (key, "anchor")) ok = ReadFloats (r, g->anchor, 3, &g->has_anchor);
+		else if (!strcmp (key, "limits")) ok = ReadFloats (r, g->limits, 2, &g->has_limits);
+		else if (!strcmp (key, "enableLimit") && (Peek (r, 't') || Peek (r, 'f') || isdigit ((unsigned char)(r->p < r->end ? *r->p : 0))))
+		{
+			ok = ReadBool (r, &g->enable);
+			g->has_enable = true;
+		}
+		else if (!strcmp (key, "mass")) ok = ReadFloat (r, &g->mass, &g->has_mass);
+		else if (!strcmp (key, "damping")) ok = ReadFloat (r, &g->damping, &g->has_damping);
+		else if (!strcmp (key, "mins")) ok = ReadFloats (r, g->mins, 3, &g->has_mins);
+		else if (!strcmp (key, "maxs")) ok = ReadFloats (r, g->maxs, 3, &g->has_maxs);
+		else ok = SkipValue (r);
+#undef STR
+		if (!ok) return false;
+		if (Eat (r, ',')) continue;
+		return Eat (r, '}');
+	}
+}
+
+static void Finite (float *v, int n)
+{
+	for (int i = 0; i < n; ++i)
+		if (!isfinite (v[i])) v[i] = 0;
+}
+
+/* A component of what the file said and the defaults for the rest. */
+static bool AddFromBag (editor_node_t *node, editor_component_type_t type, const bag_t *g)
+{
+	union
+	{
+		editor_comp_transform_t	   t;
+		editor_comp_interactable_t i;
+		editor_comp_physics_joint_t j;
+		editor_comp_model_t		   m;
+		editor_comp_geometry_t	   geo;
+	} c;
+	EditorNode_DefaultComponent (type, &c, sizeof (c));
+	switch (type)
+	{
+	case EDITOR_COMP_TRANSFORM:
+		if (g->has_origin) memcpy (c.t.origin, g->origin, sizeof (c.t.origin));
+		if (g->has_angles) memcpy (c.t.angles, g->angles, sizeof (c.t.angles));
+		if (g->has_scale) c.t.scale = g->scale;
+		break;
+	case EDITOR_COMP_INTERACTABLE:
+		if (g->has_kind) CopyText (c.i.type, sizeof (c.i.type), g->kind);
+		if (g->has_prompt) CopyText (c.i.prompt, sizeof (c.i.prompt), g->prompt);
+		if (g->has_strength) c.i.strength = g->strength;
+		break;
+	case EDITOR_COMP_PHYSICS_JOINT:
+		if (g->has_joint)
+			c.j.type = !strcmp (g->joint, "prismatic") ? EDITOR_JOINT_PRISMATIC : !strcmp (g->joint, "fixed") ? EDITOR_JOINT_FIXED : EDITOR_JOINT_REVOLUTE;
+		if (g->has_axis) memcpy (c.j.axis, g->axis, sizeof (c.j.axis));
+		if (g->has_anchor) memcpy (c.j.anchor, g->anchor, sizeof (c.j.anchor));
+		if (g->has_limits) memcpy (c.j.limits, g->limits, sizeof (c.j.limits));
+		/* Limits said and no enableLimit: they are meant, unless 0/0. */
+		c.j.enable_limit = g->has_enable ? g->enable : (g->has_limits && g->limits[0] != g->limits[1]);
+		if (g->has_mass) c.j.mass = g->mass;
+		if (g->has_damping) c.j.damping = g->damping;
+		break;
+	case EDITOR_COMP_MODEL:
+		if (g->has_path) CopyText (c.m.path, sizeof (c.m.path), g->path);
+		if (g->has_mins) memcpy (c.m.mins, g->mins, sizeof (c.m.mins));
+		if (g->has_maxs) memcpy (c.m.maxs, g->maxs, sizeof (c.m.maxs));
+		break;
+	case EDITOR_COMP_GEOMETRY:
+		if (g->has_ref) CopyText (c.geo.ref, sizeof (c.geo.ref), g->ref);
+		break;
+	default: return true;
+	}
+	if (type == EDITOR_COMP_TRANSFORM) { Finite (c.t.origin, 3); Finite (c.t.angles, 3); }
+	if (type == EDITOR_COMP_PHYSICS_JOINT) { Finite (c.j.axis, 3); Finite (c.j.anchor, 3); Finite (c.j.limits, 2); Finite (&c.j.mass, 1); Finite (&c.j.damping, 1); }
+	if (type == EDITOR_COMP_MODEL) { Finite (c.m.mins, 3); Finite (c.m.maxs, 3); }
+	if (type == EDITOR_COMP_INTERACTABLE) Finite (&c.i.strength, 1);
+	return EditorNode_AddComponent (node, type, &c, EditorNode_ComponentSize (type));
+}
+
+static bool ReadNode (reader_t *r, editor_document_t *doc, editor_node_id_t *parents, size_t *parent_room)
+{
+	if (!Eat (r, '{')) return false;
+	editor_node_t *node = AllocNode (doc);
+	if (!node) return false;
+	const size_t index = doc->num_nodes - 1;
+	unsigned	 id = 0, parent = 0;
+	if (index >= *parent_room) return false;
+	if (!Eat (r, '}'))
+	{
+		for (;;)
+		{
+			char key[48];
+			if (!ReadString (r, key, sizeof (key)) || !Eat (r, ':')) return false;
+			bool ok = true;
+			double d;
+			if (!strcmp (key, "id") || !strcmp (key, "parent"))
+			{
+				if (Peek (r, '"') || Peek (r, '[') || Peek (r, '{') || Peek (r, 't') || Peek (r, 'f') || Peek (r, 'n')) ok = SkipValue (r);
+				else if ((ok = ReadNumber (r, &d)))
+				{
+					const unsigned v = d >= 0 && d < 4294967295.0 ? (unsigned)d : 0;
+					if (key[0] == 'i') id = v;
+					else parent = v;
+				}
+			}
+			else if (!strcmp (key, "name"))
+			{
+				if (Peek (r, '"'))
+				{
+					char name[128];
+					ok = ReadString (r, name, sizeof (name));
+					free (node->name);
+					node->name = ok && name[0] ? strdup (name) : NULL;
+				}
+				else ok = SkipValue (r);
+			}
+			else if (!strcmp (key, "components") && Peek (r, '['))
+			{
+				++r->p;
+				if (!Eat (r, ']'))
+					for (;;)
+					{
+						bag_t *g = malloc (sizeof (*g));
+						if (!g) return false;
+						if (Peek (r, '{')) ok = ReadComponentObject (r, g);
+						else ok = SkipValue (r) && (memset (g, 0, sizeof (*g)), true);
+						if (ok && g->type[0])
+						{
+							const editor_component_type_t ct = CompFromName (g->type);
+							if (ct != EDITOR_COMP_NONE) AddFromBag (node, ct, g);
+						}
+						free (g);
+						if (!ok) return false;
+						if (Eat (r, ',')) continue;
+						if (!Eat (r, ']')) return false;
+						break;
+					}
+			}
+			else ok = SkipValue (r);
+			if (!ok) return false;
+			if (Eat (r, ',')) continue;
+			if (!Eat (r, '}')) return false;
+			break;
+		}
+	}
+	/* The file's id, unless it has none, or another node has it. */
+	node->id = 0; /* so that it is not found as its own twin */
+	if (id && !EditorNode_Get (doc, id)) node->id = id;
+	else
+	{
+		editor_node_id_t fresh = doc->next_id;
+		while (fresh == EDITOR_NODE_NONE || EditorNode_Get (doc, fresh))
+			++fresh;
+		node->id = fresh;
+	}
+	if (node->id >= doc->next_id) doc->next_id = node->id + 1;
+	parents[index] = parent;
+	return true;
 }
 
 bool EditorNode_Parse (editor_document_t *doc, const char *text, size_t length)
 {
 	EditorNode_Init (doc);
 	if (!text || !length) return true;
-	const char *p = text, *end = text + length;
-	p = Expect (p, end, '{');
-	if (!p) return false;
-	/* skip "version":1, */
-	p = SkipWs (p, end);
-	if (strncmp (p, "\"version\"", 9) == 0)
-	{
-		p += 9;
-		p = Expect (p, end, ':');
-		unsigned ver;
-		p = ParseUint (p, end, &ver);
-		if (!p) return false;
-		p = Expect (p, end, ',');
-	}
-	p = SkipWs (p, end);
-	if (strncmp (p, "\"nodes\"", 7) != 0) return false;
-	p += 7;
-	p = Expect (p, end, ':');
-	p = Expect (p, end, '[');
-	if (!p) return false;
-	while (p < end)
-	{
-		p = SkipWs (p, end);
-		if (p < end && *p == ']') break;
-		p = Expect (p, end, '{');
-		if (!p) return false;
-		unsigned id = 0, parent = 0;
-		char name[128] = {0};
-		/* id */
-		p = SkipWs (p, end);
-		if (strncmp (p, "\"id\"", 4) == 0)
+	reader_t r = {text, text + length, 0};
+	editor_node_id_t *parents = NULL;
+	size_t			  room = 0;
+	bool			  ok = false;
+	if (!Eat (&r, '{')) return false;
+	bool found = false;
+	if (!Eat (&r, '}'))
+		for (;;)
 		{
-			p += 4;
-			p = Expect (p, end, ':');
-			p = ParseUint (p, end, &id);
-			p = Expect (p, end, ',');
-		}
-		/* name */
-		p = SkipWs (p, end);
-		if (strncmp (p, "\"name\"", 6) == 0)
-		{
-			p += 6;
-			p = Expect (p, end, ':');
-			p = ParseString (p, end, name, sizeof (name));
-			p = Expect (p, end, ',');
-		}
-		/* parent */
-		p = SkipWs (p, end);
-		if (strncmp (p, "\"parent\"", 8) == 0)
-		{
-			p += 8;
-			p = Expect (p, end, ':');
-			p = ParseUint (p, end, &parent);
-			p = Expect (p, end, ',');
-		}
-		editor_node_id_t nid = EditorNode_Create (doc, name[0] ? name : NULL, parent);
-		if (nid == EDITOR_NODE_NONE) return false;
-		/* force the id if the file had one (simple case: sequential) */
-		if (id && doc->num_nodes)
-			doc->nodes[doc->num_nodes - 1].id = id;
-		/* components array */
-		p = SkipWs (p, end);
-		if (strncmp (p, "\"components\"", 12) == 0)
-		{
-			p += 12;
-			p = Expect (p, end, ':');
-			p = Expect (p, end, '[');
-			editor_node_t *node = &doc->nodes[doc->num_nodes - 1];
-			while (p && p < end)
+			char key[48];
+			if (!ReadString (&r, key, sizeof (key)) || !Eat (&r, ':')) goto done;
+			if (!strcmp (key, "nodes") && Peek (&r, '['))
 			{
-				p = SkipWs (p, end);
-				if (*p == ']') { ++p; break; }
-				p = Expect (p, end, '{');
-				p = SkipWs (p, end);
-				if (strncmp (p, "\"type\"", 6) == 0)
-				{
-					p += 6;
-					p = Expect (p, end, ':');
-					char tname[64] = {0};
-					p = ParseString (p, end, tname, sizeof (tname));
-					editor_component_type_t ct = CompFromName (tname);
-					if (ct != EDITOR_COMP_NONE)
+				found = true;
+				++r.p;
+				if (!Eat (&r, ']'))
+					for (;;)
 					{
-						/* zero-init a placeholder of the right size */
-						size_t sz = 0;
-						switch (ct)
+						if (doc->num_nodes >= room)
 						{
-						case EDITOR_COMP_TRANSFORM: sz = sizeof (editor_comp_transform_t); break;
-						case EDITOR_COMP_INTERACTABLE: sz = sizeof (editor_comp_interactable_t); break;
-						case EDITOR_COMP_PHYSICS_JOINT: sz = sizeof (editor_comp_physics_joint_t); break;
-						default: sz = 8; break;
+							const size_t more = room ? room * 2 : 16;
+							editor_node_id_t *grown = realloc (parents, more * sizeof (*grown));
+							if (!grown) goto done;
+							parents = grown;
+							room = more;
 						}
-						void *zero = calloc (1, sz);
-						if (zero)
-						{
-							EditorNode_AddComponent (node, ct, zero, sz);
-							free (zero);
-						}
+						if (!ReadNode (&r, doc, parents, &room)) goto done;
+						if (Eat (&r, ',')) continue;
+						if (!Eat (&r, ']')) goto done;
+						break;
 					}
-				}
-				p = Expect (p, end, '}');
-				p = SkipWs (p, end);
-				if (p < end && *p == ',') ++p;
 			}
+			else if (!SkipValue (&r)) goto done;
+			if (Eat (&r, ',')) continue;
+			if (!Eat (&r, '}')) goto done;
+			break;
 		}
-		p = Expect (p, end, '}');
-		p = SkipWs (p, end);
-		if (p < end && *p == ',') ++p;
-	}
-	return true;
+	if (!found) goto done; /* some other object, not a node document */
+	/* Hierarchy last: a parent may come after its children in the file. */
+	for (size_t i = 0; i < doc->num_nodes; ++i)
+		if (parents[i] != EDITOR_NODE_NONE) EditorNode_SetParent (doc, doc->nodes[i].id, parents[i]);
+	ok = true;
+done:
+	free (parents);
+	if (!ok) EditorNode_Free (doc), EditorNode_Init (doc);
+	return ok;
 }
