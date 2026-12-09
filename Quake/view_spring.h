@@ -46,7 +46,8 @@ typedef enum
 	VIEW_WEAPON_LIGHT,		  // a nail, a bolt of lightning
 	VIEW_WEAPON_HEAVY,		  // a grenade, a rocket
 	VIEW_WEAPON_SHOTGUN,	  // far more than it should
-	VIEW_WEAPON_SUPER_SHOTGUN // and then some
+	VIEW_WEAPON_SUPER_SHOTGUN, // and then some
+	VIEW_WEAPON_PISTOL		  // a compact duty pistol, one shot
 } view_weapon_kind_t;
 
 typedef struct view_weapon_input_s

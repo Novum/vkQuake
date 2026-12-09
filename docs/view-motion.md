@@ -80,16 +80,19 @@ What a shot does at its furthest, before `v_weapon_recoil` and
 | Weapon | Nose up | Back | Camera up | Field of view |
 | --- | ---: | ---: | ---: | ---: |
 | Nailguns, Thunderbolt | 1.2° | 0.6 | 0.25° | -0.4° |
+| Glock 23 | 4° | 1.6 | 1.2° | -1.5° |
 | Grenade and rocket launcher | 7° | 3 | 1.5° | -3° |
 | Shotgun | 30° | 9 | 6° | -12° |
 | Double-barrelled shotgun | 55° | 14 | 11° | -22° |
 
-The shotguns are meant to be far more than a shotgun does. The weapon's
-springs turn 3.2 times a second and are loose enough to wobble two or three
-times before they are still; the camera's and the field of view's settle
-sooner. Each step is the spring's exact solution, so it looks the same at
-any frame rate, and blows add: firing again before the weapon has come back
-throws it from where it is.
+The Glock is what the shotgun's old flag carries now: one accurate shot, a
+short kick. The 30° shotgun blow is still in the code and is not what that
+flag does. The double-barrelled shotgun is unchanged, and unused by her. The
+weapon's springs turn 3.2 times a second and are loose enough to wobble two
+or three times before they are still; the camera's and the field of view's
+settle sooner. Each step is the spring's exact solution, so it looks the
+same at any frame rate, and blows add: firing again before the weapon has
+come back throws it from where it is.
 
 The field of view is the setting and the zoom with the kick on top, held
 within 10 and 170 degrees; `fov` itself is not changed. The flashlight goes

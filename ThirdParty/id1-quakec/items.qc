@@ -405,116 +405,17 @@ void(float old, float new) Deathmatch_Weapon =
 weapon_touch
 =============
 */
+/* items.qc is compiled before weapons.qc. The nailgun and the lightning
+ * still call this when they run dry. */
 float() W_BestWeapon;
 
 void() weapon_touch =
 {
-	local	float	hadammo, best, new, old;
-	local	entity	stemp;
-	local	float	leave;
-
 	if (!(other.flags & FL_CLIENT))
 		return;
 
-// if the player was using his best weapon, change up to the new one if better		
-	stemp = self;
-	self = other;
-	best = W_BestWeapon();
-	self = stemp;
-
-	if (deathmatch == 2 || coop)
-		leave = 1;
-	else
-		leave = 0;
-	
-	if (self.classname == "weapon_nailgun")
-	{
-		if (leave && (other.items & IT_NAILGUN) )
-			return;
-		hadammo = other.ammo_nails;			
-		new = IT_NAILGUN;
-		other.ammo_nails = other.ammo_nails + 30;
-	}
-	else if (self.classname == "weapon_supernailgun")
-	{
-		if (leave && (other.items & IT_SUPER_NAILGUN) )
-			return;
-		hadammo = other.ammo_rockets;			
-		new = IT_SUPER_NAILGUN;
-		other.ammo_nails = other.ammo_nails + 30;
-	}
-	else if (self.classname == "weapon_supershotgun")
-	{
-		if (leave && (other.items & IT_SUPER_SHOTGUN) )
-			return;
-		hadammo = other.ammo_rockets;			
-		new = IT_SUPER_SHOTGUN;
-		other.ammo_shells = other.ammo_shells + 5;
-	}
-	else if (self.classname == "weapon_rocketlauncher")
-	{
-		if (leave && (other.items & IT_ROCKET_LAUNCHER) )
-			return;
-		hadammo = other.ammo_rockets;			
-		new = IT_ROCKET_LAUNCHER;
-		other.ammo_rockets = other.ammo_rockets + 5;
-	}
-	else if (self.classname == "weapon_grenadelauncher")
-	{
-		if (leave && (other.items & IT_GRENADE_LAUNCHER) )
-			return;
-		hadammo = other.ammo_rockets;			
-		new = IT_GRENADE_LAUNCHER;
-		other.ammo_rockets = other.ammo_rockets + 5;
-	}
-	else if (self.classname == "weapon_lightning")
-	{
-		if (leave && (other.items & IT_LIGHTNING) )
-			return;
-		hadammo = other.ammo_rockets;			
-		new = IT_LIGHTNING;
-		other.ammo_cells = other.ammo_cells + 15;
-	}
-	else
-		objerror ("weapon_touch: unknown classname");
-
-	sprint (other, "You got the ");
-	sprint (other, self.netname);
-	sprint (other, "\n");
-// weapon touch sound
-	sound (other, CHAN_ITEM, "weapons/pkup.wav", 1, ATTN_NORM);
-	stuffcmd (other, "bf\n");
-
-	bound_other_ammo ();
-
-// change to the weapon
-	old = other.items;
-	other.items = other.items | new;
-	
-	stemp = self;
-	self = other;
-
-	if (!deathmatch)
-		self.weapon = new;
-	else
-		Deathmatch_Weapon (old, new);
-
-	W_SetCurrentAmmo();
-
-	self = stemp;
-
-	if (leave)
-		return;
-
-// remove it in single player, or setup for respawning in deathmatch
-	self.model = string_null;
-	self.solid = SOLID_NOT;
-	if (deathmatch == 1)
-		self.nextthink = time + 30;
-	self.think = SUB_regen;
-	
-	activator = other;
-	SUB_UseTargets();				// fire all targets / killtargets
+	/* Episode One is the Glock and, with nothing left to fire, the baton.
+	 * Quake's guns stay where they were put. */
 };
 
 
@@ -614,89 +515,12 @@ AMMO
 
 void() ammo_touch =
 {
-local entity	stemp;
-local float		best;
-
 	if (other.classname != "player")
 		return;
 	if (other.health <= 0)
 		return;
 
-// if the player was using his best weapon, change up to the new one if better		
-	stemp = self;
-	self = other;
-	best = W_BestWeapon();
-	self = stemp;
-
-
-// shotgun
-	if (self.weapon == 1)
-	{
-		if (other.ammo_shells >= 100)
-			return;
-		other.ammo_shells = other.ammo_shells + self.aflag;
-	}
-
-// spikes
-	if (self.weapon == 2)
-	{
-		if (other.ammo_nails >= 200)
-			return;
-		other.ammo_nails = other.ammo_nails + self.aflag;
-	}
-
-//	rockets
-	if (self.weapon == 3)
-	{
-		if (other.ammo_rockets >= 100)
-			return;
-		other.ammo_rockets = other.ammo_rockets + self.aflag;
-	}
-
-//	cells
-	if (self.weapon == 4)
-	{
-		if (other.ammo_cells >= 200)
-			return;
-		other.ammo_cells = other.ammo_cells + self.aflag;
-	}
-
-	bound_other_ammo ();
-	
-	sprint (other, "You got the ");
-	sprint (other, self.netname);
-	sprint (other, "\n");
-// ammo touch sound
-	sound (other, CHAN_ITEM, "weapons/lock4.wav", 1, ATTN_NORM);
-	stuffcmd (other, "bf\n");
-
-// change to a better weapon if appropriate
-
-	if ( other.weapon == best )
-	{
-		stemp = self;
-		self = other;
-		self.weapon = W_BestWeapon();
-		W_SetCurrentAmmo ();
-		self = stemp;
-	}
-
-// if changed current ammo, update it
-	stemp = self;
-	self = other;
-	W_SetCurrentAmmo();
-	self = stemp;
-
-// remove it in single player, or setup for respawning in deathmatch
-	self.model = string_null;
-	self.solid = SOLID_NOT;
-	if (deathmatch == 1)
-		self.nextthink = time + 30;
-	
-	self.think = SUB_regen;
-
-	activator = other;
-	SUB_UseTargets();				// fire all targets / killtargets
+	/* Shells, nails, rockets and cells are not magazines. */
 };
 
 
@@ -1247,77 +1071,13 @@ PLAYER BACKPACKS
 
 void() BackpackTouch =
 {
-	local string	s;
-	local	float	best;
-	local		entity	stemp;
-	
 	if (other.classname != "player")
 		return;
 	if (other.health <= 0)
 		return;
-		
-// if the player was using his best weapon, change up to the new one if better		
-	stemp = self;
-	self = other;
-	best = W_BestWeapon();
-	self = stemp;
 
-// change weapons
-	other.ammo_shells = other.ammo_shells + self.ammo_shells;
-	other.ammo_nails = other.ammo_nails + self.ammo_nails;
-	other.ammo_rockets = other.ammo_rockets + self.ammo_rockets;
-	other.ammo_cells = other.ammo_cells + self.ammo_cells;
-
-	other.items = other.items | self.items;
-	
-	bound_other_ammo ();
-
-	sprint (other, "You get ");
-
-	if (self.ammo_shells)
-	{
-		s = ftos(self.ammo_shells);
-		sprint (other, s);
-		sprint (other, " shells  ");
-	}
-	if (self.ammo_nails)
-	{
-		s = ftos(self.ammo_nails);
-		sprint (other, s);
-		sprint (other, " nails ");
-	}
-	if (self.ammo_rockets)
-	{
-		s = ftos(self.ammo_rockets);
-		sprint (other, s);
-		sprint (other, " rockets  ");
-	}
-	if (self.ammo_cells)
-	{
-		s = ftos(self.ammo_cells);
-		sprint (other, s);
-		sprint (other, " cells  ");
-	}
-	
-	sprint (other, "\n");
-// backpack touch sound
-	sound (other, CHAN_ITEM, "weapons/lock4.wav", 1, ATTN_NORM);
-	stuffcmd (other, "bf\n");
-
-// change to a better weapon if appropriate
-	if ( other.weapon == best )
-	{
-		stemp = self;
-		self = other;
-		self.weapon = W_BestWeapon();
-		self = stemp;
-	}
-
-	
-	remove(self);
-	
-	self = other;
-	W_SetCurrentAmmo ();
+	/* A dead monster's pack is Quake ammo. It is not a Glock magazine. */
+	remove (self);
 };
 
 /*

@@ -275,7 +275,7 @@ static void V_CalcMotion (view_motion_pose_t *pose, view_weapon_pose_t *weapon)
 		ViewWeapon_Fire (
 			&v_weapon, &spring,
 			weapon_held == IT_SUPER_SHOTGUN									   ? VIEW_WEAPON_SUPER_SHOTGUN
-			: weapon_held == IT_SHOTGUN										   ? VIEW_WEAPON_SHOTGUN
+			: weapon_held == IT_SHOTGUN										   ? VIEW_WEAPON_PISTOL
 			: weapon_held == IT_ROCKET_LAUNCHER || weapon_held == IT_GRENADE_LAUNCHER ? VIEW_WEAPON_HEAVY
 																			   : VIEW_WEAPON_LIGHT);
 	v_weapon_held = weapon_held;

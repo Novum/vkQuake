@@ -486,7 +486,12 @@ void() PutClientInServer =
 	self.invincible_time = 0;
 
 	DecodeLevelParms ();
-	
+
+	if (!self.glock_ready)
+		Glock_Issue ();
+	else
+		Glock_Arm ();
+
 	W_SetCurrentAmmo ();
 
 	self.attack_finished = time;

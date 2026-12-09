@@ -640,7 +640,7 @@ static void CL_GunSmoke (const entity_t *ent, int entity, vec3_t forward)
 		switch (cl.stats[STAT_ACTIVEWEAPON])
 		{
 		case IT_SHOTGUN:
-			much = 0.7f;
+			much = 0.35f; /* the Glock, not a shotgun */
 			break;
 		case IT_SUPER_SHOTGUN:
 			much = 1.3f;

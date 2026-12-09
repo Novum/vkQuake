@@ -159,6 +159,13 @@ void		end_sys_globals;		// flag for structure dumping
 .float		currentammo;
 .float		ammo_shells, ammo_nails, ammo_rockets, ammo_cells;
 
+/* Raleigh's Glock 23. Rounds stay in the magazine they were loaded into.
+ * glock_mag is the one in the gun (0: none, an empty one is discarded).
+ * glock_s0..s7 are the others, glock_have of them, fullest first only when
+ * she reloads. Nine magazines at most, counting the one in the gun. */
+.float		glock_ready, glock_chamber, glock_mag, glock_have, glock_held;
+.float		glock_s0, glock_s1, glock_s2, glock_s3, glock_s4, glock_s5, glock_s6, glock_s7;
+
 .float		items;			// bit flags
 
 .float		takedamage;

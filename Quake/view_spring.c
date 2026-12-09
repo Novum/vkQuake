@@ -77,6 +77,7 @@ static const vs_kick_t vs_kicks[] = {
 	[VIEW_WEAPON_HEAVY] = {7.0f, 3.0f, 0.5f, 2.0f, 1.5f, 1.5f, 0.5f, 3.0f},
 	[VIEW_WEAPON_SHOTGUN] = {30.0f, 9.0f, 2.0f, 9.0f, 6.0f, 6.0f, 2.5f, 12.0f},
 	[VIEW_WEAPON_SUPER_SHOTGUN] = {55.0f, 14.0f, 3.5f, 14.0f, 10.0f, 11.0f, 4.0f, 22.0f},
+	[VIEW_WEAPON_PISTOL] = {4.0f, 1.6f, 0.2f, 1.0f, 0.6f, 1.2f, 0.35f, 1.5f},
 };
 
 static float VS_Clamp (float value, float low, float high)

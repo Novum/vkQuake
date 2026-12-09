@@ -14,17 +14,18 @@ volume, sensitivity and view size).
 | `Shift` | Run, while there is wind to |
 | `Ctrl` | Crouch |
 | Right mouse button | Lean: held, the mouse leans the player and does not turn the view |
-| Left mouse button | Attack |
+| Left mouse button | Attack. The Glock fires once per pull |
+| `Q` | Reload the Glock. The spare with the most rounds, and only if it has more than the one in the gun. A chambered round stays. An empty magazine is discarded |
 | `R` | Use (`+use`) |
 | `B` | Flashlight on and off |
-| `1` to `8`, mouse wheel | Weapons |
+| `1` to `8`, mouse wheel | Nothing. The Glock stays out while any round is left, in the gun or in a magazine. The baton comes out only when nothing is left |
 | `Y` | Chat |
 | `Tab` | The [map](automap.md) and the scores; the scores alone in deathmatch |
 
 Walking, running, crouching and leaning are in [stance](stance.md).
 
-Movement is on `E` `S` `D` `F` so that `A` `Q` `W` on one side of the hand
-and `T` `G` on the other are free; nothing is bound to them. `R` is use.
+Movement is on `E` `S` `D` `F` so that `A` and `W` on one side of the hand
+and `T` `G` on the other are free. `Q` reloads. `R` is use.
 
 `+use` is the use key, bound to `R`. A game may bind another in its own
 settings, as EVERYLOVE gives it `E` (see [dialogue](dialogue.md#the-prototype)).

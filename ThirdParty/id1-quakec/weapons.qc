@@ -760,6 +760,243 @@ local float rand;
 
 };
 
+/*
+===============================================================================
+
+RALEIGH'S GLOCK 23
+
+A .40 compact. Thirteen in a magazine, and one already in the chamber, which
+is not part of any magazine. Three magazines to start: the one in the gun and
+two the same size. An empty magazine is thrown away. Reloading puts in the
+fullest one she is carrying and keeps the emptier ones; a round already
+chambered stays there, and an empty chamber takes one out of the new
+magazine. Nine magazines at most, counting the one in the gun. The baton is
+the axe, and only while she has no round anywhere.
+
+===============================================================================
+*/
+
+float GLOCK_SIZE = 13;
+
+float(float index) Glock_Spare =
+{
+	if (index == 0) return self.glock_s0;
+	if (index == 1) return self.glock_s1;
+	if (index == 2) return self.glock_s2;
+	if (index == 3) return self.glock_s3;
+	if (index == 4) return self.glock_s4;
+	if (index == 5) return self.glock_s5;
+	if (index == 6) return self.glock_s6;
+	return self.glock_s7;
+};
+
+void(float index, float rounds) Glock_SetSpare =
+{
+	if (index == 0) self.glock_s0 = rounds;
+	else if (index == 1) self.glock_s1 = rounds;
+	else if (index == 2) self.glock_s2 = rounds;
+	else if (index == 3) self.glock_s3 = rounds;
+	else if (index == 4) self.glock_s4 = rounds;
+	else if (index == 5) self.glock_s5 = rounds;
+	else if (index == 6) self.glock_s6 = rounds;
+	else self.glock_s7 = rounds;
+};
+
+void(float rounds) Glock_AddSpare =
+{
+	if (rounds < 1)
+		return;
+	if (self.glock_have >= 8)
+		return;
+	Glock_SetSpare (self.glock_have, rounds);
+	self.glock_have = self.glock_have + 1;
+};
+
+void(float index) Glock_RemoveSpare =
+{
+	while (index + 1 < self.glock_have)
+	{
+		Glock_SetSpare (index, Glock_Spare (index + 1));
+		index = index + 1;
+	}
+	self.glock_have = self.glock_have - 1;
+	Glock_SetSpare (self.glock_have, 0);
+};
+
+void() W_SetCurrentAmmo;
+
+/* The number on the ammo counter is what is in the gun: the chamber plus the
+ * magazine in it, never the spares. With no round left anywhere, the baton. */
+void() Glock_Arm =
+{
+	local float gun;
+
+	if (self.glock_chamber < 0)
+		self.glock_chamber = 0;
+	if (self.glock_mag < 0)
+		self.glock_mag = 0;
+	self.ammo_shells = self.glock_chamber + self.glock_mag;
+	self.currentammo = self.ammo_shells;
+	gun = IT_AXE;
+	if (self.glock_chamber > 0 || self.glock_mag > 0 || self.glock_have > 0)
+		gun = IT_SHOTGUN;
+	if (self.weapon == gun)
+		return;
+	self.weapon = gun;
+	W_SetCurrentAmmo ();
+};
+
+void() Glock_Tell =
+{
+	local float i;
+
+	sprint (self, "Glock 23: ");
+	sprint (self, ftos (self.glock_chamber));
+	sprint (self, " in the chamber, ");
+	if (self.glock_mag > 0)
+	{
+		sprint (self, ftos (self.glock_mag));
+		sprint (self, " in the magazine.");
+	}
+	else
+		sprint (self, "no magazine.");
+	if (self.glock_have < 1)
+	{
+		sprint (self, " No spare.\n");
+		return;
+	}
+	sprint (self, " Spares:");
+	i = 0;
+	while (i < self.glock_have)
+	{
+		sprint (self, " ");
+		sprint (self, ftos (Glock_Spare (i)));
+		i = i + 1;
+	}
+	sprint (self, "\n");
+};
+
+/* Duty load: one in the chamber, a full magazine seated, two full spares. */
+void() Glock_Issue =
+{
+	self.glock_ready = 1;
+	self.glock_chamber = 1;
+	self.glock_mag = GLOCK_SIZE;
+	self.glock_have = 0;
+	Glock_AddSpare (GLOCK_SIZE);
+	Glock_AddSpare (GLOCK_SIZE);
+	self.items = self.items - (self.items & (IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN | IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING));
+	self.items = self.items | IT_SHOTGUN | IT_AXE;
+	self.weapon = IT_SHOTGUN;
+	Glock_Arm ();
+	sprint (self, "Glock 23. Three magazines, one in the chamber. Q reloads.\n");
+};
+
+/* Nine full magazines and one in the chamber. Impulse 9. */
+void() Glock_Fill =
+{
+	self.glock_ready = 1;
+	self.glock_chamber = 1;
+	self.glock_mag = GLOCK_SIZE;
+	self.glock_have = 0;
+	while (self.glock_have < 8)
+		Glock_AddSpare (GLOCK_SIZE);
+	self.items = self.items - (self.items & (IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN | IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING));
+	self.items = self.items | IT_SHOTGUN | IT_AXE;
+	self.weapon = IT_SHOTGUN;
+	Glock_Arm ();
+	Glock_Tell ();
+};
+
+/* impulse 13. The fullest spare, and only if it is fuller than what is in
+ * the gun, or the gun has no magazine. */
+void() Glock_Reload =
+{
+	local float i, best, rounds, saved;
+
+	self.impulse = 0;
+	if (self.glock_have < 1)
+	{
+		sprint (self, "No magazine.\n");
+		return;
+	}
+	best = 0;
+	rounds = Glock_Spare (0);
+	i = 1;
+	while (i < self.glock_have)
+	{
+		if (Glock_Spare (i) > rounds)
+		{
+			rounds = Glock_Spare (i);
+			best = i;
+		}
+		i = i + 1;
+	}
+	if (self.glock_mag > 0 && rounds <= self.glock_mag)
+	{
+		sprint (self, "This magazine is the fullest.\n");
+		return;
+	}
+	saved = self.glock_mag;
+	Glock_RemoveSpare (best);
+	if (saved > 0)
+		Glock_AddSpare (saved);
+	self.glock_mag = rounds;
+	if (self.glock_chamber < 1)
+	{
+		self.glock_chamber = 1;
+		self.glock_mag = self.glock_mag - 1;
+	}
+	sound (self, CHAN_WEAPON, "weapons/guncock.wav", 1, ATTN_NORM);
+	Glock_Arm ();
+	Glock_Tell ();
+};
+
+void() player_shot1;
+
+void() Glock_Fire =
+{
+	local vector dir, src, direction;
+
+	if (self.glock_chamber < 1)
+	{
+		sound (self, CHAN_WEAPON, "weapons/tink1.wav", 0.4, ATTN_NORM);
+		self.attack_finished = time + 0.25;
+		if (self.glock_have < 1 && self.glock_mag < 1)
+			Glock_Arm ();
+		return;
+	}
+
+	sound (self, CHAN_WEAPON, "weapons/sgun1.wav", 1, ATTN_NORM);
+	self.punchangle_x = -0.5;
+	self.glock_chamber = 0;
+	if (self.glock_mag > 0)
+	{
+		self.glock_mag = self.glock_mag - 1;
+		self.glock_chamber = 1;
+		if (self.glock_mag == 0)
+			sprint (self, "Empty magazine.\n");
+	}
+	else if (self.glock_have < 1)
+		sprint (self, "Out.\n");
+	else
+		sprint (self, "Reload.\n");
+
+	makevectors (self.v_angle);
+	src = self.origin + v_forward * 10;
+	src_z = self.absmin_z + self.size_z * 0.7;
+	dir = aim (self, 100000);
+	direction = dir + crandom () * 0.01 * v_right + crandom () * 0.01 * v_up;
+	ClearMultiDamage ();
+	traceline (src, src + direction * 2048, FALSE, self);
+	if (trace_fraction != 1.0)
+		TraceAttack (16, direction);
+	ApplyMultiDamage ();
+
+	player_shot1 ();
+	Glock_Arm ();
+	self.attack_finished = time + 0.16;
+};
 
 /*
 ===============================================================================
@@ -778,13 +1015,13 @@ void() W_SetCurrentAmmo =
 	if (self.weapon == IT_AXE)
 	{
 		self.currentammo = 0;
-		self.weaponmodel = "progs/v_axe.mdl";
+		self.weaponmodel = "progs/v_axe.mdl"; /* the baton, until it has its own model */
 		self.weaponframe = 0;
 	}
 	else if (self.weapon == IT_SHOTGUN)
 	{
 		self.currentammo = self.ammo_shells;
-		self.weaponmodel = "progs/v_shot.mdl";
+		self.weaponmodel = "progs/v_shot.mdl"; /* the Glock, until it has its own model */
 		self.weaponframe = 0;
 		self.items = self.items | IT_SHELLS;
 	}
@@ -840,45 +1077,21 @@ void() W_SetCurrentAmmo =
 
 float() W_BestWeapon =
 {
-	local	float	it;
-	
-	it = self.items;
-
-	if(self.ammo_cells >= 1 && (it & IT_LIGHTNING) )
-		return IT_LIGHTNING;
-	else if(self.ammo_nails >= 2 && (it & IT_SUPER_NAILGUN) )
-		return IT_SUPER_NAILGUN;
-	else if(self.ammo_shells >= 2 && (it & IT_SUPER_SHOTGUN) )
-		return IT_SUPER_SHOTGUN;
-	else if(self.ammo_nails >= 1 && (it & IT_NAILGUN) )
-		return IT_NAILGUN;
-	else if(self.ammo_shells >= 1 && (it & IT_SHOTGUN) )
+	if (self.glock_chamber > 0 || self.glock_mag > 0 || self.glock_have > 0)
 		return IT_SHOTGUN;
-		
-/*
-	if(self.ammo_rockets >= 1 && (it & IT_ROCKET_LAUNCHER) )
-		return IT_ROCKET_LAUNCHER;
-	else if(self.ammo_rockets >= 1 && (it & IT_GRENADE_LAUNCHER) )
-		return IT_GRENADE_LAUNCHER;
-
-*/
-
 	return IT_AXE;
 };
 
 float() W_CheckNoAmmo =
 {
+	if (self.weapon == IT_SHOTGUN || self.weapon == IT_AXE)
+		return TRUE;
+
 	if (self.currentammo > 0)
 		return TRUE;
 
-	if (self.weapon == IT_AXE)
-		return TRUE;
-	
 	self.weapon = W_BestWeapon ();
-
 	W_SetCurrentAmmo ();
-	
-// drop the weapon down
 	return FALSE;
 };
 
@@ -924,9 +1137,7 @@ void() W_Attack =
 	}
 	else if (self.weapon == IT_SHOTGUN)
 	{
-		player_shot1 ();
-		W_FireShotgun ();
-		self.attack_finished = time + 0.5;
+		Glock_Fire ();
 	}
 	else if (self.weapon == IT_SUPER_SHOTGUN)
 	{
@@ -970,78 +1181,10 @@ W_ChangeWeapon
 */
 void() W_ChangeWeapon =
 {
-	local	float	it, am, fl;
-	
-	it = self.items;
-	am = 0;
-	
-	if (self.impulse == 1)
-	{
-		fl = IT_AXE;
-	}
-	else if (self.impulse == 2)
-	{
-		fl = IT_SHOTGUN;
-		if (self.ammo_shells < 1)
-			am = 1;
-	}
-	else if (self.impulse == 3)
-	{
-		fl = IT_SUPER_SHOTGUN;
-		if (self.ammo_shells < 2)
-			am = 1;
-	}		
-	else if (self.impulse == 4)
-	{
-		fl = IT_NAILGUN;
-		if (self.ammo_nails < 1)
-			am = 1;
-	}
-	else if (self.impulse == 5)
-	{
-		fl = IT_SUPER_NAILGUN;
-		if (self.ammo_nails < 2)
-			am = 1;
-	}
-	else if (self.impulse == 6)
-	{
-		fl = IT_GRENADE_LAUNCHER;
-		if (self.ammo_rockets < 1)
-			am = 1;
-	}
-	else if (self.impulse == 7)
-	{
-		fl = IT_ROCKET_LAUNCHER;
-		if (self.ammo_rockets < 1)
-			am = 1;
-	}
-	else if (self.impulse == 8)
-	{
-		fl = IT_LIGHTNING;
-		if (self.ammo_cells < 1)
-			am = 1;
-	}
-
+	/* Episode One: the Glock, or the baton when it is empty. Nothing else. */
 	self.impulse = 0;
-	
-	if (!(self.items & fl))
-	{	// don't have the weapon or the ammo
-		sprint (self, "no weapon.\n");
-		return;
-	}
-	
-	if (am)
-	{	// don't have the ammo
-		sprint (self, "not enough ammo.\n");
-		return;
-	}
-
-//
-// set weapon, set ammo
-//
-	self.weapon = fl;		
-	W_SetCurrentAmmo ();
 };
+
 
 /*
 ============
@@ -1053,25 +1196,9 @@ void() CheatCommand =
 	if (deathmatch || coop)
 		return;
 
-	self.ammo_rockets = 100;
-	self.ammo_nails = 200;
-	self.ammo_shells = 100;
-	self.items = self.items | 
-		IT_AXE |
-		IT_SHOTGUN |
-		IT_SUPER_SHOTGUN |
-		IT_NAILGUN |
-		IT_SUPER_NAILGUN |
-		IT_GRENADE_LAUNCHER |
-		IT_ROCKET_LAUNCHER |
-		IT_KEY1 | IT_KEY2;
-
-	self.ammo_cells = 200;
-	self.items = self.items | IT_LIGHTNING;
-
-	self.weapon = IT_ROCKET_LAUNCHER;
+	self.items = self.items | IT_KEY1 | IT_KEY2;
+	Glock_Fill ();
 	self.impulse = 0;
-	W_SetCurrentAmmo ();
 };
 
 /*
@@ -1083,126 +1210,16 @@ Go to the next weapon with ammo
 */
 void() CycleWeaponCommand =
 {
-	local	float	it, am;
-	
-	it = self.items;
 	self.impulse = 0;
-	
-	while (1)
-	{
-		am = 0;
-
-		if (self.weapon == IT_LIGHTNING)
-		{
-			self.weapon = IT_AXE;
-		}
-		else if (self.weapon == IT_AXE)
-		{
-			self.weapon = IT_SHOTGUN;
-			if (self.ammo_shells < 1)
-				am = 1;
-		}
-		else if (self.weapon == IT_SHOTGUN)
-		{
-			self.weapon = IT_SUPER_SHOTGUN;
-			if (self.ammo_shells < 2)
-				am = 1;
-		}		
-		else if (self.weapon == IT_SUPER_SHOTGUN)
-		{
-			self.weapon = IT_NAILGUN;
-			if (self.ammo_nails < 1)
-				am = 1;
-		}
-		else if (self.weapon == IT_NAILGUN)
-		{
-			self.weapon = IT_SUPER_NAILGUN;
-			if (self.ammo_nails < 2)
-				am = 1;
-		}
-		else if (self.weapon == IT_SUPER_NAILGUN)
-		{
-			self.weapon = IT_GRENADE_LAUNCHER;
-			if (self.ammo_rockets < 1)
-				am = 1;
-		}
-		else if (self.weapon == IT_GRENADE_LAUNCHER)
-		{
-			self.weapon = IT_ROCKET_LAUNCHER;
-			if (self.ammo_rockets < 1)
-				am = 1;
-		}
-		else if (self.weapon == IT_ROCKET_LAUNCHER)
-		{
-			self.weapon = IT_LIGHTNING;
-			if (self.ammo_cells < 1)
-				am = 1;
-		}
-	
-		if ( (self.items & self.weapon) && am == 0)
-		{
-			W_SetCurrentAmmo ();
-			return;
-		}
-	}
-
 };
+
 
 /* impulse 12 is the reverse of the stock impulse 10 cycle. */
 void() CycleWeaponReverseCommand =
 {
-	local float it, am;
-
-	it = self.items;
 	self.impulse = 0;
-	while (1)
-	{
-		am = 0;
-		if (self.weapon == IT_AXE)
-		{
-			self.weapon = IT_LIGHTNING;
-			if (self.ammo_cells < 1) am = 1;
-		}
-		else if (self.weapon == IT_LIGHTNING)
-		{
-			self.weapon = IT_ROCKET_LAUNCHER;
-			if (self.ammo_rockets < 1) am = 1;
-		}
-		else if (self.weapon == IT_ROCKET_LAUNCHER)
-		{
-			self.weapon = IT_GRENADE_LAUNCHER;
-			if (self.ammo_rockets < 1) am = 1;
-		}
-		else if (self.weapon == IT_GRENADE_LAUNCHER)
-		{
-			self.weapon = IT_SUPER_NAILGUN;
-			if (self.ammo_nails < 2) am = 1;
-		}
-		else if (self.weapon == IT_SUPER_NAILGUN)
-		{
-			self.weapon = IT_NAILGUN;
-			if (self.ammo_nails < 1) am = 1;
-		}
-		else if (self.weapon == IT_NAILGUN)
-		{
-			self.weapon = IT_SUPER_SHOTGUN;
-			if (self.ammo_shells < 2) am = 1;
-		}
-		else if (self.weapon == IT_SUPER_SHOTGUN)
-		{
-			self.weapon = IT_SHOTGUN;
-			if (self.ammo_shells < 1) am = 1;
-		}
-		else
-			self.weapon = IT_AXE;
-
-		if ((it & self.weapon) && am == 0)
-		{
-			W_SetCurrentAmmo ();
-			return;
-		}
-	}
 };
+
 
 /*
 ============
@@ -1261,13 +1278,29 @@ Called every frame so impulse events can be handled as well as possible
 */
 void() W_WeaponFrame =
 {
+	local float pressed;
+
+	/* One pull, one shot. Held fire does not keep cycling the Glock. */
+	pressed = self.button0 && !self.glock_held;
+	self.glock_held = self.button0;
+
+	if (self.impulse == 13)
+		Glock_Reload ();
+
 	if (time < self.attack_finished)
 		return;
 
 	ImpulseCommands ();
-	
-// check for attack
-	if (self.button0)
+
+	if (self.weapon == IT_SHOTGUN)
+	{
+		if (pressed)
+		{
+			SuperDamageSound ();
+			W_Attack ();
+		}
+	}
+	else if (self.button0)
 	{
 		SuperDamageSound ();
 		W_Attack ();

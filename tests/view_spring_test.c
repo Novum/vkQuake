@@ -252,6 +252,7 @@ int main (void)
 			{VIEW_WEAPON_HEAVY, 7, 3, 1.5f, 3},
 			{VIEW_WEAPON_SHOTGUN, 30, 9, 6, 12},
 			{VIEW_WEAPON_SUPER_SHOTGUN, 55, 14, 11, 22},
+			{VIEW_WEAPON_PISTOL, 4, 1.6f, 1.2f, 1.5f},
 		};
 		for (unsigned i = 0; i < sizeof (expected) / sizeof (expected[0]); ++i)
 		{
