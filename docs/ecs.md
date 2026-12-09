@@ -102,7 +102,7 @@ an entity that does not have the component pays nothing for it, and a system
 can ask for the entities that have it.
 
 ```
-float(string name, string layout) ecs_component = #0;
+float(string name, string layout, string fields) ecs_component = #0;
 void(entity e, float component) ecs_add = #0;
 void(entity e, float component) ecs_remove = #0;
 float(entity e, float component) ecs_has = #0;
@@ -112,20 +112,28 @@ vector(entity e, float component, float word) ecs_get_v = #0;
 void(entity e, float component, float word, float value) ecs_set_f = #0;
 void(entity e, float component, float word, entity value) ecs_set_e = #0;
 void(entity e, float component, float word, vector value) ecs_set_v = #0;
+string(entity e, float component, float word) ecs_get_s = #0;
+void(entity e, float component, float word, string value) ecs_set_s = #0;
 ```
 
 `ecs_component` declares a component and returns the number the other
 builtins know it by. The layout has a letter for each field: `f` for a float,
-`v` for a vector, `e` for an entity; an empty layout is a tag, which an
-entity has or has not. Up to 32 components of up to 32 fields each can be
-declared. Declaring a name again with the same layout returns the same
-number; with another layout, or with the name of one of the engine's
-components, it is an error. [QuiverScript](quiverscript.md) writes these
+`v` for a vector, `e` for an entity, `s` for a string; an empty layout is a
+tag, which an entity has or has not. The third argument, which may be left
+out, names the fields, divided by spaces, a name for each letter: the engine
+needs the names only to give an entity the component from a map's node
+document ([below](#the-node-components)). Up to 32 components of up to 32
+fields each can be declared, besides the engine's node components. Declaring
+a name again with the same layout returns the same number; with another
+layout, or with the name of one of the engine's own components, it is an
+error. [QuiverScript](quiverscript.md) writes these
 calls for a script's `component` declarations, and field access as
 `e->Name.field`.
 
 A field is named by the number of 32-bit words before it in the component:
-one for each float or entity, three for each vector. `ecs_add` gives an
+one for each float, entity or string, three for each vector. A string field
+holds a string as an entity's string field does: give it one that lasts (a
+literal, or one game code keeps), not a temporary one. `ecs_add` gives an
 entity the component with every field zero, and does nothing to one that has
 it; the world entity cannot have components. Reading or writing a field of a
 component the entity does not have is a program error that names the entity
@@ -136,8 +144,9 @@ starts with none.
 A saved game carries the components. They are written in its extended block
 as one line for each component on each entity,
 `ecs.c <entity> <component> "<layout>" <values>`, with floats in enough
-digits to read back exactly and entities by number, and put back when the
-game is loaded. An engine without this ignores the lines. If the game code
+digits to read back exactly, entities by number and strings in quotes (their
+first 255 characters, a double quote in one written as a single quote), and
+put back when the game is loaded. An engine without this ignores the lines. If the game code
 has changed since the save, so that a component is gone or has other fields,
 that component's lines are left out with a warning. A component's number is
 a QuakeC global like any other and is saved with the rest.
@@ -146,8 +155,9 @@ A component game code marks with `persist_component` (`persist component` in
 QuiverScript) stays on a player through a level change: see
 [Between levels](quiverscript.md#between-levels).
 
-`ecs_components` in the console lists the components game code has declared,
-with their layouts and how many entities have each, and the engine's;
+`ecs_components` in the console lists the components game code has declared
+and the node components, with their layouts, how many entities have each and
+their fields' names, and the engine's;
 `ecs_components <entity number>` prints the components one entity has, with
 their values.
 
@@ -171,6 +181,52 @@ second: an entity that has it is a body of particles and joints that falls
 down. See [physics](physics.md#on-the-server). `ExactBox` is the third: an
 entity that has it is moved as the box it is, of whatever size. See
 [stance](stance.md#for-game-code).
+
+## The node components
+
+The components a map's node document gives its entities
+(`maps/<map>.nodes.json`, [node_integration.md](node_integration.md)) are
+components of this same kind: the engine declares them as game code declares
+its own, with `ecs_component`'s layouts, after game code has said what it
+has, so that game code's components keep the numbers they had before these
+existed. They are in the same table, kept in the same world, listed by
+`ecs_components`, saved and loaded with a game as game code's are, and a
+system asks for them by name. One table, `Quake/node_components.h`, says what
+they are for the engine and for the QuiverScript compiler.
+
+| Component | Layout | Fields | From the node file |
+| --- | --- | --- | --- |
+| `NodeTransform` | `vvf` | `origin`, `angles`, `scale` | Transform: where the node was placed. The entity's own `origin` and `angles` are where it is now |
+| `NodeInteractable` | `ssf` | `kind`, `prompt`, `strength` | Interactable |
+| `NodeJoint` | `fvvfffff` | `joint` (0 revolute, 1 prismatic, 2 fixed), `axis`, `anchor`, `lower`, `upper`, `limited`, `mass`, `damping` | PhysicsJoint (`limits` are `lower` and `upper`, `enableLimit` is `limited`) |
+| `NodeModel` | `svv` | `path`, `mins`, `maxs` | Model |
+| `NodeGeometry` | `s` | `ref` | Geometry |
+| `NodeBody` | `ffvvvv` | `body`, `state` (0 waiting, 1 bound, 2 failed), `pivot`, `axis`, `mins`, `maxs` | none: the engine's record of the Box3D body made for the entity |
+
+The names begin with `Node` because a component's name is a global variable
+of the compiled game code: `Model` would be a near miss of the standard
+`model` field, and a game may well have a `Transform` of its own. In the
+editor and the node file they keep their short names.
+
+Any entity that has a `NodeInteractable` and a `NodeJoint` is grabbable,
+whoever gave them to it: the first time the engine sees one with both (at
+spawn, for a node, or on the next tick, for one game code gives them to) it
+adds a `NodeBody` that says where the pivot and axis are in the world and
+what box the body is, and makes the Box3D body and joint when there is a
+Box3D world. The grab (`sv_grab.c`) asks the ECS for the entities with all
+three, then casts a ray at each body. The joint is made from the
+`NodeJoint` as it is then; changing it later changes nothing until the
+entity loses its `NodeBody` (`ecs_remove`), when it is described and made
+again. A saved game keeps the components and not the bodies: after a load,
+the `NodeBody` that says `bound` finds no body and the body is made again
+where the entity is.
+
+Game code reads and writes them as its own components; a QuiverScript
+script names them without declaring them (see
+[QuiverScript](quiverscript.md#the-engines-node-components)). Other QuakeC
+declares them with the layouts above, which returns their numbers:
+`NodeJoint = ecs_component("NodeJoint", "fvvfffff");`. The engine's
+`NodeBody` is for reading.
 
 ## Compatibility bindings
 

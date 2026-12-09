@@ -7,8 +7,9 @@ and a PhysicsJoint) live in `maps/<mapname>.nodes.json`. The format is below.
 
 | Place | What it does |
 | --- | --- |
-| `SV_SpawnServer` (`sv_main.c`), after `ED_LoadFromFile` | `if (!restoring) SV_NodeLoader_TryLoadMap ();` reads `maps/<mapname>.nodes.json` and spawns the `node_entity` entities |
-| `SV_Box3D_Tick` (`sv_box3d.c`) | `SV_NodeLoader_Bind ()` gives grabbable nodes their Box3D body and joint (hinge, slider or weld) once the world exists; the use key then grabs them (`sv_grab.c`) |
+| `SV_SpawnServer` (`sv_main.c`), after `ED_LoadFromFile` | `if (!restoring) SV_NodeLoader_TryLoadMap ();` reads `maps/<mapname>.nodes.json`, spawns the `node_entity` entities and gives each its node components in the server's ECS |
+| `SV_ECS_ProgsLoaded` (`sv_ecs.c`) | declares the node components (`node_components.h`) after game code's own, every time game code is loaded |
+| `SV_Box3D_Tick` (`sv_box3d.c`) | `SV_NodeLoader_Bind ()` gives every entity with a `NodeInteractable` and a `NodeJoint` its `NodeBody` and its Box3D body and joint (hinge, slider or weld) once the world exists; the use key then grabs them (`sv_grab.c`) |
 | `Editor_Init` (`editor.c`) | `EditorNodeUI_Init ()` makes the editor's one shared node document (`editor_node_ui.c`) and gives it to the inspector |
 | `Editor_ResetDocument`, `Editor_ResetSectorDocument` | opening or creating a map reads `maps/<name>.nodes.json` into the shared document, and clears it on a map change |
 | `Editor_Save` | `editor_save` writes the nodes beside the map when there are any or they changed; a file that could not be read is never overwritten |
@@ -231,6 +232,24 @@ with one). `editor_node_template.c` is the pure part (placing, writing,
 names; tested by `editor_node_template_test`); `editor.c` lists, reads and
 writes the files.
 
+## On the server: components in the ECS
+
+The node components are not a model of their own on the server. Each node's
+entity has them as components of the server's ECS, the same kind a
+QuiverScript script declares: `NodeTransform`, `NodeInteractable`,
+`NodeJoint`, `NodeModel` and `NodeGeometry`, with the values of the file, and
+the engine's `NodeBody` for a grabbable one. Scripts see them by name in
+`with`, `without` and `ecs_has` and read and write their fields; a saved game
+keeps them. The layouts, the names and how a body is made are in
+[ecs.md](ecs.md#the-node-components); a script's view of them in
+[quiverscript.md](quiverscript.md#the-engines-node-components).
+`ecs_components <entity>` in the console lists what one entity has.
+
+Nothing of the document is kept once the entities are made: what a node is,
+is on its entity. A loaded game has its entities and their components from
+the save, not from the file, so a node file changed since the game was saved
+changes nothing in it.
+
 ## The node file (`maps/<mapname>.nodes.json`)
 
 Version 2 of the format. Every key but a component's `"type"` may be left out
@@ -268,11 +287,14 @@ loading.
 
 ## Joint types and the grab
 
-The grab (`sv_grab.c`, use key held, look moving) finds any node entity
-with an Interactable and a PhysicsJoint, and the joint's type decides what it
-does (the pure part is `sv_grab_joint.c`). The loader (`sv_node_loader.c`)
-keeps each body's type, pivot and axis, and `SV_NodeLoader_Joint` gives them
-to the grab at find time.
+The grab (`sv_grab.c`, use key held, look moving) asks the ECS for the
+entities with a `NodeInteractable`, a `NodeJoint` and a `NodeBody`, casts the
+look's ray at each one's body, and takes the nearest within reach; the
+joint's type decides what it does (the pure part is `sv_grab_joint.c`). Any
+entity with those components is grabbable, a node of the map or one game
+code gave them to. `SV_NodeLoader_Joint` reads the type from the `NodeJoint`
+and the pivot and axis from the `NodeBody`. `grab_probe x y z pitch yaw` in
+the console says what an eye there, looking that way, would take hold of.
 
 | `joint` | Box3D | Axis | Limits | Grab applies |
 | --- | --- | --- | --- | --- |

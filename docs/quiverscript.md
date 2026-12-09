@@ -70,8 +70,9 @@ system spin(entity e, float t) with Spin without Frozen {
 }
 ```
 
-Fields are `float`, `bool`, `vector` or `entity`; there are no string
-fields. `e->Name.field` reads a field and, at the start of a statement,
+Fields are `float`, `bool`, `vector`, `entity` or `string`. A string field
+holds a string as an entity's string field does: a literal, or a string that
+lasts, not a temporary one such as `ftos` returns. `e->Name.field` reads a field and, at the start of a statement,
 assigns one, with `=`, `+=`, `-=`, `*=` or `/=`. A vector field's parts are
 `field_x`, `field_y` and `field_z`, as for a vector variable. The entity
 before `->` is a single name (`e`, `self`, `other`), so for
@@ -89,6 +90,42 @@ the component's number), so it must not be the name of anything else there:
 game code, and cannot be a component's or a system's name. Components are
 saved with the game. How they are stored and what they cost is in
 [Entity-component system](ecs.md).
+
+### The engine's node components
+
+The components a map's node document gives its entities are known to every
+script by name, without being declared: `NodeTransform`, `NodeInteractable`,
+`NodeJoint`, `NodeModel`, `NodeGeometry` and `NodeBody`. Their fields are in
+[ecs.md](ecs.md#the-node-components). A script uses them as its own, in
+`with` and `without`, `ecs_has`, `ecs_add` and `e->NodeJoint.axis`:
+
+```c
+component Creak { float swung; }
+
+// Every grabbable node of the map that has been given its body: how far it
+// has turned from where it was placed.
+system creak(entity e, float t) with NodeInteractable, NodeJoint, NodeBody, NodeTransform {
+    if (e->NodeBody.state != 1) { return; }
+    if (!ecs_has(e, Creak)) { ecs_add(e, Creak); }
+    e->Creak.swung = vlen(e.angles - e->NodeTransform.angles);
+}
+
+// A crate the map does not have, made grabbable by its components alone:
+// it slides along x.
+void quiver_map_start() {
+    entity crate = spawn();
+    setorigin(crate, '512 0 64');
+    ecs_add(crate, NodeInteractable);
+    crate->NodeInteractable.kind = "grab";
+    ecs_add(crate, NodeJoint);
+    crate->NodeJoint.joint = 1;
+    crate->NodeJoint.axis = '1 0 0';
+}
+```
+
+Declaring one of them is an error. They
+do not count towards the 32 components a script may declare. The example is
+`Misc/scripts/node_components.qs`.
 
 The ripple example is `Misc/scripts/ecs_ripple.qs`: one system, given every
 ripple marker of the stress levels. It receives the actual authoritative
