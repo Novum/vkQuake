@@ -70,6 +70,15 @@ static struct
 	double			   tick_ms, total_ms;
 } sv_b3 = {.map = -1, .game_props = -1};
 
+/* How far angle a is from angle b, in degrees, the short way round. */
+static float SV_Box3D_AngleDelta (float a, float b)
+{
+	float d = fmodf (a - b, 360.0f);
+	if (d > 180) d -= 360;
+	else if (d < -180) d += 360;
+	return d;
+}
+
 static void SV_Box3D_Forget (int e)
 {
 	sv_box3d_entity_t *of = &sv_b3.of[e];
@@ -308,20 +317,34 @@ void SV_Box3D_Tick (double frametime)
 		sv_b3.gravity = sv_gravity.value;
 		PhysB3_SetGravity (sv_b3.world, sv_b3.gravity);
 	}
-	/* Grab hook bound to the use key (button1). */
+	/* Grab hook bound to the use key (button1). The look moved since the
+	 * last tick, in degrees, is what moves what is held: x to the right, y
+	 * down, as Quake's pitch goes. */
 	if (svs.maxclients > 0)
 	{
+		static vec3_t last_look;
+		static qboolean looked;
 		client_t *cl = &svs.clients[0];
 		edict_t *player = cl->edict;
-		qboolean use_held = player && player->v.button1;
+		qboolean use_held = cl->active && player && !player->free && player->v.button1;
 		if (use_held)
 		{
-			vec2_t mouse = {0, 0}; /* real mouse delta would come from cmd */
-			SV_Grab_Update (&cl->cmd, player->v.origin, player->v.angles, mouse, seconds);
+			vec2_t mouse = {0, 0};
+			if (looked)
+			{
+				mouse[0] = -SV_Box3D_AngleDelta (player->v.v_angle[YAW], last_look[YAW]);
+				mouse[1] = SV_Box3D_AngleDelta (player->v.v_angle[PITCH], last_look[PITCH]);
+			}
+			VectorCopy (player->v.v_angle, last_look);
+			looked = true;
+			vec3_t eye;
+			VectorAdd (player->v.origin, player->v.view_ofs, eye);
+			SV_Grab_Update (&cl->cmd, eye, player->v.v_angle, mouse, seconds);
 			SV_Grab_ApplyTorque (sv_b3.world);
 		}
 		else
 		{
+			looked = false;
 			SV_Grab_Clear ();
 		}
 	}
