@@ -30,6 +30,10 @@ void	 SV_NodeLoader_DriveBrushes (void);
  * unused). False for any other entity. */
 qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis);
 
+/* A node with a joint. `*stops` is its Stop Player option: walking into it
+ * stops the player. False, and `*stops` untouched, if `ent` is not one. */
+qboolean SV_NodeLoader_StopPlayer (const edict_t *ent, qboolean *stops);
+
 /* How far an interactable's prompt is drawn, in units. */
 #define SV_NODE_PROMPT_REACH 1024.0f
 #define SV_NODE_PROMPTS		 16

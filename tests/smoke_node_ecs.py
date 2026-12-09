@@ -204,7 +204,7 @@ def run(args, work):
         server.command('map nodes', r'NodeLoader: 4 nodes')
         time.sleep(1.5)
         kinds, ran = sample(server)
-        expected = {'NodeTransform': ('vvf', 4), 'NodeInteractable': ('ssf', 3), 'NodeJoint': ('fvvfffff', 4), 'NodeModel': ('svv', 2),
+        expected = {'NodeTransform': ('vvf', 4), 'NodeInteractable': ('ssf', 3), 'NodeJoint': ('fvvffffff', 4), 'NodeModel': ('svv', 2),
                     'NodeGeometry': ('s', 0), 'NodeBody': ('ffvvvv', 3)}
         check(all(kinds.get(k) == v for k, v in expected.items()), f'node components: {kinds}')
         check(ran.get('jointed') == 3 and ran.get('loose') == 1, f'systems over node components: {ran}')

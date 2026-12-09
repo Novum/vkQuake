@@ -38,7 +38,7 @@
 /* The structures are the components' words. */
 _Static_assert (sizeof (node_transform_t) == 7 * 4, "NodeTransform is vvf");
 _Static_assert (sizeof (node_interactable_t) == 3 * 4, "NodeInteractable is ssf");
-_Static_assert (sizeof (node_joint_t) == 12 * 4, "NodeJoint is fvvfffff");
+_Static_assert (sizeof (node_joint_t) == 13 * 4, "NodeJoint is fvvffffff");
 _Static_assert (sizeof (node_model_t) == 7 * 4, "NodeModel is svv");
 _Static_assert (sizeof (node_geometry_t) == 1 * 4, "NodeGeometry is s");
 _Static_assert (sizeof (node_body_t) == 14 * 4, "NodeBody is ffvvvv");
@@ -229,6 +229,7 @@ static void SV_NodeLoader_GiveComponents (edict_t *ent, const editor_node_t *nod
 			to->limited = from->enable_limit ? 1 : 0;
 			to->mass = from->mass;
 			to->damping = from->damping;
+			to->stop = from->stop_player ? 1 : 0;
 			break;
 		}
 		case EDITOR_COMP_MODEL:
@@ -661,6 +662,17 @@ qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec
 	*type = (int)joint->joint == NODE_JOINT_PRISMATIC ? EDITOR_JOINT_PRISMATIC : (int)joint->joint == NODE_JOINT_FIXED ? EDITOR_JOINT_FIXED : EDITOR_JOINT_REVOLUTE;
 	VectorCopy (b->pivot, pivot);
 	VectorCopy (b->axis, axis);
+	return true;
+}
+
+/* A node with a joint is a physics object. `*stops` is its Stop Player flag
+ * (non-zero on the joint). False if `ent` is not one. */
+qboolean SV_NodeLoader_StopPlayer (const edict_t *ent, qboolean *stops)
+{
+	if (!ent || ent->free || !stops || !sv.qcvm.ecs_world) return false;
+	const node_joint_t *joint = SV_NodeLoader_Of ((uint32_t)NUM_FOR_EDICT ((edict_t *)ent), NODE_COMP_JOINT);
+	if (!joint) return false;
+	*stops = joint->stop != 0;
 	return true;
 }
 

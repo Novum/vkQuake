@@ -1665,6 +1665,7 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 
 	init = false;
 	ent->nocollision = false;
+	ent->stop_player = false;
 
 	// clear it
 	if (ent != qcvm->edicts) // hack, this way never clear edict 0 = world
@@ -1760,6 +1761,8 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 			}
 			else if (!strcmp (keyname, "collision") && qcvm == &sv.qcvm)
 				ent->nocollision = !strcmp (com_token, "0");
+			else if (!strcmp (keyname, "stop_player") && qcvm == &sv.qcvm)
+				ent->stop_player = atof (com_token) != 0;
 			else if (!strcmp (keyname, "automap") || !strcmp (keyname, "automap_color"))
 				; /* for the map's compiled static models only */
 			// johnfitz -- HACK -- suppress error becuase fog/sky/alpha fields might not be mentioned in defs.qc

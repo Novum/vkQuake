@@ -118,6 +118,7 @@ static bool sector_prop_export(const editor_sector_map_t *map,size_t sector,cons
         snprintf(text,sizeof(text),"%.17g %.17g %.17g",sec->prop_velocity[0],sec->prop_velocity[1],sec->prop_velocity[2]);
         if(!EditorMap_SetProperty(&tmp.entities[entity_index],"velocity",text))goto done;
     }
+    if(sec->prop_stop_player&&!EditorMap_SetProperty(&tmp.entities[entity_index],"stop_player","1"))goto done;
     if(!sector_prop_planes(map,sector,mesh,&planes,&nplanes)||!sector_prop_box(&box,mesh->mins,mesh->maxs)||!sector_clip_append(&cells,&box))goto done;
     for(size_t p=0;p<nplanes;++p){size_t count=cells.n;
         for(size_t i=0;i<count;++i){if(++work>SECTOR_CLIP_WORK_LIMIT)goto done;

@@ -45,6 +45,9 @@ typedef struct
 #define MOVE_NORMAL		0
 #define MOVE_NOMONSTERS 1
 #define MOVE_MISSILE	2
+/* A walking player's move: a door or a loose body does not stop it, unless
+ * that object's Stop Player option is on. A floor still does. Not a shot. */
+#define MOVE_YIELD 4
 
 #define MOVE_HITALLCONTENTS (1 << 9)
 

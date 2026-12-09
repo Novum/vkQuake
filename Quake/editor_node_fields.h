@@ -19,6 +19,9 @@
  *   joint.enable_limit    1 | 0 (yes/no, true/false, on/off)
  *   joint.mass            kg >= 0 (0: the server's default)
  *   joint.damping         >= 0 (0: the server's default)
+ *   joint.stop_player     1 | 0. Off (the default): walking into it pushes it.
+ *                         On: it stops the player. A fixed joint cannot move,
+ *                         so off lets the player walk through.
  *   model.path            a model path, or nothing
  *   model.mins, model.maxs  x y z; mins <= maxs on each axis unless the other
  *                         is unsaid (all zero)

@@ -182,6 +182,7 @@ bool EditorSector_Clone(editor_sector_map_t *dest, const editor_sector_map_t *sr
             const editor_sector_t *a = &src->sectors[s]; editor_sector_t *b = &next.sectors[s];
             b->prop_type = a->prop_type;
             b->prop_no_collision = a->prop_no_collision;
+            b->prop_stop_player = a->prop_stop_player;
             memcpy(b->prop_velocity,a->prop_velocity,sizeof(b->prop_velocity));
             memcpy(b->ref,a->ref,sizeof(b->ref));
             if (a->num_faces > SECTOR_MAX_FACES || (a->num_faces && !a->faces)) goto bad;
@@ -454,6 +455,8 @@ bool EditorSector_Validate(const editor_sector_map_t *m,char *error,size_t error
             return fail(error,error_size,"Sector %zu has an invalid prop type",s);
         if(sec->prop_no_collision&&sec->prop_type!=EDITOR_SECTOR_PROP_STATIC)
             return fail(error,error_size,"Sector %zu collision setting requires a static prop",s);
+        if(sec->prop_stop_player&&sec->prop_type!=EDITOR_SECTOR_PROP_MOVABLE)
+            return fail(error,error_size,"Sector %zu Stop Player requires a movable prop",s);
         if(sec->ref[0]){
             if(sec->prop_type==EDITOR_SECTOR_WORLD)return fail(error,error_size,"Sector %zu names a brush but is a world room",s);
             if(!ref_word(sec->ref))return fail(error,error_size,"Sector %zu has an invalid brush name",s);
@@ -878,6 +881,7 @@ bool EditorSector_SetPropType(editor_sector_map_t *map,size_t sector,editor_sect
     }
     free(shared);free(remap);next.sectors[sector].prop_type=type;
     if(type!=EDITOR_SECTOR_PROP_STATIC)next.sectors[sector].prop_no_collision=false;
+    if(type!=EDITOR_SECTOR_PROP_MOVABLE)next.sectors[sector].prop_stop_player=false;
     if(type==EDITOR_SECTOR_WORLD)next.sectors[sector].ref[0]=0;
     if(!EditorSector_Validate(&next,error,error_size)){EditorSector_Free(&next);return false;}
     EditorSector_Free(map);*map=next;return true;
@@ -888,6 +892,13 @@ bool EditorSector_SetPropCollisionEnabled(editor_sector_map_t *map,size_t sector
     if(sector>=map->num_sectors||map->sectors[sector].prop_type!=EDITOR_SECTOR_PROP_STATIC)
         return fail(error,error_size,"Collision setting requires a static prop");
     map->sectors[sector].prop_no_collision=!enabled;return true;
+}
+bool EditorSector_SetPropStopPlayer(editor_sector_map_t *map,size_t sector,bool enabled,char *error,size_t error_size)
+{
+    if(!map||!EditorSector_Validate(map,error,error_size))return false;
+    if(sector>=map->num_sectors||map->sectors[sector].prop_type!=EDITOR_SECTOR_PROP_MOVABLE)
+        return fail(error,error_size,"Stop Player requires a movable prop");
+    map->sectors[sector].prop_stop_player=enabled;return true;
 }
 bool EditorSector_SetPropVelocity(editor_sector_map_t *map,size_t sector,const double velocity[3],char *error,size_t error_size)
 {
@@ -988,7 +999,7 @@ bool EditorSector_DuplicateProp(editor_sector_map_t *map,size_t sector,const dou
     if(!grown)goto memory;
     next.sectors=grown;size_t added=next.num_sectors++;
     editor_sector_t *dest=&next.sectors[added];memset(dest,0,sizeof(*dest));
-    dest->prop_type=source->prop_type;dest->prop_no_collision=source->prop_no_collision;memcpy(dest->prop_velocity,source->prop_velocity,sizeof(dest->prop_velocity));
+    dest->prop_type=source->prop_type;dest->prop_no_collision=source->prop_no_collision;dest->prop_stop_player=source->prop_stop_player;memcpy(dest->prop_velocity,source->prop_velocity,sizeof(dest->prop_velocity));
     dest->faces=calloc(source->num_faces,sizeof(*dest->faces));if(!dest->faces)goto memory;
     dest->num_faces=source->num_faces;
     for(size_t f=0;f<source->num_faces;++f){const editor_sector_face_t *old=&source->faces[f];editor_sector_face_t *face=&dest->faces[f];
@@ -1072,6 +1083,7 @@ static bool triangulate_marked_faces(editor_sector_map_t *map,const bool *marked
         replacement[s].num_faces=counts[s];
         replacement[s].prop_type=sector->prop_type;
         replacement[s].prop_no_collision=sector->prop_no_collision;
+        replacement[s].prop_stop_player=sector->prop_stop_player;
         memcpy(replacement[s].prop_velocity,sector->prop_velocity,sizeof(replacement[s].prop_velocity));
         memcpy(replacement[s].ref,sector->ref,sizeof(replacement[s].ref));
         size_t next_group=0;
@@ -1513,6 +1525,10 @@ bool EditorSector_Serialize(const editor_sector_map_t *map,char **out,size_t *le
     for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_no_collision){has_no_collision=true;break;}
     if(has_no_collision){if(!appendf(&b,"SECTOR_COLLISION\n"))goto bad;
         for(size_t s=0;s<map->num_sectors;++s)if(!appendf(&b,"%d\n",map->sectors[s].prop_no_collision?0:1))goto bad;}
+    bool has_stop=false;
+    for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].prop_stop_player){has_stop=true;break;}
+    if(has_stop){if(!appendf(&b,"SECTOR_STOP\n"))goto bad;
+        for(size_t s=0;s<map->num_sectors;++s)if(!appendf(&b,"%d\n",map->sectors[s].prop_stop_player?1:0))goto bad;}
     bool has_refs=false;
     for(size_t s=0;s<map->num_sectors;++s)if(map->sectors[s].ref[0]){has_refs=true;break;}
     if(has_refs){if(!appendf(&b,"SECTOR_REFS\n"))goto bad;
@@ -1638,6 +1654,13 @@ bool EditorSector_Parse(editor_sector_map_t *map,const char *text,size_t length,
         for(size_t s=0;s<next.num_sectors;++s){size_t enabled;
             if(!tok_size(&r,&enabled,false)||enabled>1)goto malformed;
             next.sectors[s].prop_no_collision=!enabled;
+        }
+        if(!token(&r,section,sizeof(section)))goto malformed;
+    }
+    if(!strcmp(section,"SECTOR_STOP")){
+        for(size_t s=0;s<next.num_sectors;++s){size_t stops;
+            if(!tok_size(&r,&stops,false)||stops>1)goto malformed;
+            next.sectors[s].prop_stop_player=stops!=0;
         }
         if(!token(&r,section,sizeof(section)))goto malformed;
     }

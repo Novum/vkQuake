@@ -442,6 +442,74 @@ qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, con
 	return true;
 }
 
+/* Which way the player means to go, and how fast. The keys, not the velocity:
+ * walked into something that stops them, they are going hardly at all. */
+static qboolean SV_Box3D_Wish (edict_t *pusher, edict_t *thing, vec3_t way, float *speed)
+{
+	const int n = NUM_FOR_EDICT (pusher);
+	if (n < 1 || n > svs.maxclients) return false;
+	client_t *client = &svs.clients[n - 1];
+	vec3_t	  forward, right, up;
+	AngleVectors (pusher->v.angles, forward, right, up);
+	for (int k = 0; k < 2; ++k)
+		way[k] = forward[k] * client->cmd.forwardmove + right[k] * client->cmd.sidemove;
+	way[2] = 0;
+	*speed = VectorNormalize (way);
+	const float pace = SV_Stance_MaxSpeed (client);
+	*speed = q_min (*speed, sv_maxspeed.value);
+	if (pace > 0) *speed = q_min (*speed, pace);
+	if (*speed <= 1) return false;
+	/* Only into it: from the player's middle toward the thing's. */
+	const vec3_t towards = {(thing->v.absmin[0] + thing->v.absmax[0]) * 0.5f - pusher->v.origin[0], (thing->v.absmin[1] + thing->v.absmax[1]) * 0.5f - pusher->v.origin[1], 0};
+	return DotProduct (way, towards) > 0;
+}
+
+/* One shove of a body a player has walked into, at most once a tick. `at` is
+ * the contact, or NULL to push in front of the player. The point is kept no
+ * higher than the player's middle or the thing's, so a crate slides instead
+ * of tipping. */
+static void SV_Box3D_Shove (edict_t *pusher, edict_t *thing, edict_t *body_ent, physb3_body_t body, const vec3_t at)
+{
+	vec3_t way;
+	float  speed;
+	if (!SV_Box3D_Wish (pusher, thing, way, &speed)) return;
+	const float mass = PhysB3_Mass (sv_b3.world, body);
+	if (!(mass > 0)) return;
+	/* Once a tick for this player and this body: a walk traces it several times. */
+	static struct
+	{
+		int	   player, body;
+		double time;
+	} walked[8];
+	static int walked_n;
+	const int  player = NUM_FOR_EDICT (pusher);
+	const int  which = NUM_FOR_EDICT (body_ent);
+	if (walked_n && walked[0].time != qcvm->time) walked_n = 0;
+	for (int i = 0; i < walked_n; ++i)
+		if (walked[i].player == player && walked[i].body == which) return;
+	if (walked_n < (int)(sizeof (walked) / sizeof (walked[0])))
+	{
+		walked[walked_n].player = player;
+		walked[walked_n].body = which;
+		walked[walked_n].time = qcvm->time;
+		++walked_n;
+	}
+	/* As fast as half the pusher's pace, a heavy thing slower. */
+	float want = q_min (speed * 0.5f, 200.0f);
+	if (sv_box3d_push.value > 0 && mass > sv_box3d_push.value) want *= sv_box3d_push.value / mass;
+	vec3_t point;
+	if (at) VectorCopy (at, point);
+	else VectorMA (pusher->v.origin, pusher->v.maxs[0] + 1, way, point);
+	point[2] = q_max (thing->v.absmin[2] + 1, q_min (pusher->v.origin[2], (thing->v.absmin[2] + thing->v.absmax[2]) * 0.5f));
+	vec3_t going;
+	PhysB3_PointVelocity (sv_b3.world, body, point, going);
+	const float now = DotProduct (going, way);
+	if (now >= want) return;
+	vec3_t impulse;
+	VectorScale (way, mass * (want - now), impulse);
+	PhysB3_Push (sv_b3.world, body, point, impulse);
+}
+
 void SV_Box3D_Touch (edict_t *pusher, edict_t *thing)
 {
 	if (!sv_b3.world || qcvm != &sv.qcvm || pusher->v.movetype != MOVETYPE_WALK) return;
@@ -449,42 +517,36 @@ void SV_Box3D_Touch (edict_t *pusher, edict_t *thing)
 	if (e >= sv_b3.room || sv_b3.of[e].kind != SV_B3_LOOSE) return;
 	/* Standing on it is not pushing it. */
 	if (pusher->v.absmin[2] >= thing->v.absmax[2] - 1) return;
-	/* Which way the player means to go, and how fast: walked up against the
-	 * thing, it is stopped each tick and is going hardly at all. */
-	const int n = NUM_FOR_EDICT (pusher);
-	if (n < 1 || n > svs.maxclients) return;
-	client_t *client = &svs.clients[n - 1];
-	vec3_t	  forward, right, up, way;
-	AngleVectors (pusher->v.angles, forward, right, up);
-	for (int k = 0; k < 2; ++k)
-		way[k] = forward[k] * client->cmd.forwardmove + right[k] * client->cmd.sidemove;
-	way[2] = 0;
-	float		speed = VectorNormalize (way);
-	const float pace = SV_Stance_MaxSpeed (client);
-	speed = q_min (speed, sv_maxspeed.value);
-	if (pace > 0) speed = q_min (speed, pace);
-	if (speed <= 1) return;
-	/* Only into it: from the player's middle toward the thing's. */
-	const vec3_t towards = {(thing->v.absmin[0] + thing->v.absmax[0]) * 0.5f - pusher->v.origin[0], (thing->v.absmin[1] + thing->v.absmax[1]) * 0.5f - pusher->v.origin[1], 0};
-	if (DotProduct (way, towards) <= 0) return;
-	const physb3_body_t body = sv_b3.of[e].body;
-	const float			mass = PhysB3_Mass (sv_b3.world, body);
-	if (!(mass > 0)) return;
-	/* As fast as half the pusher's pace, a heavy thing slower. */
-	float want = q_min (speed * 0.5f, 200.0f);
-	if (sv_box3d_push.value > 0 && mass > sv_box3d_push.value) want *= sv_box3d_push.value / mass;
-	/* Pushed at the player's middle or the thing's, whichever is lower: a
-	 * crate pushed above its middle tips over instead of sliding. */
-	vec3_t at;
-	VectorMA (pusher->v.origin, pusher->v.maxs[0] + 1, way, at);
-	at[2] = q_max (thing->v.absmin[2] + 1, q_min (pusher->v.origin[2], (thing->v.absmin[2] + thing->v.absmax[2]) * 0.5f));
-	vec3_t going;
-	PhysB3_PointVelocity (sv_b3.world, body, at, going);
-	const float now = DotProduct (going, way);
-	if (now >= want) return;
-	vec3_t impulse;
-	VectorScale (way, mass * (want - now), impulse);
-	PhysB3_Push (sv_b3.world, body, at, impulse);
+	SV_Box3D_Shove (pusher, thing, thing, sv_b3.of[e].body, NULL);
+}
+
+qboolean SV_Box3D_Yields (const edict_t *hit)
+{
+	if (!hit || hit->free || !qcvm || qcvm != &sv.qcvm || hit == qcvm->edicts) return false;
+	/* A brush a node drives is that node. Either one's Stop Player holds. */
+	const edict_t *node = SV_NodeLoader_Drives (hit) ? SV_NodeLoader_Driver (hit) : hit;
+	qboolean	   stops = false;
+	if (node && SV_NodeLoader_StopPlayer (node, &stops))
+		return !(stops || hit->stop_player);
+	/* A loose prop that is not a node. Off unless its entity says otherwise. */
+	return SV_Box3D_BodyOf (hit) >= 0 && !hit->stop_player;
+}
+
+void SV_Box3D_WalkInto (edict_t *player, edict_t *thing, const vec3_t at)
+{
+	if (!sv_b3.world || qcvm != &sv.qcvm || !player || player->v.movetype != MOVETYPE_WALK || !thing || thing->free) return;
+	edict_t *body_ent = thing;
+	if (SV_NodeLoader_Drives (thing))
+	{
+		body_ent = SV_NodeLoader_Driver (thing);
+		if (!body_ent) return;
+	}
+	editor_joint_type_t type;
+	vec3_t				pivot, axis;
+	if (SV_NodeLoader_Joint (body_ent, &type, pivot, axis) && type == EDITOR_JOINT_FIXED) return;
+	const physb3_body_t body = SV_Box3D_BodyOf (body_ent);
+	if (body < 0) return;
+	SV_Box3D_Shove (player, thing, body_ent, body, at);
 }
 
 void SV_Box3D_Shot (edict_t *hit, const vec3_t from, const vec3_t at, float impulse)

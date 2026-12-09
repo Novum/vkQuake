@@ -307,7 +307,7 @@ is `docs/examples/door.nodes.json`.
 | node | `id` (a fresh one), `name`, `parent` (0, none: a relation, a parent may come after its child; loops are cut) |
 | Transform | `origin` 0, `angles` 0, `scale` 1. World space; `scale` is kept, not used yet. Optional |
 | Interactable | `kind` "grab", `prompt` "", `strength` 1 |
-| PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`; 0 for mass or damping is the server's 50 kg and 1.0 |
+| PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`, `stopPlayer` (false); 0 for mass or damping is the server's 50 kg and 1.0. `stopPlayer` off, the default: walking into the body pushes it and does not stop the player. On, it is a wall. A brush the node's Geometry drives uses this too. A fixed joint cannot be pushed, so with it off the player walks through |
 | Model | `path`, `mins`, `maxs`: the body's box about the node's origin |
 | Geometry | `ref`: "worldspawn", "*N", or the targetname of a referencable brush or group |
 | a script component | `type` is the name the script declares (`Spin`), and every other key is a field: a number, `true`/`false`, a vector of three, or a string. A key the script does not name is kept. A field the file leaves out is the default (0, false, or nothing) once the script is known |

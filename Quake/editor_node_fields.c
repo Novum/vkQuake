@@ -26,6 +26,7 @@ enum
 	F_ENABLE_LIMIT,
 	F_MASS,
 	F_DAMPING,
+	F_STOP_PLAYER,
 	F_MODEL_PATH,
 	F_MINS,
 	F_MAXS,
@@ -48,6 +49,7 @@ static const editor_node_field_t fields[F_COUNT] = {
 	[F_ENABLE_LIMIT] = {"joint.enable_limit", "Use limits", "1 to hold the joint within its limits, 0 not to.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_MASS] = {"joint.mass", "Mass", "Kilograms, 0 or more; 0 is the server's default (50).", EDITOR_COMP_PHYSICS_JOINT},
 	[F_DAMPING] = {"joint.damping", "Damping", "Per second, 0 or more; 0 is the server's default (1). Angular for a hinge, linear for a slider.", EDITOR_COMP_PHYSICS_JOINT},
+	[F_STOP_PLAYER] = {"joint.stop_player", "Stop Player", "1: walking into it stops the player. 0, the default: it is pushed instead. A fixed joint cannot move, so 0 lets the player walk through.", EDITOR_COMP_PHYSICS_JOINT},
 	[F_MODEL_PATH] = {"model.path", "Model", "A model to show, such as progs/door.mdl; empty for none.", EDITOR_COMP_MODEL},
 	[F_MINS] = {"model.mins", "Box mins", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
 	[F_MAXS] = {"model.maxs", "Box maxs", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
@@ -147,6 +149,7 @@ bool EditorNodeFields_Get (const editor_document_t *doc, editor_node_id_t id, co
 	case F_ENABLE_LIMIT: snprintf (out, size, "%d", joint->enable_limit ? 1 : 0); break;
 	case F_MASS: Number (out, size, joint->mass); break;
 	case F_DAMPING: Number (out, size, joint->damping); break;
+	case F_STOP_PLAYER: snprintf (out, size, "%d", joint->stop_player ? 1 : 0); break;
 	case F_MODEL_PATH: snprintf (out, size, "%s", model->path); break;
 	case F_MINS: Numbers (out, size, model->mins, 3); break;
 	case F_MAXS: Numbers (out, size, model->maxs, 3); break;
@@ -485,6 +488,13 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 			return false;
 		}
 		c.joint.enable_limit = on;
+		break;
+	}
+	case F_STOP_PLAYER:
+	{
+		bool on;
+		if (!ReadBool (value, &on)) { Say (error, error_size, "joint.stop_player: 1 or 0"); return false; }
+		c.joint.stop_player = on;
 		break;
 	}
 	case F_MODEL_PATH:

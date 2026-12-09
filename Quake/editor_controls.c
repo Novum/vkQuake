@@ -45,7 +45,7 @@ static struct
 	ui_control_t *menus[16];
 	int menu_item_count, menu_count;
 	qboolean docked;
-	ui_control_t *inspector, *inspector_selection, *collision, *automap, *character, *inspector_hint;
+	ui_control_t *inspector, *inspector_selection, *collision, *stop_player, *automap, *character, *inspector_hint;
 	ui_control_t *script_label, *script_edit;
 	ui_control_t *model_add_label, *model_add_path, *model_add;
 	ui_control_t *model_labels[6], *model_fields[6];
@@ -139,6 +139,25 @@ static void EditorControls_CollisionAction (ui_control_t *control, void *user)
 	{
 		editor_inspector_state_t current; EditorUI_GetInspectorState (&current);
 		UI_SetChecked (control, current.collision_enabled);
+	}
+}
+static void EditorControls_StopPlayerAction (ui_control_t *control, void *user)
+{
+	(void)user;
+	const editor_inspector_state_t *selection = &controls.selection;
+	if (controls.inspector_release)
+	{
+		if (!controls.inspector_press_valid)
+		{
+			UI_SetChecked (control, controls.selection.stop_player);
+			return;
+		}
+		selection = &controls.inspector_press;
+	}
+	if (!EditorUI_SetInspectorStopPlayer (selection, UI_IsChecked (control)))
+	{
+		editor_inspector_state_t current; EditorUI_GetInspectorState (&current);
+		UI_SetChecked (control, current.stop_player);
 	}
 }
 static void EditorControls_AutomapAction (ui_control_t *control, void *user)
@@ -696,18 +715,22 @@ static void EditorControls_Create (void)
 	ui_control_t *heading = UI_Add (controls.inspector, UI_LABEL, "PROPERTIES");
 	controls.inspector_selection = UI_Add (controls.inspector, UI_LABEL, "Nothing selected");
 	controls.collision = UI_Add (controls.inspector, UI_CHECKBOX, "Collision");
+	controls.stop_player = UI_Add (controls.inspector, UI_CHECKBOX, "Stop Player");
 	controls.script_label = UI_Add (controls.inspector, UI_LABEL, "World script (.qs):");
 	controls.script_edit = UI_Add (controls.inspector, UI_LINE_EDIT, "");
 	controls.inspector_hint = UI_Add (controls.inspector, UI_LABEL, "I: hide inspector");
-	if (!heading || !controls.inspector_selection || !controls.collision || !controls.script_label || !controls.script_edit || !controls.inspector_hint)
+	if (!heading || !controls.inspector_selection || !controls.collision || !controls.stop_player || !controls.script_label || !controls.script_edit || !controls.inspector_hint)
 	{ EditorControls_SetActive (false); return; }
 	UI_SetRect (heading, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,6,-8,18});
 	UI_SetRect (controls.inspector_selection, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,22,-8,34});
 	UI_SetRect (controls.collision, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,42,-8,66});
+	UI_SetRect (controls.stop_player, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,42,-8,66});
 	UI_SetRect (controls.script_label, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,35,-8,47});
 	UI_SetRect (controls.script_edit, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,49,-8,72});
 	UI_SetRect (controls.inspector_hint, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,76,-8,88});
 	UI_SetAction (controls.collision, EditorControls_CollisionAction, NULL);
+	UI_SetAction (controls.stop_player, EditorControls_StopPlayerAction, NULL);
+	UI_SetVisible (controls.stop_player, false);
 	UI_SetEvent (controls.script_edit, EditorControls_ScriptEvent, NULL);
 	UI_SetAction (controls.script_edit, EditorControls_ScriptAction, NULL);
 	UI_SetVisible (controls.script_label, false); UI_SetVisible (controls.script_edit, false);
@@ -880,6 +903,7 @@ void EditorControls_Update (int x, int y)
 		else q_snprintf (label, sizeof (label), "%s %d", names[selection.kind], selection.index);
 		UI_SetText (controls.inspector_selection, label);
 		UI_SetVisible (controls.collision, selection.kind == EDITOR_INSPECT_STATIC || selection.kind == EDITOR_INSPECT_MODEL);
+		UI_SetVisible (controls.stop_player, selection.kind == EDITOR_INSPECT_MOVABLE);
 		qboolean show_script = (selection.kind == EDITOR_INSPECT_WORLD || selection.kind == EDITOR_INSPECT_BRUSH) && selection.script_supported;
 		UI_SetVisible (controls.script_label, show_script);
 		UI_SetVisible (controls.script_edit, show_script);
@@ -953,6 +977,7 @@ void EditorControls_Update (int x, int y)
 	if (UI_GetFocus (controls.context) != controls.script_edit && strcmp (UI_GetText (controls.script_edit), selection.world_script))
 		UI_SetText (controls.script_edit, selection.world_script);
 	UI_SetChecked (controls.collision, selection.collision_enabled);
+	UI_SetChecked (controls.stop_player, selection.stop_player);
 	UI_SetChecked (controls.automap, selection.automap_enabled);
 	UI_SetChecked (controls.character, selection.kind == EDITOR_INSPECT_MODEL && selection.model.character);
 	if ((panel_visible && map_tab) != controls.inspector_visible)
@@ -1043,7 +1068,7 @@ qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y)
 		if (button == 1)
 		{
 			ui_control_t *hover = UI_GetHover (controls.context);
-			controls.inspector_press_valid = (hover == controls.collision || hover == controls.automap || hover == controls.character) && controls.inspector_visible;
+			controls.inspector_press_valid = (hover == controls.collision || hover == controls.stop_player || hover == controls.automap || hover == controls.character) && controls.inspector_visible;
 			if (controls.inspector_press_valid) controls.inspector_press = controls.selection;
 		}
 		qboolean handled = UI_MouseButton (controls.context, button, true, x / controls.scale, y / controls.scale);

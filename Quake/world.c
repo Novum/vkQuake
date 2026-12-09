@@ -54,6 +54,7 @@ typedef struct
 	float		*start, *end;
 	trace_t		 trace;
 	int			 type;
+	qboolean	 yield;		  /* MOVE_YIELD: a door or a loose body does not stop this */
 	unsigned int hitcontents; // content types to impact upon... (1<<-CONTENTS_FOO) bitmask
 	edict_t		*passedict;
 } moveclip_t;
@@ -693,7 +694,7 @@ edict_t *SV_TestEntityPosition (edict_t *ent)
 {
 	trace_t trace;
 
-	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, 0, ent);
+	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, (ent->v.movetype == MOVETYPE_WALK && NUM_FOR_EDICT (ent) >= 1 && NUM_FOR_EDICT (ent) <= svs.maxclients) ? MOVE_YIELD : 0, ent);
 
 	if (trace.startsolid)
 		return trace.ent ? trace.ent : qcvm->edicts;
@@ -1338,6 +1339,21 @@ static void SV_ClipToLinks (areanode_t *node, moveclip_t *clip, const sv_ignore_
 				trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end, clip->hitcontents);
 		}
 
+		/* A door or a loose body lets a walking player through and is pushed,
+		 * unless its Stop Player option is on. A floor still holds them: the
+		 * same slope a walk stands on. */
+		if (clip->yield && SV_Box3D_Yields (touch))
+		{
+			const qboolean blocked = trace.allsolid || trace.startsolid || trace.fraction < 1;
+			const qboolean floor = blocked && !trace.startsolid && !trace.allsolid && trace.plane.normal[2] > 0.7f;
+			if (!floor)
+			{
+				if (blocked && clip->passedict)
+					SV_Box3D_WalkInto (clip->passedict, touch, trace.fraction < 1 ? trace.endpos : NULL);
+				continue;
+			}
+		}
+
 		if (trace.allsolid || trace.startsolid || trace.fraction < clip->trace.fraction)
 		{
 			trace.ent = touch;
@@ -1597,6 +1613,7 @@ trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3
 	clip.end = end;
 	clip.mins = mins;
 	clip.maxs = maxs;
+	clip.yield = (type & MOVE_YIELD) != 0;
 	clip.type = type & 3;
 	clip.passedict = passedict;
 

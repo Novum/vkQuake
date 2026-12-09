@@ -272,7 +272,9 @@ Nothing is made until a map has a prop in it.
 ### What a prop stops
 
 A trace against a prop is a sweep against its Box3D shapes, so a turned
-prop stops a player, a monster, a shot or a thrown thing where it is drawn.
+prop stops a monster, a shot or a thrown thing where it is drawn. A walking
+player is the exception, below: unless the prop's Stop Player option is on,
+walking into it pushes it and does not stop them. Standing on it still does.
 A box that stops against one is kept about a sixth of a unit off it. A box
 that begins inside a prop is not stopped by it: it is on its way out.
 
@@ -298,14 +300,18 @@ a player or a monster, still meets such a prop as its whole body.
 
 ### Pushing
 
-A player who walks into a prop pushes it, as fast as half their pace. One
-heavier than `sv_box3d_push` goes slower, in proportion: at the default
-density, a prop of 1800 kg goes at about 13 units a second. The push is at
-the player's middle height or the prop's, whichever is lower, so a crate
-slides rather than tips. A player standing on a prop does not push it, and
-neither does one walking away from it. Box3D is told how fast the player
-means to go, from their movement keys, because a player walked up against a
-crate is stopped each tick and is going at hardly any speed.
+A player who walks into a prop or a door pushes it, as fast as half their
+pace, and is not stopped by it. One heavier than `sv_box3d_push` goes slower,
+in proportion: at the default density, a prop of 1800 kg goes at about 13
+units a second. The push is at the player's middle height or the prop's,
+whichever is lower, so a crate slides rather than tips. Standing on one
+still holds the player, and walking away from it does not push it. A door is
+a node with a joint, or the brush that node drives: the push is on the
+node's body, so a hinge swings. **Stop Player**, off by default, is the
+node's `stopPlayer` and a movable prop's own checkbox (the map key
+`stop_player`). On, the object is a wall again. A fixed joint cannot be
+pushed, so with Stop Player off the player walks through it. Box3D is told
+how fast the player means to go, from their movement keys.
 
 ### Settings
 

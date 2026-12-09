@@ -93,6 +93,7 @@ typedef struct edict_s
 	unsigned char	alpha;				  /* johnfitz -- hack to support alpha since it's not part of entvars_t */
 	qboolean		forcewater;			  /* mod overrides waterlevel */
 	qboolean		nocollision;		  /* its map entity said "collision" "0": for the engine's own spawn functions */
+	qboolean		stop_player;		  /* its map entity said "stop_player" "1": a loose prop stops a walking player */
 	qboolean		sendforcewater;		  /* waterlevel override has changed and needs to be sent over to the client */
 	edict_timing_t timing; /* engine-owned timing component; stored with the edict */
 	int				showbboxframe; /* last render frame this entity was highlighted by r_showbboxes */

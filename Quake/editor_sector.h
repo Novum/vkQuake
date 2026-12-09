@@ -60,6 +60,9 @@ typedef struct
 	editor_sector_prop_type_t prop_type;
 	/* Inverted so zero-initialized and legacy static props remain solid. */
 	bool prop_no_collision;
+	/* A movable prop. Off by default: walking into it pushes it. On, it stops
+	 * the player. A brush a node drives uses the node's option as well. */
+	bool prop_stop_player;
 	double prop_velocity[3];
 	/* A name a node's Geometry can point at. Empty unless this prop was made
 	 * referencable. Several props may share one name; they compile as one
@@ -151,6 +154,9 @@ bool EditorSector_AddBoxOfType (editor_sector_map_t *map, const double mins[3], 
 bool EditorSector_SetPropType (editor_sector_map_t *map, size_t sector, editor_sector_prop_type_t type,
 	char *error, size_t error_size);
 bool EditorSector_SetPropCollisionEnabled (editor_sector_map_t *map, size_t sector, bool enabled,
+	char *error, size_t error_size);
+/* Stop Player on a movable prop. The document is unchanged on failure. */
+bool EditorSector_SetPropStopPlayer (editor_sector_map_t *map, size_t sector, bool enabled,
 	char *error, size_t error_size);
 bool EditorSector_SetPropVelocity (editor_sector_map_t *map, size_t sector, const double velocity[3],
 	char *error, size_t error_size);

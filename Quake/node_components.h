@@ -44,7 +44,7 @@ enum
 static const node_component_def_t node_component_defs[NODE_COMP_COUNT] = {
 	{"NodeTransform", "vvf", "origin angles scale"},
 	{"NodeInteractable", "ssf", "kind prompt strength"},
-	{"NodeJoint", "fvvfffff", "joint axis anchor lower upper limited mass damping"},
+	{"NodeJoint", "fvvffffff", "joint axis anchor lower upper limited mass damping stop"},
 	{"NodeModel", "svv", "path mins maxs"},
 	{"NodeGeometry", "s", "ref"},
 	{"NodeBody", "ffvvvv", "body state pivot axis mins maxs"},
@@ -82,6 +82,7 @@ typedef struct
 	float lower, upper; /* degrees for a revolute joint, units for a prismatic one */
 	float limited;	   /* the limits are used */
 	float mass, damping; /* 0: the server's default */
+	float stop;		   /* non-zero: walking into it stops the player. 0: it is pushed instead */
 } node_joint_t;
 
 typedef struct

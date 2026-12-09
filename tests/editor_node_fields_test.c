@@ -57,7 +57,7 @@ static const editor_comp_physics_joint_t *Joint (void)
 
 static void TestTable (void)
 {
-	CHECK (EditorNodeFields_Count () == 18, "fields: %zu", EditorNodeFields_Count ());
+	CHECK (EditorNodeFields_Count () == 19, "fields: %zu", EditorNodeFields_Count ());
 	for (size_t i = 0; i < EditorNodeFields_Count (); ++i)
 	{
 		const editor_node_field_t *f = EditorNodeFields_At (i);
@@ -143,6 +143,10 @@ static void TestJoint (void)
 	CHECK (Set ("joint.mass", "20") && Joint ()->mass == 20 && Set ("joint.mass", "0") && Is ("joint.mass", "0"), "mass, 0 default");
 	CHECK (Refused ("joint.mass", "-5", "0 or more"), "mass >= 0");
 	CHECK (Set ("joint.damping", "0.5") && Is ("joint.damping", "0.5"), "damping");
+	CHECK (Is ("joint.stop_player", "0"), "stop player defaults off");
+	CHECK (Set ("joint.stop_player", "1") && Joint ()->stop_player && Is ("joint.stop_player", "1"), "stop player on");
+	CHECK (Set ("joint.stop_player", "off") && !Joint ()->stop_player, "stop player off");
+	CHECK (Refused ("joint.stop_player", "maybe", "1 or 0"), "stop player a bool");
 
 	/* limits are read by joint type: degrees (-180..180) for a hinge, units (any, ordered) for a slider */
 	CHECK (Set ("joint.limits", "-90 90") && Set ("joint.type", "prismatic"), "a hinge's limits, then a slider");
@@ -194,7 +198,7 @@ static void TestMisc (void)
 	editor_document_t back;
 	CHECK (EditorNode_Parse (&back, text, length), "read");
 	const char *keys[] = {"name", "parent", "origin", "angles", "interactable.kind", "interactable.prompt", "interactable.strength", "joint.type",
-		"joint.axis", "joint.anchor", "joint.limits", "joint.enable_limit", "joint.mass", "joint.damping", "model.path", "model.mins", "model.maxs",
+		"joint.axis", "joint.anchor", "joint.limits", "joint.enable_limit", "joint.mass", "joint.damping", "joint.stop_player", "model.path", "model.mins", "model.maxs",
 		"geometry.ref"};
 	for (size_t i = 0; i < sizeof (keys) / sizeof (keys[0]); ++i)
 	{

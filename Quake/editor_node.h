@@ -43,8 +43,10 @@ typedef enum
  *    They are used only if enable_limit is set, and 0/0 means no limit. mass
  *    is kilograms, damping a second's decay of the body's speed (angular for
  *    a revolute joint, linear for a prismatic one); 0 for either means "the
- *    server's default" (50 kg, 1.0). Default: revolute, axis (0,0,1),
- *    anchor 0, no limit.
+ *    server's default" (50 kg, 1.0). stop_player is off by default: walking
+ *    into the body pushes it and does not stop the player. On, it is a wall.
+ *    A fixed joint cannot be pushed, so with this off the player walks
+ *    through it. Default: revolute, axis (0,0,1), anchor 0, no limit.
  *    All three are made into bodies: a revolute joint is a hinge, a prismatic
  *    one a slider (the body moves along the axis only and does not turn), a
  *    fixed one a weld to the world (a solid prop; a grab takes hold of it and
@@ -87,6 +89,7 @@ typedef struct
 	float damping;
 	float mass;
 	bool enable_limit;
+	bool stop_player; /* walking into it stops the player; off, it is pushed */
 } editor_comp_physics_joint_t;
 
 /* Model: what is shown and the box of the body. */

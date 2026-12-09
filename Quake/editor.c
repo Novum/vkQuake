@@ -1105,6 +1105,24 @@ static qboolean Editor_SectorSetCollisionEnabled (void *ctx, int sector, qboolea
 	{ EditorSector_Free (&next); Editor_Status (*error ? error : "Could not change prop collision"); return false; }
 	Editor_CommitSector (&next); Editor_Status (enabled ? "Prop collision enabled" : "Prop collision disabled"); return true;
 }
+static qboolean Editor_SectorStopPlayer (void *ctx, int sector)
+{
+	(void)ctx;
+	return editor.sector_mode && sector >= 0 && (size_t)sector < editor.sectors.num_sectors &&
+		editor.sectors.sectors[sector].prop_type == EDITOR_SECTOR_PROP_MOVABLE && editor.sectors.sectors[sector].prop_stop_player;
+}
+static qboolean Editor_SectorSetStopPlayer (void *ctx, int sector, qboolean enabled)
+{
+	(void)ctx;
+	if (!editor.sector_mode || sector < 0 || (size_t)sector >= editor.sectors.num_sectors ||
+		editor.sectors.sectors[sector].prop_type != EDITOR_SECTOR_PROP_MOVABLE) return false;
+	if (!!editor.sectors.sectors[sector].prop_stop_player == !!enabled) return true;
+	editor_sector_map_t next; char error[256] = "";
+	if (!Editor_CloneSector (&next)) return false;
+	if (!EditorSector_SetPropStopPlayer (&next, (size_t)sector, enabled, error, sizeof (error)))
+	{ EditorSector_Free (&next); Editor_Status (*error ? error : "Could not change Stop Player"); return false; }
+	Editor_CommitSector (&next); Editor_Status (enabled ? "Walking into it stops the player" : "Walking into it pushes it"); return true;
+}
 static int Editor_SectorFaceId (void *ctx, int sector, int polygon)
 {
 	(void)ctx;
@@ -3207,6 +3225,7 @@ void Editor_Init (void)
 	adapter.sector_mode = Editor_IsSectorMode; adapter.sector_face_id = Editor_SectorFaceId;
 	adapter.sector_prop_type = Editor_SectorPropType; adapter.sector_set_prop_type = Editor_SectorSetPropType; adapter.sector_create_prop = Editor_CreateProp;
 	adapter.sector_collision_enabled = Editor_SectorCollisionEnabled; adapter.sector_set_collision_enabled = Editor_SectorSetCollisionEnabled;
+	adapter.sector_stop_player = Editor_SectorStopPlayer; adapter.sector_set_stop_player = Editor_SectorSetStopPlayer;
 	adapter.sector_face_portal_peer = Editor_SectorFacePortalPeer;
 	adapter.sector_source_face_vertices = Editor_SectorSourceFaceVertices; adapter.sector_knife = Editor_SectorKnife;
 	adapter.sector_revision = Editor_SectorRevision;

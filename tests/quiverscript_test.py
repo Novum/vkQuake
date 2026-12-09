@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='quiverscript-test-') as tmp:
     result = build(fixture.parent / 'node_components.qs')
     assert result.returncode == 0, result.stdout
     generated = (game / 'quiverscript/generated.qc').read_text()
-    assert 'NodeJoint = ecs_component ( "NodeJoint" , "fvvfffff" , "joint axis anchor lower upper limited mass damping" ) ;' in generated
+    assert 'NodeJoint = ecs_component ( "NodeJoint" , "fvvffffff" , "joint axis anchor lower upper limited mass damping stop" ) ;' in generated
     assert 'ecs_system ( "creak" , creak , "NodeInteractable NodeJoint NodeBody NodeTransform" , "" ) ;' in generated
 
     def transpile(text):
@@ -179,7 +179,7 @@ system spin(entity e, float t) with Spin without Tag {
                      'ecs_set_f ( e , NodeJoint , 10 , 2 ) ;',
                      'quiver_ecs_register = { Mine = ecs_component ( "Mine" , "f" , "x" ) ; '
                      'NodeInteractable = ecs_component ( "NodeInteractable" , "ssf" , "kind prompt strength" ) ; '
-                     'NodeJoint = ecs_component ( "NodeJoint" , "fvvfffff" , "joint axis anchor lower upper limited mass damping" ) ; '
+                     'NodeJoint = ecs_component ( "NodeJoint" , "fvvffffff" , "joint axis anchor lower upper limited mass damping stop" ) ; '
                      'NodeBody = ecs_component ( "NodeBody" , "ffvvvv" , "body state pivot axis mins maxs" ) ; '
                      'ecs_system ( "s" , s , "NodeInteractable NodeJoint" , "Mine" ) ; };'):
         assert expected in body, (expected, body)

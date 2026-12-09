@@ -598,6 +598,21 @@ The stored entity velocity must already include the full gravity update.
 ============
 */
 #define MAX_CLIP_PLANES 5
+
+/* Set for the whole of a player's walk, including the step up. A door or a
+ * loose body then lets the move through (world.c) unless Stop Player is on. */
+static qboolean sv_walk_yields;
+
+static int SV_WalkMoveType (edict_t *ent, int type)
+{
+	if (sv_walk_yields && ent && ent->v.movetype == MOVETYPE_WALK)
+	{
+		const int n = NUM_FOR_EDICT (ent);
+		if (n >= 1 && n <= svs.maxclients) return type | MOVE_YIELD;
+	}
+	return type;
+}
+
 static int SV_FlyMove (edict_t *ent, float time, const vec3_t move_velocity, trace_t *steptrace)
 {
 	int					bumpcount, numbumps;
@@ -634,7 +649,7 @@ static int SV_FlyMove (edict_t *ent, float time, const vec3_t move_velocity, tra
 		for (i = 0; i < 3; i++)
 			end[i] = ent->v.origin[i] + time_left * sweep_velocity[i];
 
-		trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, false, ent);
+		trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, SV_WalkMoveType (ent, MOVE_NORMAL), ent);
 
 		if (trace.allsolid)
 		{ // entity is trapped in another solid
@@ -1417,13 +1432,15 @@ static qboolean SV_PusherBlockIsPersistentRiderContact (
 
 static trace_t SV_PushEntityMove (edict_t *ent, vec3_t start, vec3_t end)
 {
+	int type;
 	if (ent->v.movetype == MOVETYPE_FLYMISSILE)
-		return SV_Move (start, ent->v.mins, ent->v.maxs, end, MOVE_MISSILE, ent);
+		type = MOVE_MISSILE;
 	else if (ent->v.solid == SOLID_TRIGGER || ent->v.solid == SOLID_NOT)
 		// only clip against bmodels
-		return SV_Move (start, ent->v.mins, ent->v.maxs, end, MOVE_NOMONSTERS, ent);
+		type = MOVE_NOMONSTERS;
 	else
-		return SV_Move (start, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
+		type = MOVE_NORMAL;
+	return SV_Move (start, ent->v.mins, ent->v.maxs, end, SV_WalkMoveType (ent, type), ent);
 }
 
 static trace_t SV_PushEntityMoveWithIgnoreMask (edict_t *ent, vec3_t start, vec3_t end, const sv_ignore_edicts_t *ignore_mask)
@@ -2287,12 +2304,14 @@ static void SV_Physics_ClientWalk (edict_t *ent, sv_client_move_frame_t *move_fr
 	}
 
 	VectorCopy (ent->v.velocity, old_velocity);
+	sv_walk_yields = true;
 	SV_CheckStuckWithMoveFrame (ent, move_frame);
 	assert_always (!ent->free);
 	// Unsticking can touch a trigger that replaces the velocity.
 	if (!VectorCompare (ent->v.velocity, old_velocity))
 		VectorCopy (ent->v.velocity, move_velocity);
 	SV_WalkMove (ent, move_frame, move_velocity);
+	sv_walk_yields = false;
 }
 
 static void SV_Physics_Client (edict_t *ent, int num)
@@ -2300,6 +2319,8 @@ static void SV_Physics_Client (edict_t *ent, int num)
 	sv_client_move_frame_t move_frame;
 	edict_t				  *retained_pusher;
 	qboolean			   wasunderwater, forceunderwater;
+
+	sv_walk_yields = false;
 
 	if (!svs.clients[num - 1].active)
 		return; // unconnected slot

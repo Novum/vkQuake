@@ -69,6 +69,9 @@ typedef struct
 	qboolean (*sector_set_prop_type) (void *context, int sector, int type);
 	qboolean (*sector_collision_enabled) (void *context, int sector);
 	qboolean (*sector_set_collision_enabled) (void *context, int sector, qboolean enabled);
+	/* Stop Player on a movable prop. Optional. Off is the default. */
+	qboolean (*sector_stop_player) (void *context, int sector);
+	qboolean (*sector_set_stop_player) (void *context, int sector, qboolean enabled);
 	/* The document's entities as a map file has them, by entity index: 0 is
 	 * the map itself, a point's index is its own, and spawn_entity is the
 	 * player start's (or -1). entity gives one to be read, until the
@@ -202,7 +205,7 @@ typedef struct
 	editor_inspector_kind_t kind;
 	int index;
 	int count; /* items selected */
-	qboolean supported, collision_enabled;
+	qboolean supported, collision_enabled, stop_player;
 	qboolean automap_enabled; /* a static model drawn on the Tab map */
 	qboolean script_supported;
 	qboolean model_supported;
@@ -268,6 +271,8 @@ void EditorUI_SetScale (float scale);
 float EditorUI_Scale (void);
 void EditorUI_GetInspectorState (editor_inspector_state_t *state);
 qboolean EditorUI_SetInspectorCollision (const editor_inspector_state_t *selection, qboolean enabled);
+/* Whether walking into the selected movable prop stops the player. */
+qboolean EditorUI_SetInspectorStopPlayer (const editor_inspector_state_t *selection, qboolean enabled);
 /* Whether the selected static model is drawn on the Tab map. */
 qboolean EditorUI_SetInspectorAutomap (const editor_inspector_state_t *selection, qboolean enabled);
 /* Whether the selected model is a character: an entity of the game ("quiver_character") rather than compiled into the map. */

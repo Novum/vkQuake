@@ -198,7 +198,7 @@ they are for the engine and for the QuiverScript compiler.
 | --- | --- | --- | --- |
 | `NodeTransform` | `vvf` | `origin`, `angles`, `scale` | Transform: where the node was placed. The entity's own `origin` and `angles` are where it is now |
 | `NodeInteractable` | `ssf` | `kind`, `prompt`, `strength` | Interactable |
-| `NodeJoint` | `fvvfffff` | `joint` (0 revolute, 1 prismatic, 2 fixed), `axis`, `anchor`, `lower`, `upper`, `limited`, `mass`, `damping` | PhysicsJoint (`limits` are `lower` and `upper`, `enableLimit` is `limited`) |
+| `NodeJoint` | `fvvffffff` | `joint` (0 revolute, 1 prismatic, 2 fixed), `axis`, `anchor`, `lower`, `upper`, `limited`, `mass`, `damping`, `stop` | PhysicsJoint (`limits` are `lower` and `upper`, `enableLimit` is `limited`, `stopPlayer` is `stop`) |
 | `NodeModel` | `svv` | `path`, `mins`, `maxs` | Model |
 | `NodeGeometry` | `s` | `ref` | Geometry |
 | `NodeBody` | `ffvvvv` | `body`, `state` (0 waiting, 1 bound, 2 failed), `pivot`, `axis`, `mins`, `maxs` | none: the engine's record of the Box3D body made for the entity |
@@ -225,7 +225,7 @@ Game code reads and writes them as its own components; a QuiverScript
 script names them without declaring them (see
 [QuiverScript](quiverscript.md#the-engines-node-components)). Other QuakeC
 declares them with the layouts above, which returns their numbers:
-`NodeJoint = ecs_component("NodeJoint", "fvvfffff");`. The engine's
+`NodeJoint = ecs_component("NodeJoint", "fvvffffff");`. The engine's
 `NodeBody` is for reading.
 
 ## Compatibility bindings

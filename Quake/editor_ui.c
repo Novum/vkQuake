@@ -989,6 +989,8 @@ void EditorUI_GetInspectorState (editor_inspector_state_t *state)
 	state->kind = (editor_inspector_kind_t)(EDITOR_INSPECT_WORLD + type);
 	if (state->kind == EDITOR_INSPECT_STATIC && state->supported)
 		state->collision_enabled = ui.api.sector_collision_enabled (ui.api.context, sector);
+	if (state->kind == EDITOR_INSPECT_MOVABLE && ui.api.sector_stop_player)
+		state->stop_player = ui.api.sector_stop_player (ui.api.context, sector);
 }
 static qboolean EditorUI_DragInProgress (void);
 const editor_map_entity_t *EditorUI_Entity (int index)
@@ -1061,6 +1063,23 @@ qboolean EditorUI_SetInspectorCollision (const editor_inspector_state_t *selecti
 	if (!ui.api.sector_set_collision_enabled (ui.api.context, now.index, enabled))
 	{
 		EditorUI_FallbackError (old_status, "Could not change collision");
+		return false;
+	}
+	return true;
+}
+qboolean EditorUI_SetInspectorStopPlayer (const editor_inspector_state_t *selection, qboolean enabled)
+{
+	editor_inspector_state_t now; EditorUI_GetInspectorState (&now);
+	if (!selection || !ui.api.sector_set_stop_player || !ui.api.sector_stop_player || now.kind != EDITOR_INSPECT_MOVABLE ||
+		selection->kind != now.kind || selection->index != now.index || selection->revision != now.revision || ui.drag != EDIT_DRAG_NONE)
+	{
+		EditorUI_SetStatus ("Selection changed; Stop Player was not modified");
+		return false;
+	}
+	char old_status[256]; q_strlcpy (old_status, EditorUI_SessionStatus (), sizeof (old_status));
+	if (!ui.api.sector_set_stop_player (ui.api.context, now.index, enabled))
+	{
+		EditorUI_FallbackError (old_status, "Could not change Stop Player");
 		return false;
 	}
 	return true;
