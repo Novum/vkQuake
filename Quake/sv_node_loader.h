@@ -4,6 +4,8 @@
 #ifndef QUIVER_SV_NODE_LOADER_H
 #define QUIVER_SV_NODE_LOADER_H
 
+#include "editor_node.h"
+
 void SV_NodeLoader_Load (const char *json, size_t length);
 void SV_NodeLoader_TryLoadMap (void);
 void SV_NodeLoader_Clear (void);
@@ -14,8 +16,10 @@ void SV_NodeLoader_Clear (void);
  * Box3D is off. */
 void SV_NodeLoader_Bind (void);
 
-/* The world-space hinge of a node entity bound to a revolute body: a point on
- * its axis and the unit axis. False for any other entity. */
-qboolean SV_NodeLoader_Hinge (const edict_t *ent, vec3_t pivot, vec3_t axis);
+/* The joint of a node entity bound to a body, of any type: its type, the
+ * world-space pivot (a point on its axis) and the unit axis (what a revolute
+ * joint turns about and a prismatic one slides along; a fixed one's is
+ * unused). False for any other entity. */
+qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis);
 
 #endif

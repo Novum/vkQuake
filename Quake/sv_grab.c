@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Player grab of jointed bodies (doors, levers, valves): any node entity with
- * an Interactable and a PhysicsJoint that sv_node_loader.c bound to a Box3D
- * body. Held with the use key, the look moving across it turns it about its
- * hinge. */
+/* Player grab of jointed bodies (doors, levers, valves, sliders, props): any
+ * node entity with an Interactable and a PhysicsJoint that sv_node_loader.c
+ * bound to a Box3D body. Held with the use key, the look moving across it
+ * works it as its joint allows: a revolute joint is turned about its axis, a
+ * prismatic one pulled along its axis, a fixed one does not give. What each
+ * joint takes is sv_grab_joint.c's, which has no engine dependency. */
 #include "quakedef.h"
 #include "sv_grab.h"
 #include "phys_box3d.h"
@@ -47,45 +49,41 @@ static void SV_Grab_HeldPoint (physb3_t *world, vec3_t out)
 	VectorAdd (origin, turned, out);
 }
 
-/* From the hinge's axis to `point`, square to the axis. */
-static float SV_Grab_Lever (const vec3_t point, vec3_t lever)
+/* What the look pulls the held point towards, in the world: a unit direction
+ * and how many degrees the look moved. */
+static float SV_Grab_Pull (const vec3_t viewangles, const vec2_t mouse_delta, vec3_t pull)
 {
-	VectorSubtract (point, sv_grab.hinge_point, lever);
-	VectorMA (lever, -DotProduct (lever, sv_grab.hinge_axis), sv_grab.hinge_axis, lever);
-	return VectorLength (lever);
-}
-
-static float SV_Grab_ComputeTorque (const vec3_t viewangles, const vec2_t mouse_delta, float frametime, physb3_t *world)
-{
-	sv_grab.strength = 0;
-	if (!sv_grab.active || sv_grab.body < 0) return 0;
-	vec3_t held, lever;
-	SV_Grab_HeldPoint (world, held);
-	sv_grab.lever_arm = SV_Grab_Lever (held, lever);
-	if (sv_grab.lever_arm < 1.0f) return 0; /* held on the axis: no purchase */
-
-	/* Which way the look went across the screen, in the world. */
-	vec3_t forward, right, up, force_dir;
+	vec3_t forward, right, up;
 	AngleVectors ((float *)viewangles, forward, right, up);
-	VectorScale (right, mouse_delta[0], force_dir);
-	VectorMA (force_dir, -mouse_delta[1], up, force_dir);
-	const float degrees = VectorNormalize (force_dir);
-	if (!(degrees > 0)) return 0;
-
-	/* How hard, as a share of the player's strength: by how fast the look
-	 * moved, in degrees a second. */
-	const float strength = q_max (0.0f, sv_grab_strength.value);
-	const float effort = degrees / q_max (frametime, 0.001f) * sv_grab_mouse.value * 0.01f;
-	const float strain = q_min (effort, 1.0f);
-	vec3_t		force, turn;
-	VectorScale (force_dir, strain * strength, force); /* newtons */
-	CrossProduct (lever, force, turn);					/* newton units */
-	sv_grab.strength = DotProduct (turn, sv_grab.hinge_axis);
-	return strain;
+	VectorScale (right, mouse_delta[0], pull);
+	VectorMA (pull, -mouse_delta[1], up, pull);
+	return VectorNormalize (pull);
 }
 
-/* The nearest node entity bound to a hinged body that the eye looks at,
- * within reach. Its body, hinge and the point looked at are kept. */
+/* How hard the player pulls, 0 to 1, by how fast the look moved: a share of
+ * the player's strength. */
+static float SV_Grab_Strain (float degrees, float frametime)
+{
+	const float effort = degrees / q_max (frametime, 0.001f) * sv_grab_mouse.value * 0.01f;
+	return q_min (effort, 1.0f);
+}
+
+static float SV_Grab_Compute (const vec3_t viewangles, const vec2_t mouse_delta, float frametime, physb3_t *world)
+{
+	sv_grab.amount = 0;
+	sv_grab.applies = SvGrabJoint_Applies (sv_grab.joint);
+	if (!sv_grab.active || sv_grab.body < 0) return 0;
+	vec3_t held, pull;
+	SV_Grab_HeldPoint (world, held);
+	const float degrees = SV_Grab_Pull (viewangles, mouse_delta, pull);
+	if (!(degrees > 0)) return 0;
+	const float strain = SV_Grab_Strain (degrees, frametime), strength = q_max (0.0f, sv_grab_strength.value);
+	sv_grab.amount = SvGrabJoint_Amount (sv_grab.joint, sv_grab.joint_point, sv_grab.joint_axis, held, pull, strain, strength, &sv_grab.applies, &sv_grab.lever_arm);
+	return sv_grab.amount != 0 ? strain : 0;
+}
+
+/* The nearest node entity bound to a jointed body that the eye looks at,
+ * within reach. Its body, joint and the point looked at are kept. */
 static qboolean SV_Grab_FindTarget (physb3_t *world, const vec3_t vieworg, const vec3_t viewangles)
 {
 	vec3_t forward, right, up, end;
@@ -99,7 +97,8 @@ static qboolean SV_Grab_FindTarget (physb3_t *world, const vec3_t vieworg, const
 		if (ent->free || strcmp (PR_GetString (ent->v.classname), "node_entity")) continue;
 		const physb3_body_t body = SV_Box3D_BodyOf (ent);
 		vec3_t				pivot, axis;
-		if (body < 0 || !SV_NodeLoader_Hinge (ent, pivot, axis)) continue;
+		editor_joint_type_t type;
+		if (body < 0 || !SV_NodeLoader_Joint (ent, &type, pivot, axis)) continue;
 		boxw_trace_t trace;
 		PhysB3_Sweep (world, body, vieworg, end, point, point, &trace);
 		if (!(trace.fraction < 1) || !(trace.fraction < best)) continue;
@@ -112,8 +111,9 @@ static qboolean SV_Grab_FindTarget (physb3_t *world, const vec3_t vieworg, const
 		SV_Grab_Turn (angles, from, sv_grab.grab_point, true);
 		sv_grab.body = body;
 		sv_grab.entity = e;
-		VectorCopy (pivot, sv_grab.hinge_point);
-		VectorCopy (axis, sv_grab.hinge_axis);
+		sv_grab.joint = type;
+		VectorCopy (pivot, sv_grab.joint_point);
+		VectorCopy (axis, sv_grab.joint_axis);
 	}
 	if (best > 1) return false;
 	sv_grab.active = true;
@@ -143,16 +143,16 @@ float SV_Grab_Update (const usercmd_t *cmd, const vec3_t vieworg, const vec3_t v
 		}
 	}
 	if (!sv_grab.active && !SV_Grab_FindTarget (world, vieworg, viewangles)) return 0;
-	return SV_Grab_ComputeTorque (viewangles, mouse_delta, frametime, world);
+	return SV_Grab_Compute (viewangles, mouse_delta, frametime, world);
 }
 
-void SV_Grab_ApplyTorque (physb3_t *world)
+void SV_Grab_Apply (physb3_t *world)
 {
-	if (!world || !sv_grab.active || sv_grab.body < 0 || fabsf (sv_grab.strength) < 1e-3f) return;
-	/* Newton units to newton metres. */
-	vec3_t torque;
-	VectorScale (sv_grab.hinge_axis, sv_grab.strength / PHYSB3_UNITS_PER_METRE, torque);
-	PhysB3_ApplyTorque (world, sv_grab.body, torque);
+	if (!world || !sv_grab.active || sv_grab.body < 0 || sv_grab.applies == SV_GRAB_NOTHING || fabsf (sv_grab.amount) < 1e-3f) return;
+	vec3_t v;
+	SvGrabJoint_Vector (sv_grab.applies, sv_grab.joint_axis, sv_grab.amount, PHYSB3_UNITS_PER_METRE, v);
+	if (sv_grab.applies == SV_GRAB_TORQUE) PhysB3_ApplyTorque (world, sv_grab.body, v);
+	else PhysB3_ApplyForce (world, sv_grab.body, v);
 }
 
 void SV_Grab_Init (void)

@@ -28,7 +28,7 @@ typedef struct
 	vec3_t				mins, maxs; /* the body's box about origin */
 	vec3_t				pivot;		/* in the world */
 	vec3_t				axis;		/* in the world, unit length */
-	float				lower, upper; /* degrees */
+	float				lower, upper; /* degrees for a revolute joint, units for a prismatic one */
 	qboolean			limited;
 	float				mass, damping;
 	physb3_body_t		body; /* -1 until bound */
@@ -109,6 +109,7 @@ static void SV_NodeLoader_Describe (sv_node_body_t *b, const editor_comp_physics
 	VectorCopy (joint->axis, b->axis);
 	if (VectorNormalize (b->axis) < 1e-6f) Set3 (b->axis, 0, 0, 1);
 	VectorAdd (b->origin, joint->anchor, b->pivot);
+	/* limits keep the unit they are given in: degrees to a hinge, units to a slider */
 	b->limited = joint->enable_limit && joint->limits[0] != joint->limits[1];
 	b->lower = q_min (joint->limits[0], joint->limits[1]);
 	b->upper = q_max (joint->limits[0], joint->limits[1]);
@@ -212,15 +213,24 @@ void SV_NodeLoader_Load (const char *json, size_t length)
  * tried again. */
 static qboolean SV_NodeLoader_Make (physb3_t *world, sv_node_body_t *b, edict_t *ent)
 {
-	if (b->type != EDITOR_JOINT_REVOLUTE)
+	if (b->type != EDITOR_JOINT_REVOLUTE && b->type != EDITOR_JOINT_PRISMATIC && b->type != EDITOR_JOINT_FIXED)
 	{
-		/* Prismatic and fixed joints have no wrapper yet: it stays put. */
-		Con_DPrintf ("NodeLoader: entity %d: joint type %d is not supported yet\n", b->edict, (int)b->type);
+		Con_DPrintf ("NodeLoader: entity %d: joint type %d is not known\n", b->edict, (int)b->type);
 		return false;
 	}
 	const physb3_body_t body = PhysB3_AddLooseBox (world, b->mins, b->maxs, b->origin, b->angles, b->mass, b->damping);
 	if (body < 0) return false;
-	if (!PhysB3_CreateHinge (world, body, b->pivot, b->axis, b->lower, b->upper, b->limited))
+	qboolean made;
+	switch (b->type)
+	{
+	case EDITOR_JOINT_REVOLUTE: made = PhysB3_CreateHinge (world, body, b->pivot, b->axis, b->lower, b->upper, b->limited); break;
+	case EDITOR_JOINT_PRISMATIC:
+		made = PhysB3_CreateSlider (world, body, b->pivot, b->axis, b->lower, b->upper, b->limited);
+		if (made) PhysB3_SetLinearDamping (world, body, b->damping); /* the joint's damping: a slider's is linear */
+		break;
+	default: made = PhysB3_CreateWeld (world, body, b->pivot); break;
+	}
+	if (!made)
 	{
 		PhysB3_Remove (world, body);
 		return false;
@@ -260,15 +270,16 @@ void SV_NodeLoader_Bind (void)
 	}
 }
 
-qboolean SV_NodeLoader_Hinge (const edict_t *ent, vec3_t pivot, vec3_t axis)
+qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis)
 {
 	if (!ent || ent->free) return false;
 	const int e = NUM_FOR_EDICT ((edict_t *)ent);
 	for (int i = 0; i < node_body_count; ++i)
 	{
 		const sv_node_body_t *b = &node_bodies[i];
-		if (b->edict != e || b->body < 0 || b->type != EDITOR_JOINT_REVOLUTE) continue;
+		if (b->edict != e || b->body < 0) continue;
 		if (SV_Box3D_BodyOf (ent) != b->body) return false;
+		*type = b->type;
 		VectorCopy (b->pivot, pivot);
 		VectorCopy (b->axis, axis);
 		return true;

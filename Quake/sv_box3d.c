@@ -340,7 +340,7 @@ void SV_Box3D_Tick (double frametime)
 			vec3_t eye;
 			VectorAdd (player->v.origin, player->v.view_ofs, eye);
 			SV_Grab_Update (&cl->cmd, eye, player->v.v_angle, mouse, seconds);
-			SV_Grab_ApplyTorque (sv_b3.world);
+			SV_Grab_Apply (sv_b3.world);
 		}
 		else
 		{

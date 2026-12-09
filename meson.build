@@ -594,6 +594,7 @@ srcs = [
     'Quake/strlcpy.c',
     'Quake/sv_ecs.c',
     'Quake/sv_grab.c',
+    'Quake/sv_grab_joint.c',
     'Quake/sv_nav.c',
     'Quake/nav_tile.c',
     'Quake/nav_graph.c',
@@ -1240,6 +1241,12 @@ test('Box3D bodies through holes in what they meet', phys_box3d_holes_test)
 phys_box3d_hinge_test = executable('phys_box3d_hinge_test', ['tests/phys_box3d_hinge_test.c', 'Quake/phys_box3d.c', 'Quake/box_world.c'],
     include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
 test('Hinged Box3D bodies turned by torque', phys_box3d_hinge_test)
+phys_box3d_joints_test = executable('phys_box3d_joints_test', ['tests/phys_box3d_joints_test.c', 'Quake/phys_box3d.c', 'Quake/box_world.c'],
+    include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+test('Sliding and welded Box3D bodies', phys_box3d_joints_test)
+sv_grab_joint_test = executable('sv_grab_joint_test', ['tests/sv_grab_joint_test.c', 'Quake/sv_grab_joint.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Grab applications by joint type', sv_grab_joint_test)
 editor_node_test = executable('editor_node_test', ['tests/editor_node_test.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node documents written and read back', editor_node_test)

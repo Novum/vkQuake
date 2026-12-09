@@ -721,6 +721,87 @@ bool PhysB3_CreateHinge (physb3_t *w, physb3_body_t body, const float pivot[3], 
 	return true;
 }
 
+/* A frame whose x is `x`, as a prismatic joint slides along its frame's x. */
+static b3Quat AlongX (b3Vec3 x)
+{
+	const b3Vec3	any = fabsf (x.z) < 0.9f ? (b3Vec3){0, 0, 1} : (b3Vec3){1, 0, 0};
+	const b3Vec3	z = b3Normalize (b3Cross (x, any)), y = b3Cross (z, x);
+	const b3Matrix3 m = {x, y, z};
+	return b3NormalizeQuat (b3MakeQuatFromMatrix (&m));
+}
+
+/* The still body a joint holds a body to, at `pivot`; the body's slot owns it. */
+static b3BodyId MakeAnchor (physb3_t *w, physb3_slot_t *slot, const float pivot[3])
+{
+	b3BodyDef anchor_def = b3DefaultBodyDef ();
+	anchor_def.type = b3_staticBody;
+	anchor_def.position = ToMetres (pivot);
+	const b3BodyId anchor = b3CreateBody (w->world, &anchor_def);
+	slot->anchor = anchor;
+	slot->anchored = true;
+	return anchor;
+}
+
+bool PhysB3_CreateSlider (physb3_t *w, physb3_body_t body, const float pivot[3], const float axis[3], float lower, float upper, bool enable_limit)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE || slot->anchored || !pivot || !axis) return false;
+	const b3Vec3 a = {axis[0], axis[1], axis[2]};
+	if (!(b3Length (a) > 1e-6f)) return false;
+	const b3BodyId	  anchor = MakeAnchor (w, slot, pivot);
+	const b3Transform frame = {ToMetres (pivot), AlongX (b3Normalize (a))};
+	const b3Transform at = b3Body_GetTransform (slot->id);
+	b3PrismaticJointDef def = b3DefaultPrismaticJointDef ();
+	def.base.bodyIdA = anchor;
+	def.base.bodyIdB = slot->id;
+	def.base.localFrameA = b3InvMulTransforms ((b3Transform){ToMetres (pivot), b3Quat_identity}, frame);
+	def.base.localFrameB = b3InvMulTransforms (at, frame);
+	if (enable_limit)
+	{
+		const float low = fminf (lower, upper) * TO_M, high = fmaxf (lower, upper) * TO_M;
+		def.enableLimit = high > low;
+		def.lowerTranslation = low;
+		def.upperTranslation = high;
+	}
+	b3CreatePrismaticJoint (w->world, &def);
+	b3Body_SetAwake (slot->id, true);
+	return true;
+}
+
+bool PhysB3_CreateWeld (physb3_t *w, physb3_body_t body, const float pivot[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE || slot->anchored || !pivot) return false;
+	const b3BodyId	  anchor = MakeAnchor (w, slot, pivot);
+	const b3Transform frame = {ToMetres (pivot), b3Quat_identity};
+	const b3Transform at = b3Body_GetTransform (slot->id);
+	b3WeldJointDef def = b3DefaultWeldJointDef (); /* zero hertz: as stiff as it goes */
+	def.base.bodyIdA = anchor;
+	def.base.bodyIdB = slot->id;
+	def.base.localFrameA = b3InvMulTransforms (frame, frame);
+	def.base.localFrameB = b3InvMulTransforms (at, frame);
+	b3CreateWeldJoint (w->world, &def);
+	b3Body_SetAwake (slot->id, true);
+	return true;
+}
+
+bool PhysB3_SetLinearDamping (physb3_t *w, physb3_body_t body, float damping)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE) return false;
+	b3Body_SetLinearDamping (slot->id, damping > 0 ? damping : 0);
+	return true;
+}
+
+/* Newtons, as Box3D has them, at the centre of mass. */
+bool PhysB3_ApplyForce (physb3_t *w, physb3_body_t body, const float force[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE || !force) return false;
+	b3Body_ApplyForceToCenter (slot->id, (b3Vec3){force[0], force[1], force[2]}, true);
+	return true;
+}
+
 void PhysB3_AngularVelocity (const physb3_t *w, physb3_body_t body, float velocity[3])
 {
 	physb3_slot_t *slot = Slot (w, body);

@@ -28,6 +28,29 @@ physb3_body_t PhysB3_AddLooseBox (physb3_t *world, const float mins[3], const fl
  * one, is not loose, or the axis is zero. */
 bool PhysB3_CreateHinge (physb3_t *world, physb3_body_t body, const float pivot[3], const float axis[3], float lower_deg, float upper_deg, bool enable_limit);
 
+/* Holds a loose body to the world by a prismatic joint: it slides along
+ * `axis` (in the world) through `pivot` and nowhere else, and does not turn.
+ * With enable_limit it slides only from `lower` to `upper` UNITS (Quake
+ * units, not degrees) away from where it is now. Same refusals as
+ * PhysB3_CreateHinge. */
+bool PhysB3_CreateSlider (physb3_t *world, physb3_body_t body, const float pivot[3], const float axis[3], float lower, float upper, bool enable_limit);
+
+/* Holds a loose body rigidly where it is, welded to the world at `pivot`
+ * (units). Same refusals as PhysB3_CreateHinge, but for the axis. */
+bool PhysB3_CreateWeld (physb3_t *world, physb3_body_t body, const float pivot[3]);
+
+/* How fast a loose body's linear speed dies away by itself, per second: a
+ * slider that is not damped coasts until it meets its limit. */
+bool PhysB3_SetLinearDamping (physb3_t *world, physb3_body_t body, float damping);
+
+/* Apply a world-space force to a loose body's centre for the next step,
+ * waking it. The force is in newtons, as Box3D has it: a direction is the
+ * same in either unit, so a caller with a force along a unit axis has
+ * nothing to convert; a force given in newton-units (a torque's lever is) is
+ * divided by PHYSB3_UNITS_PER_METRE only where a length is in it. False if
+ * the body is not a loose body of this world. */
+bool PhysB3_ApplyForce (physb3_t *world, physb3_body_t body, const float force[3]);
+
 /* How fast a body turns, in radians a second about each world axis. */
 void PhysB3_AngularVelocity (const physb3_t *world, physb3_body_t body, float velocity[3]);
 
