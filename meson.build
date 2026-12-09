@@ -560,7 +560,7 @@ srcs = [
     'Quake/editor_dialogs.c',
     'Quake/editor_model_preview.c',
     'Quake/editor_node.c',
-    'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c',
+    'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c',
     'Quake/editor_node_markers.c',
     'Quake/sv_node_loader.c',
     'Quake/sv_node_loader_hook.c',
@@ -1119,7 +1119,7 @@ editor_tools_test = executable('editor_tools_test',
 test('Editor embedded tool dispatch', editor_tools_test)
 
 editor_ui_test = executable('editor_ui_test',
-    ['tests/editor_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
+    ['tests/editor_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
     include_directories : 'Quake',
     dependencies : deps,
     c_args : cflags,
@@ -1148,7 +1148,7 @@ editor_materials_test = executable('editor_materials_test',
     override_options : ['b_ndebug=false'])
 test('Editor material library', editor_materials_test)
 editor_multiselect_test = executable('editor_multiselect_test',
-    ['tests/editor_multiselect_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
+    ['tests/editor_multiselect_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
     include_directories : 'Quake',
     dependencies : deps,
     c_args : cflags,
@@ -1160,7 +1160,7 @@ test('Editor scripted playtest inherited game arguments', python,
     args : [files('tests/smoke_scripted_editor.py'), '--check-arguments'])
 
 editor_orthographic_ui_test = executable('editor_orthographic_ui_test',
-    ['tests/editor_orthographic_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
+    ['tests/editor_orthographic_ui_test.c', 'Quake/editor_ui.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_markers.c', 'Quake/editor_node.c', 'Quake/editor_actions.c', 'Quake/editor_dialogs.c', 'Quake/editor_selection.c', 'Quake/editor_materials.c', 'Quake/texture_names.c', 'Quake/editor_schema.c', 'Quake/editor_map.c', 'Quake/ui_control.c', 'Quake/editor_controls.c', 'Quake/editor_node_panels.c'],
     include_directories : 'Quake',
     dependencies : deps,
     c_args : cflags,
@@ -1260,13 +1260,16 @@ test('Grab applications by joint type', sv_grab_joint_test)
 editor_node_test = executable('editor_node_test', ['tests/editor_node_test.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node documents written and read back', editor_node_test)
-editor_node_ui_test = executable('editor_node_ui_test', ['tests/editor_node_ui_test.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
+editor_node_ui_test = executable('editor_node_ui_test', ['tests/editor_node_ui_test.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('The editor\'s shared node document', editor_node_ui_test)
-editor_node_panels_test = executable('editor_node_panels_test', ['tests/editor_node_panels_test.c', 'Quake/editor_node_panels.c', 'Quake/ui_control.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
+editor_node_panels_test = executable('editor_node_panels_test', ['tests/editor_node_panels_test.c', 'Quake/editor_node_panels.c', 'Quake/ui_control.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('The node Hierarchy and Inspector panels', editor_node_panels_test)
-editor_node_markers_test = executable('editor_node_markers_test', ['tests/editor_node_markers_test.c', 'Quake/editor_node_markers.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c',
+editor_node_template_test = executable('editor_node_template_test', ['tests/editor_node_template_test.c', 'Quake/editor_node_template.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_fields.c', 'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Node templates', editor_node_template_test, args : [meson.project_source_root() / 'Misc/vq_pak/templates'])
+editor_node_markers_test = executable('editor_node_markers_test', ['tests/editor_node_markers_test.c', 'Quake/editor_node_markers.c', 'Quake/editor_node_ui.c', 'Quake/editor_node_template.c', 'Quake/editor_node_fields.c',
     'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node markers in the editor\'s views', editor_node_markers_test)

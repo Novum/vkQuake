@@ -3,6 +3,7 @@
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
 #include "editor_node_fields.h"
+#include "editor_node_template.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,6 +156,16 @@ void EditorNodeUI_UniqueName (char *out, size_t size)
 		for (size_t i = 0; i < node_doc.num_nodes && !used; ++i) used = node_doc.nodes[i].name && !strcmp (node_doc.nodes[i].name, out);
 		if (!used) return;
 	}
+}
+
+editor_node_id_t EditorNodeUI_PlaceTemplate (const char *name, const char *text, size_t length, const float origin[3], editor_node_id_t parent)
+{
+	EditorNodeUI_Init ();
+	char				  *before = EditorNodeUI_BeginStep ();
+	const editor_node_id_t id = EditorNodeTemplate_Place (&node_doc, name, text, length, origin, parent);
+	if (id != EDITOR_NODE_NONE) EditorNodeInspector_Select (id);
+	EditorNodeUI_EndStep (before);
+	return id;
 }
 
 editor_node_id_t EditorNodeUI_PlacePoint (const char *name, const float origin[3], editor_node_id_t parent)

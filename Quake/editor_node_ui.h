@@ -32,6 +32,10 @@ bool EditorNodeUI_Dirty (void);
 void EditorNodeUI_MarkDirty (void);
 void EditorNodeUI_MarkSaved (void);
 
+/* Place a template's nodes (editor_node_template.h) from its file text at
+ * `origin`, as one undo step, and select its root: the root's id, or
+ * EDITOR_NODE_NONE (nothing changed) if the text is no template. */
+editor_node_id_t EditorNodeUI_PlaceTemplate (const char *name, const char *text, size_t length, const float origin[3], editor_node_id_t parent);
 /* A name no node has: node_<n>. */
 void EditorNodeUI_UniqueName (char *out, size_t size);
 /* A free point node anywhere (not tied to worldspawn), with only a Transform.

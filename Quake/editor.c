@@ -15,6 +15,7 @@
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
 #include "editor_node_fields.h"
+#include "editor_node_template.h"
 #include "sv_node_source.h"
 #include <ctype.h>
 #include <limits.h>
@@ -2184,6 +2185,79 @@ static size_t Editor_NodeModels (void *ctx, char paths[][64], size_t capacity)
 	}
 	return count;
 }
+/* Node templates: templates/<name>.node.json in the game's folders and paks
+ * (editor_node_template.h). The engine's own pak has the starter ones. */
+#define EDITOR_TEMPLATE_ENDING ".node.json"
+static void Editor_AddTemplateName (char names[][64], size_t *count, size_t capacity, const char *file)
+{
+	const size_t length = strlen (file), ending = strlen (EDITOR_TEMPLATE_ENDING);
+	if (*count >= capacity || length <= ending || q_strcasecmp (file + length - ending, EDITOR_TEMPLATE_ENDING)) return;
+	char name[64];
+	if (length - ending >= sizeof (name)) return;
+	memcpy (name, file, length - ending); name[length - ending] = 0;
+	if (!EditorNodeTemplate_ValidName (name)) return;
+	for (size_t i = 0; i < *count; ++i) if (!q_strcasecmp (names[i], name)) return;
+	q_strlcpy (names[(*count)++], name, 64);
+}
+static size_t Editor_NodeTemplates (void *ctx, char names[][64], size_t capacity)
+{
+	(void)ctx;
+	size_t count = 0;
+	for (searchpath_t *search = com_searchpaths; search; search = search->next)
+	{
+		if (search->pack)
+		{
+			for (int i = 0; i < search->pack->numfiles; ++i)
+			{
+				const char *file = search->pack->files[i].name;
+				if (q_strncasecmp (file, "templates/", 10) || strchr (file + 10, '/')) continue;
+				Editor_AddTemplateName (names, &count, capacity, file + 10);
+			}
+			continue;
+		}
+		char folder[MAX_OSPATH];
+		q_snprintf (folder, sizeof (folder), "%s/templates", search->filename);
+		for (findfile_t *find = Sys_FindFirst (folder, "json"); find; find = Sys_FindNext (find))
+			if (!(find->attribs & FA_DIRECTORY)) Editor_AddTemplateName (names, &count, capacity, find->name);
+	}
+	return count;
+}
+static uint32_t Editor_NodePlaceTemplate (void *ctx, const char *name, const float origin[3])
+{
+	(void)ctx;
+	char path[MAX_QPATH], message[128];
+	if (!EditorNodeTemplate_ValidName (name) || q_snprintf (path, sizeof (path), "templates/%s" EDITOR_TEMPLATE_ENDING, name) >= (int)sizeof (path))
+	{ Editor_Status ("No such template"); return EDITOR_NODE_NONE; }
+	byte *data = COM_LoadFile (path, NULL);
+	if (!data) { q_snprintf (message, sizeof (message), "Could not read %s", path); Editor_Status (message); return EDITOR_NODE_NONE; }
+	const editor_node_id_t id = EditorNodeUI_PlaceTemplate (name, (const char *)data, (size_t)com_filesize, origin, EDITOR_NODE_NONE);
+	Mem_Free (data);
+	if (id == EDITOR_NODE_NONE) q_snprintf (message, sizeof (message), "%s is not a node template", path);
+	else q_snprintf (message, sizeof (message), "Placed %s at %.0f %.0f %.0f", name, origin[0], origin[1], origin[2]);
+	Editor_Status (message);
+	return id;
+}
+static qboolean Editor_NodeSaveTemplate (void *ctx, uint32_t id, const char *name)
+{
+	(void)ctx;
+	char clean[EDITOR_NODE_TEMPLATE_NAME], dir[MAX_OSPATH], path[MAX_OSPATH], temp[MAX_OSPATH], message[MAX_OSPATH + 32];
+	EditorNodeTemplate_CleanName (name, clean, sizeof (clean));
+	if (q_snprintf (dir, sizeof (dir), "%s/templates", com_gamedir) >= (int)sizeof (dir) ||
+		q_snprintf (path, sizeof (path), "%s/%s" EDITOR_TEMPLATE_ENDING, dir, clean) >= (int)sizeof (path) ||
+		q_snprintf (temp, sizeof (temp), "%s.quiver-tmp", path) >= (int)sizeof (temp))
+	{ Editor_Status ("Template path is too long"); return false; }
+	char *data = NULL; size_t size = 0;
+	if (!EditorNodeTemplate_Write (EditorNodeUI_Document (), id, clean, &data, &size)) { Editor_Status ("Select a node to save as a template"); return false; }
+	Sys_mkdir (dir); Sys_remove (temp);
+	/* a template of the same name is replaced: saving again updates it */
+	const qboolean ok = Editor_WriteChecked (temp, data, size, true) && Sys_rename (temp, path) == 0;
+	if (!ok) Sys_remove (temp);
+	free (data);
+	if (ok) q_snprintf (message, sizeof (message), "Saved template %s (templates/%s" EDITOR_TEMPLATE_ENDING ")", clean, clean);
+	else q_snprintf (message, sizeof (message), "Could not write %s", path);
+	Editor_Status (message);
+	return ok;
+}
 static size_t Editor_MapNames (void *ctx, const char **names, size_t capacity)
 {
 	(void)ctx;
@@ -3033,7 +3107,8 @@ void Editor_Init (void)
 	adapter.document_dirty = Editor_DocumentDirty; adapter.document_name = Editor_DocumentName;
 	adapter.map_names = Editor_MapNames; adapter.recent_maps = Editor_RecentMaps;
 	adapter.document_new = Editor_DocumentNew; adapter.document_open = Editor_DocumentOpen; adapter.document_save_as = Editor_DocumentSaveAs;
-	adapter.node_models = Editor_NodeModels;
+	adapter.node_models = Editor_NodeModels; adapter.node_templates = Editor_NodeTemplates;
+	adapter.node_place_template = Editor_NodePlaceTemplate; adapter.node_save_template = Editor_NodeSaveTemplate;
 	adapter.sector_mode = Editor_IsSectorMode; adapter.sector_face_id = Editor_SectorFaceId;
 	adapter.sector_prop_type = Editor_SectorPropType; adapter.sector_set_prop_type = Editor_SectorSetPropType; adapter.sector_create_prop = Editor_CreateProp;
 	adapter.sector_collision_enabled = Editor_SectorCollisionEnabled; adapter.sector_set_collision_enabled = Editor_SectorSetCollisionEnabled;
