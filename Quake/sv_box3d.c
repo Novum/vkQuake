@@ -523,7 +523,8 @@ void SV_Box3D_Touch (edict_t *pusher, edict_t *thing)
 qboolean SV_Box3D_Yields (const edict_t *hit)
 {
 	if (!hit || hit->free || !qcvm || qcvm != &sv.qcvm || hit == qcvm->edicts) return false;
-	/* A brush a node drives is that node. Either one's Stop Player holds. */
+	/* A brush a node drives is that node. Either one's Stop Player holds.
+	 * A fixed joint never yields: Stop Player is reported on for a weld. */
 	const edict_t *node = SV_NodeLoader_Drives (hit) ? SV_NodeLoader_Driver (hit) : hit;
 	qboolean	   stops = false;
 	if (node && SV_NodeLoader_StopPlayer (node, &stops))

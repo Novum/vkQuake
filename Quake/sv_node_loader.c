@@ -665,14 +665,18 @@ qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec
 	return true;
 }
 
-/* A node with a joint is a physics object. `*stops` is its Stop Player flag
- * (non-zero on the joint). False if `ent` is not one. */
+/* A node with a joint is a physics object. `*stops` is whether walking into
+ * it stops the player: Stop Player is on, or the joint is fixed. False if
+ * `ent` is not one. */
 qboolean SV_NodeLoader_StopPlayer (const edict_t *ent, qboolean *stops)
 {
 	if (!ent || ent->free || !stops || !sv.qcvm.ecs_world) return false;
 	const node_joint_t *joint = SV_NodeLoader_Of ((uint32_t)NUM_FOR_EDICT ((edict_t *)ent), NODE_COMP_JOINT);
 	if (!joint) return false;
-	*stops = joint->stop != 0;
+	/* A weld cannot be pushed, so it is a wall whatever Stop Player says: a
+	 * locked door stops the player. A hinge or a slider stops only when that
+	 * option is on; otherwise the player walks into it and shoves it. */
+	*stops = joint->stop != 0 || (int)joint->joint == NODE_JOINT_FIXED;
 	return true;
 }
 

@@ -310,7 +310,8 @@ a node with a joint, or the brush that node drives: the push is on the
 node's body, so a hinge swings. **Stop Player**, off by default, is the
 node's `stopPlayer` and a movable prop's own checkbox (the map key
 `stop_player`). On, the object is a wall again. A fixed joint cannot be
-pushed, so with Stop Player off the player walks through it. Box3D is told
+pushed, so it always stops the player: a locked door is a wall, and Stop
+Player is not offered for one. Box3D is told
 how fast the player means to go, from their movement keys.
 
 ### Settings

@@ -933,7 +933,8 @@ static void BuildInspector (void)
 			}
 			NumberRow (body, id, "joint.mass", "Mass (kg)", 0.5f);
 			NumberRow (body, id, "joint.damping", "Damping", 0.05f);
-			CheckRow (body, id, "joint.stop_player", "Stop Player");
+			/* A weld is a wall. Stop Player would only say the player walks through, which it does not. */
+			if (joint->type != EDITOR_JOINT_FIXED) CheckRow (body, id, "joint.stop_player", "Stop Player");
 		}
 	}
 	for (size_t s = 0; s < node->num_scripts; ++s)

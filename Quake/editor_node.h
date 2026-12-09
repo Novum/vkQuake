@@ -45,12 +45,13 @@ typedef enum
  *    a revolute joint, linear for a prismatic one); 0 for either means "the
  *    server's default" (50 kg, 1.0). stop_player is off by default: walking
  *    into the body pushes it and does not stop the player. On, it is a wall.
- *    A fixed joint cannot be pushed, so with this off the player walks
- *    through it. Default: revolute, axis (0,0,1), anchor 0, no limit.
+ *    A fixed joint cannot be pushed, so it always stops the player (a locked
+ *    door); stop_player is ignored for one. Default: revolute, axis (0,0,1),
+ *    anchor 0, no limit.
  *    All three are made into bodies: a revolute joint is a hinge, a prismatic
  *    one a slider (the body moves along the axis only and does not turn), a
- *    fixed one a weld to the world (a solid prop; a grab takes hold of it and
- *    moves nothing). The grab applies a torque about the axis to a revolute
+ *    fixed one a weld to the world (it stops the player; a grab takes hold of
+ *    it and moves nothing). The grab applies a torque about the axis to a revolute
  *    joint and a force along it to a prismatic one.
  *  Model: `path` is a model to show (precached by the server if the file
  *    exists); mins and maxs are the box of the body, about the node's origin.
@@ -89,7 +90,7 @@ typedef struct
 	float damping;
 	float mass;
 	bool enable_limit;
-	bool stop_player; /* walking into it stops the player; off, it is pushed */
+	bool stop_player; /* walking into it stops the player; off, it is pushed. Ignored for a fixed joint, which always stops */
 } editor_comp_physics_joint_t;
 
 /* Model: what is shown and the box of the body. */

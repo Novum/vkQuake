@@ -17,10 +17,11 @@ qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, con
  * Standing on it does not. With Stop Player off this is also how a walk that
  * is let through still shoves the body. */
 void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
-/* A door (a node with a joint, or a brush one drives) or a loose prop does
- * not stop a walking player, unless its Stop Player option is on. A floor
- * still holds them: the caller keeps a hit whose normal faces up. Anything
- * else, the world included, stops them. */
+/* A door (a node with a hinge or a slider, or a brush one drives) or a loose
+ * prop does not stop a walking player, unless its Stop Player option is on.
+ * A fixed joint always does: it cannot be pushed, so a locked door is a wall.
+ * A floor still holds them: the caller keeps a hit whose normal faces up.
+ * Anything else, the world included, stops them. */
 qboolean SV_Box3D_Yields (const edict_t *hit);
 /* The player walked into `thing` and was not stopped by it. `at` is the
  * contact, or NULL. A weld is not pushed. */

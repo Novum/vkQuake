@@ -82,7 +82,7 @@ typedef struct
 	float lower, upper; /* degrees for a revolute joint, units for a prismatic one */
 	float limited;	   /* the limits are used */
 	float mass, damping; /* 0: the server's default */
-	float stop;		   /* non-zero: walking into it stops the player. 0: it is pushed instead */
+	float stop;		   /* non-zero: walking into it stops the player. 0: it is pushed instead. A fixed joint always stops */
 } node_joint_t;
 
 typedef struct
