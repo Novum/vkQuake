@@ -10,6 +10,7 @@
 #include "sv_ragdoll.h"
 #include "sv_grab.h"
 #include "sv_node_loader.h"
+#include "node_components.h"
 
 extern cvar_t sv_gravity, sv_maxspeed;
 
