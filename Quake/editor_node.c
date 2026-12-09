@@ -161,6 +161,50 @@ bool EditorNode_SetParent (editor_document_t *doc, editor_node_id_t id, editor_n
 	return true;
 }
 
+/* Deletes a node. Its children are not deleted: they take its parent, since
+ * the hierarchy is a relation, not ownership. */
+bool EditorNode_Destroy (editor_document_t *doc, editor_node_id_t id)
+{
+	size_t at = doc ? doc->num_nodes : 0;
+	for (size_t i = 0; doc && i < doc->num_nodes; ++i)
+		if (doc->nodes[i].id == id) at = i;
+	if (!doc || at == doc->num_nodes) return false;
+	const editor_node_id_t parent = doc->nodes[at].parent;
+	editor_node_t		  *up = parent != EDITOR_NODE_NONE ? EditorNode_Get (doc, parent) : NULL;
+	if (up == &doc->nodes[at]) up = NULL;
+	for (size_t i = 0; i < doc->num_nodes; ++i)
+		if (i != at && doc->nodes[i].parent == id) doc->nodes[i].parent = parent;
+	if (up)
+	{
+		size_t kept = 0;
+		for (size_t i = 0; i < up->num_children; ++i)
+		{
+			const bool remove = up->children[i] == id;
+			const editor_node_t *child = EditorNode_Get (doc, up->children[i]);
+			if (remove || (child && child->parent != parent)) continue;
+			up->children[kept++] = up->children[i];
+		}
+		up->num_children = kept;
+		for (size_t i = 0; i < doc->num_nodes; ++i)
+		{
+			if (i == at || doc->nodes[i].parent != parent) continue;
+			bool listed = false;
+			for (size_t c = 0; c < up->num_children; ++c) listed |= up->children[c] == doc->nodes[i].id;
+			if (listed) continue;
+			editor_node_id_t *grown = realloc (up->children, (up->num_children + 1) * sizeof (*grown));
+			if (grown)
+			{
+				up->children = grown;
+				up->children[up->num_children++] = doc->nodes[i].id;
+			}
+		}
+	}
+	FreeNode (&doc->nodes[at]);
+	memmove (&doc->nodes[at], &doc->nodes[at + 1], (doc->num_nodes - at - 1) * sizeof (*doc->nodes));
+	--doc->num_nodes;
+	return true;
+}
+
 /* ------------------------------------------------------------------------
  * Components
  * ---------------------------------------------------------------------- */

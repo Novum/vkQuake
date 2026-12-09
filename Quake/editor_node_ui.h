@@ -71,6 +71,12 @@ typedef enum
 /* Like SetOrigin, and the move is one step of the undo history (and clears
  * what could be redone). Nothing is recorded if it did not move. */
 bool EditorNodeUI_MoveOrigin (editor_node_id_t id, const float origin[3]);
+/* Deletes a node as one undo step; its children take its parent (the
+ * hierarchy is a relation). The selection is none if it was that node.
+ * False, and nothing done, if there is no such node. */
+bool EditorNodeUI_DeleteNode (editor_node_id_t id);
+/* Removes a component the node has, as one undo step. False if it has none. */
+bool EditorNodeUI_RemoveComponent (editor_node_id_t id, editor_component_type_t type);
 /* The document's text now (malloc'd, or NULL), for EndStep. */
 char *EditorNodeUI_BeginStep (void);
 /* Takes BeginStep's text: if the document is different now, that is one undo

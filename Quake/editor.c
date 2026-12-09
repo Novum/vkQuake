@@ -2283,6 +2283,71 @@ static void Editor_NodeSet_f (void)
 	else q_snprintf (message, sizeof (message), "%s: %s", field->key, value);
 	Editor_Status (message);
 }
+/* A node named by an id or a name; if nothing, the selected one. */
+static editor_node_id_t Editor_NodeByText (const char *text)
+{
+	const editor_document_t *doc = EditorNodeUI_Document ();
+	if (!text || !*text) return EditorNodeInspector_Selected ();
+	char		 *end;
+	unsigned long id = strtoul (text, &end, 10);
+	if (*end == 0 && end != text && EditorNode_Get ((editor_document_t *)doc, (editor_node_id_t)id)) return (editor_node_id_t)id;
+	for (size_t i = 0; i < doc->num_nodes; ++i)
+		if (doc->nodes[i].name && !strcmp (doc->nodes[i].name, text)) return doc->nodes[i].id;
+	return EDITOR_NODE_NONE;
+}
+static const char *Editor_NodeLabel (editor_node_id_t id, char *out, size_t size)
+{
+	const editor_node_t *node = EditorNode_Get (EditorNodeUI_Document (), id);
+	if (node && node->name && *node->name) q_snprintf (out, size, "%u %s", (unsigned)id, node->name);
+	else q_snprintf (out, size, "%u", (unsigned)id);
+	return out;
+}
+static size_t Editor_NodeChildCount (editor_node_id_t id)
+{
+	const editor_document_t *doc = EditorNodeUI_Document ();
+	size_t					 n = 0;
+	for (size_t i = 0; i < doc->num_nodes; ++i) n += doc->nodes[i].parent == id;
+	return n;
+}
+/* editor_node_delete [id|name]: the node, else the selected one. One undo
+ * step. Children go up to its parent. */
+static void Editor_NodeDelete_f (void)
+{
+	if (Cmd_Argc () > 2) { Editor_Status ("Usage: editor_node_delete [id or name]"); return; }
+	const editor_node_id_t id = Editor_NodeByText (Cmd_Argc () == 2 ? Cmd_Argv (1) : NULL);
+	if (id == EDITOR_NODE_NONE) { Editor_Status (Cmd_Argc () == 2 ? "No such node" : "Select a node, or name one: editor_node_delete <id or name>"); return; }
+	char label[96], message[200];
+	Editor_NodeLabel (id, label, sizeof (label));
+	const size_t children = Editor_NodeChildCount (id);
+	if (!EditorNodeUI_DeleteNode (id)) { Editor_Status ("Could not delete the node"); return; }
+	if (children) q_snprintf (message, sizeof (message), "Node %s deleted; its %zu %s moved up to its parent", label, children, children == 1 ? "child" : "children");
+	else q_snprintf (message, sizeof (message), "Node %s deleted", label);
+	Editor_Status (message);
+}
+static editor_component_type_t Editor_ComponentByName (const char *name)
+{
+	static const struct { const char *name; editor_component_type_t type; } names[] = {
+		{"transform", EDITOR_COMP_TRANSFORM}, {"interactable", EDITOR_COMP_INTERACTABLE}, {"joint", EDITOR_COMP_PHYSICS_JOINT},
+		{"physicsjoint", EDITOR_COMP_PHYSICS_JOINT}, {"model", EDITOR_COMP_MODEL}, {"geometry", EDITOR_COMP_GEOMETRY}};
+	for (size_t i = 0; name && i < sizeof (names) / sizeof (names[0]); ++i)
+		if (!q_strcasecmp (name, names[i].name)) return names[i].type;
+	return EDITOR_COMP_NONE;
+}
+/* editor_node_remove <component>: take a component off the selected node.
+ * Like editor_property <name> "", which removes a property. */
+static void Editor_NodeRemove_f (void)
+{
+	if (Cmd_Argc () != 2) { Editor_Status ("Usage: editor_node_remove <transform|interactable|joint|model|geometry>"); return; }
+	const editor_node_id_t id = EditorNodeInspector_Selected ();
+	if (id == EDITOR_NODE_NONE) { Editor_Status ("Select a node first (click its marker, or editor_node_select)"); return; }
+	const editor_component_type_t type = Editor_ComponentByName (Cmd_Argv (1));
+	if (type == EDITOR_COMP_NONE) { Editor_Status ("No such component: transform, interactable, joint, model or geometry"); return; }
+	static const char *const names[] = {"", "Transform", "Interactable", "PhysicsJoint", "Model", "Geometry"};
+	char message[160];
+	if (!EditorNodeUI_RemoveComponent (id, type)) { q_snprintf (message, sizeof (message), "The selected node has no %s", names[type]); Editor_Status (message); return; }
+	q_snprintf (message, sizeof (message), "%s removed from the selected node", names[type]);
+	Editor_Status (message);
+}
 /* The nodes are also saved with the map; this saves them alone. */
 static void Editor_NodesSave_f (void)
 {
@@ -2886,6 +2951,7 @@ void Editor_Init (void)
 	Cmd_AddCommand ("editor_nodes", Editor_Nodes_f); Cmd_AddCommand ("editor_node_new", Editor_NodeNew_f); Cmd_AddCommand ("editor_node_select", Editor_NodeSelect_f);
 	Cmd_AddCommand ("editor_node_interactable", Editor_NodeInteractable_f); Cmd_AddCommand ("editor_node_joint", Editor_NodeJoint_f);
 	Cmd_AddCommand ("editor_nodes_save", Editor_NodesSave_f); Cmd_AddCommand ("editor_node_set", Editor_NodeSet_f);
+	Cmd_AddCommand ("editor_node_delete", Editor_NodeDelete_f); Cmd_AddCommand ("editor_node_remove", Editor_NodeRemove_f);
 	Cmd_AddCommand ("editor_prop_velocity", Editor_PropVelocity_f);
 	Cmd_AddCommand ("editor_light_intensity", Editor_LightIntensity_f);
 	Cmd_AddCommand ("editor_property", Editor_Property_f);

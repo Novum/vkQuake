@@ -296,3 +296,27 @@ editor_history_kind_t EditorNodeUI_HistoryPop (bool redo, editor_node_id_t *node
 	if (node) *node = shown;
 	return kind;
 }
+
+bool EditorNodeUI_DeleteNode (editor_node_id_t id)
+{
+	char *before = EditorNodeUI_BeginStep ();
+	if (!EditorNode_Destroy (&node_doc, id))
+	{
+		free (before);
+		return false;
+	}
+	if (EditorNodeInspector_Selected () == id) EditorNodeInspector_Select (EDITOR_NODE_NONE);
+	NodeUI_EndStep (before, id);
+	return true;
+}
+
+bool EditorNodeUI_RemoveComponent (editor_node_id_t id, editor_component_type_t type)
+{
+	EditorNodeUI_Init ();
+	editor_node_t *node = EditorNode_Get (&node_doc, id);
+	if (!node || !EditorNode_GetComponent (node, type)) return false;
+	char *before = EditorNodeUI_BeginStep ();
+	EditorNode_RemoveComponent (node, type);
+	NodeUI_EndStep (before, id);
+	return true;
+}

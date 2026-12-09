@@ -1075,6 +1075,29 @@ static void TestNodeMarkers (int key, int horizontal, int vertical, int hidden)
 	assert (EditorNodeInspector_Selected () == EDITOR_NODE_NONE && test_point_selected == 0);
 	EditorNodeUI_Clear (); EditorUI_Update ();
 }
+/* Delete with a node selected and nothing of the map: the node, one undo
+ * step. With something of the map selected, Delete is the map's as before. */
+static void TestNodeDelete (void)
+{
+	InitOrtho (); View ('1');
+	EditorNodeUI_Init (); EditorNodeUI_Clear ();
+	const float at[3] = {16, 48, 0};
+	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
+	EditorNodeUI_MakeGrabbable (id, EDITOR_JOINT_REVOLUTE);
+	EditorNodeUI_HistoryClear ();
+	EditorNodeInspector_Select (id); selected = -1; test_point_selected = -1; count = 1; EditorUI_Update ();
+	Key (K_DEL);
+	assert (!EditorNode_Get (EditorNodeUI_Document (), id) && EditorNodeInspector_Selected () == EDITOR_NODE_NONE && count == 1);
+	editor_node_id_t undone = EDITOR_NODE_NONE;
+	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id && EditorNode_Get (EditorNodeUI_Document (), id));
+	assert (EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_PHYSICS_JOINT));
+	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NONE);
+	/* the map's selection wins */
+	EditorNodeInspector_Select (id); selected = 0; EditorUI_Update ();
+	Key (K_DEL);
+	assert (count == 0 && EditorNode_Get (EditorNodeUI_Document (), id));
+	EditorNodeUI_Clear (); EditorUI_Update ();
+}
 int main (int argc, char **argv)
 {
 	EditorControls_SetChrome (&legacy_chrome);
@@ -1101,6 +1124,7 @@ int main (int argc, char **argv)
 	TestPaletteAndShortcuts ();
 	TestPanZoomOddResolution ();
 	TestInspector ();
+	TestNodeDelete ();
 	TestNodeMarkers ('1', 0, 1, 2); TestNodeMarkers ('2', 0, 2, 1); TestNodeMarkers ('3', 1, 2, 0);
 	puts ("orthographic viewport interaction tests passed");
 	return 0;

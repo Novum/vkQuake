@@ -66,6 +66,8 @@ node. Otherwise use the console:
 | `editor_node_set` | list the selected node's fields and values |
 | `editor_node_set <field>` | show one |
 | `editor_node_set <field> <value...>` | set one, checked; a field of a component the node lacks adds the component |
+| `editor_node_delete [id or name]` | delete a node, or the selected one (Delete does the same for the selected node when nothing of the map is selected) |
+| `editor_node_remove <component>` | take a component off the selected node: transform, interactable, joint (physicsjoint), model, geometry |
 | `editor_nodes_save` | write the nodes alone (they are also saved by `editor_save`) |
 
 ### Fields
@@ -102,6 +104,17 @@ Examples: `editor_node_set joint.axis 0 0 1`, `editor_node_set joint.limits
 `editor_node_set parent frame`.
 
 ### Undo
+
+Deleting a node (`editor_node_delete`, or Delete) and removing a component are
+undo steps too. **Children of a deleted node are not deleted**: they take its
+parent (or become roots), because the hierarchy is a relation, not ownership.
+Undo brings the node back with its id, components and children. Removing an
+Interactable or a PhysicsJoint makes the node not grabbable, and its marker
+turns blue at once (markers are rebuilt each frame); a node without a
+Transform has no marker. The inspector has no remove button for a component:
+the entity property rows remove a property by emptying the field, and a node's
+fields can be empty by themselves (a prompt, a model path), so removing is
+the command only. One node is selected at a time, so one is deleted.
 
 Every node change is one step of the editor's undo history, in order with the
 map's own steps: a drag, `editor_node_new`, `editor_node_interactable`,

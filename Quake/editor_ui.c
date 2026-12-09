@@ -1503,6 +1503,20 @@ static void EditorUI_ActDelete (void *user)
 		EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection (); ui.api.selection_remove (ui.api.context);
 		return;
 	}
+	/* A node selected with nothing of the map: the node. Whatever the map
+	 * has selected is deleted as before. */
+	if (EditorUI_SelectionCount () == 0 && EditorNodeInspector_Selected () != EDITOR_NODE_NONE)
+	{
+		const editor_node_id_t node = EditorNodeInspector_Selected ();
+		if (EditorUI_DragInProgress ()) return;
+		if (EditorNodeUI_DeleteNode (node))
+		{
+			char message[64];
+			q_snprintf (message, sizeof (message), "Node %u deleted", (unsigned)node);
+			EditorUI_SetStatus (message);
+		}
+		return;
+	}
 	int point = EditorUI_PointSelected ();
 	if (point >= 0 && ui.api.point_remove) { ui.api.point_remove (ui.api.context, point); return; }
 	if (!ui.api.remove_selected) return;

@@ -317,6 +317,76 @@ static void TestStepKinds (void)
 	EditorNodeUI_Clear ();
 }
 
+/* Deleting a node and removing a component, each one undo step. A deleted
+ * node's children take its parent; undoing brings the node back with its id
+ * and everything it had. */
+static bool IsChildOf (editor_node_id_t child, editor_node_id_t parent)
+{
+	editor_node_t *node = EditorNode_Get (EditorNodeUI_Document (), child);
+	return node && node->parent == parent;
+}
+static void TestDeleteRemove (void)
+{
+	EditorNodeUI_Init ();
+	EditorNodeUI_Clear ();
+	editor_node_id_t node = EDITOR_NODE_NONE;
+	char			 error[160], value[64];
+	const float		 at[3] = {8, 0, 0};
+	/* a - b - c, and a - d */
+	editor_node_id_t a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	editor_node_id_t b = EditorNodeUI_PlacePoint ("b", at, a);
+	editor_node_id_t c = EditorNodeUI_PlacePoint ("c", at, b);
+	editor_node_id_t d = EditorNodeUI_PlacePoint ("d", at, a);
+	EditorNodeUI_MakeGrabbable (b, EDITOR_JOINT_REVOLUTE);
+	EditorNodeUI_SetField (b, "joint.axis", "0 1 0", error, sizeof (error), NULL, 0);
+	EditorNodeUI_HistoryClear ();
+	EditorNodeInspector_Select (c);
+	editor_node_t *parent = EditorNode_Get (EditorNodeUI_Document (), a);
+	const size_t  listed_before = parent->num_children;
+
+	CHECK (EditorNodeUI_DeleteNode (b) && !EditorNode_Get (EditorNodeUI_Document (), b) && NodeCount () == 3, "b deleted");
+	CHECK (IsChildOf (c, a) && IsChildOf (d, a), "b's child went up to a");
+	parent = EditorNode_Get (EditorNodeUI_Document (), a);
+	bool lists_c = false, lists_b = false;
+	for (size_t i = 0; i < parent->num_children; ++i) { lists_c |= parent->children[i] == c; lists_b |= parent->children[i] == b; }
+	CHECK (lists_c && !lists_b, "a lists c, not b");
+	(void)listed_before;
+	CHECK (EditorNodeInspector_Selected () == c, "another node stays selected");
+	CHECK (!EditorNodeUI_DeleteNode (b) && !EditorNodeUI_DeleteNode (9999), "no such node: nothing done");
+
+	/* undo: b back, same id, grabbable, axis, child */
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == b && EditorNode_Get (EditorNodeUI_Document (), b), "b back, selected");
+	CHECK (HasComponent (b, EDITOR_COMP_INTERACTABLE) && HasComponent (b, EDITOR_COMP_PHYSICS_JOINT) && IsChildOf (b, a) && IsChildOf (c, b) &&
+			   EditorNodeFields_Get (EditorNodeUI_Document (), b, "joint.axis", value, sizeof (value)) && !strcmp (value, "0 1 0"),
+		"as it was");
+	parent = EditorNode_Get (EditorNodeUI_Document (), a);
+	CHECK (parent->num_children == listed_before, "a's list as it was");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "one step");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE && !EditorNode_Get (EditorNodeUI_Document (), b) && IsChildOf (c, a), "redone");
+	EditorNodeUI_HistoryPop (false, &node);
+
+	/* deleting a root: its children become roots */
+	editor_node_id_t e = EditorNodeUI_PlacePoint ("e", at, b);
+	EditorNodeUI_HistoryClear ();
+	CHECK (EditorNodeUI_DeleteNode (a) && IsChildOf (b, EDITOR_NODE_NONE) && IsChildOf (d, EDITOR_NODE_NONE) && IsChildOf (e, b), "root deleted");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && IsChildOf (b, a) && IsChildOf (d, a), "root back");
+
+	/* components */
+	EditorNodeInspector_Select (b);
+	CHECK (EditorNodeUI_RemoveComponent (b, EDITOR_COMP_INTERACTABLE) && !HasComponent (b, EDITOR_COMP_INTERACTABLE) && HasComponent (b, EDITOR_COMP_PHYSICS_JOINT),
+		"interactable removed");
+	CHECK (!EditorNodeUI_RemoveComponent (b, EDITOR_COMP_INTERACTABLE) && !EditorNodeUI_RemoveComponent (9999, EDITOR_COMP_MODEL), "not there: nothing done");
+	CHECK (EditorNodeUI_RemoveComponent (b, EDITOR_COMP_PHYSICS_JOINT) && !HasComponent (b, EDITOR_COMP_PHYSICS_JOINT), "joint removed");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == b && HasComponent (b, EDITOR_COMP_PHYSICS_JOINT) &&
+			   !HasComponent (b, EDITOR_COMP_INTERACTABLE),
+		"joint back");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && HasComponent (b, EDITOR_COMP_INTERACTABLE), "interactable back");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "nothing more");
+	CHECK (EditorNodeUI_RemoveComponent (b, EDITOR_COMP_TRANSFORM) && !HasComponent (b, EDITOR_COMP_TRANSFORM), "transform removed: no marker");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && HasComponent (b, EDITOR_COMP_TRANSFORM), "transform back");
+	EditorNodeUI_Clear ();
+}
+
 int main (void)
 {
 	TestShared ();
@@ -324,6 +394,7 @@ int main (void)
 	TestOwnDocument ();
 	TestHistory ();
 	TestStepKinds ();
+	TestDeleteRemove ();
 	EditorNodeUI_Shutdown ();
 	CHECK (!EditorNodeUI_Dirty (), "shut down");
 	if (failures) printf ("%d failures\n", failures);
