@@ -42,8 +42,8 @@ are:
   a root; a loop is refused. The **+** on its title, or a right click, opens
   **Create Node** (a node with a Transform in front of the camera, or under
   the cursor in a 2D view, snapped to the grid), **Create Empty** (no
-  components), **Create Child Node**, the templates there are, **Unparent** and
-  **Delete**.
+  components), **Create Child Node**, the templates there are
+  ([Templates](#templates)), **Unparent** and **Delete**.
 - **Inspector** at the right, with a second tab, **Map Properties**, that is
   the map's own inspector as it was (brushes, lights, models, entity
   properties). The dock turns to the Inspector when a node is selected and to
@@ -188,6 +188,48 @@ document's text before and after (it is small). The map's own snapshots are
 as they were (`editor.c`); `editor_node_ui.c` keeps the node steps and the
 order of both, 32 at most like the map's history. A new or reloaded document
 forgets them.
+
+## Templates
+
+A template is a node, and any nodes under it, kept in a file of its own to
+be placed again and again, the way a classname is placed in a Quake map:
+`templates/<name>.node.json` in the game's folder (or a pak). Its schema is
+the node file's below; the name is the file's (letters, digits, `_` and `-`).
+Transform origins in it are relative to the template's origin, which is its
+root node's place, so the root's origin is `0 0 0`.
+
+- **Placing**: the Hierarchy's **+** or right-click menu lists every
+  template as **Template: <name>**; choosing one places it like Create Node
+  (in front of the camera, or under the cursor in a 2D view, snapped), selects
+  it, and is one undo step. The root is named after the template
+  (`door_hinged`, then `door_hinged_2`...), the others keep their names or get
+  a `_2`; ids are fresh, the relation inside the template is kept, and every
+  Transform origin is moved by the place.
+- **Saving**: **Save as Template** on the Node card writes the selected node
+  and every node under it to `templates/<node name>.node.json` in the game's
+  folder (a name that is not a file name has its other characters made `_`),
+  replacing a template of that name, with origins made relative to the node.
+
+**Instances are copies, not links.** A placed template is ordinary nodes in
+the map's nodes.json with nothing that points back at the template, so
+editing or deleting a template later changes no map. A link with per-field
+overrides would need the document, the fields, undo and both loaders to know
+which values were overridden; that is more than this needs, so copy on place
+it is. Because instances are plain nodes the server's loader
+(`sv_node_loader.c`) needed no change, and a template file is itself a node
+document the loader (and `EditorNode_Parse`) reads.
+
+The engine's own pak ships two starters:
+
+| Template | |
+| --- | --- |
+| `door_hinged` | Interactable grab ("Open"), revolute PhysicsJoint about Z at the hinge edge, limits -100..0 degrees, 40 kg, damping 1; Model bounds 0 -4 -48 .. 56 4 48 (a 56x8x96 door), no model path yet |
+| `drawer_slider` | Interactable grab ("Pull"), prismatic PhysicsJoint along X, limits 0..24 units, 8 kg, damping 4; Model bounds -12 -16 -6 .. 12 16 6, no model path yet |
+
+Give an instance its Model path in the Inspector (or save your own template
+with one). `editor_node_template.c` is the pure part (placing, writing,
+names; tested by `editor_node_template_test`); `editor.c` lists, reads and
+writes the files.
 
 ## The node file (`maps/<mapname>.nodes.json`)
 
