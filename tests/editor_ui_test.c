@@ -79,6 +79,7 @@ qboolean EditorModelPreview_Ortho (editor_model_view_t *view, int width, int hei
 qboolean EditorModelPreview_Draw (cb_context_t *cbx, const editor_map_model_t *placement, const editor_model_view_t *view)
 { (void)cbx;(void)placement;(void)view;return true; }
 void GL_SetCanvasColor (float r, float g, float b, float a) { (void)r; (void)g; (void)b; (void)a; }
+void Con_Printf (const char *fmt, ...) { (void)fmt; } /* editor_node_inspector.c */
 void Draw_Character (cb_context_t *cbx, float x, float y, int c) { (void)cbx; (void)x; (void)y; (void)c; }
 void Draw_FillRGBA (cb_context_t *cbx, float x, float y, float w, float h, float r, float g, float b, float a)
 {

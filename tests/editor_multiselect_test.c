@@ -51,6 +51,7 @@ qboolean EditorModelPreview_Draw (cb_context_t *cbx, const editor_map_model_t *p
 typedef struct { void *texture; float x, y, w, h; } drawn_texture_t;
 static drawn_texture_t textures_drawn[64];
 static int			   texture_count;
+void Con_Printf (const char *fmt, ...) { (void)fmt; } /* editor_node_inspector.c */
 void Draw_UITexture (cb_context_t *cbx, struct gltexture_s *texture, float x, float y, float w, float h, const float *clip)
 {
 	(void)cbx; (void)clip;
