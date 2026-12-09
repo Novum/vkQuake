@@ -16,7 +16,7 @@
 
 #define EDITOR_MENU_ITEMS 64
 #define EDITOR_TOOL_BUTTONS 7
-#define EDITOR_CONTEXT_ITEMS 9
+#define EDITOR_CONTEXT_ITEMS 10
 #define EDITOR_CONTEXT_GROUPS 3
 /* Sizes in interface units; see editor_controls.h. */
 static const editor_chrome_t default_chrome = {24, 22, 220, 300, 900, 30};
@@ -483,7 +483,7 @@ static void EditorControls_RunContextAction (ui_control_t *control, void *user)
 static qboolean EditorControls_CreateContextMenu (void)
 {
 	static const struct { const char *id, *label; int group; } items[EDITOR_CONTEXT_ITEMS] = {
-		{"edit.duplicate", NULL, 0}, {"edit.delete", NULL, 0}, {"edit.merge", NULL, 0}, {"sector.cycle_type", NULL, 0},
+		{"edit.duplicate", NULL, 0}, {"edit.delete", NULL, 0}, {"edit.merge", NULL, 0}, {"edit.reference", NULL, 0}, {"sector.cycle_type", NULL, 0},
 		{"create.light", "Add Light Here", 1}, {"create.spawn", "Put Player Start Here", 1}, {"create.node", "Create Node Here", 1},
 		{"edit.select_all", NULL, 2}, {"edit.select_none", NULL, 2}};
 	controls.context_menu = UI_Add (UI_Root (controls.context), UI_MENU, "");
@@ -586,6 +586,11 @@ static size_t EditorControls_PanelModels (void *user, char paths[][EDITOR_NODE_P
 	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
 	return api->node_models ? api->node_models (api->context, paths, max) : 0;
 }
+static size_t EditorControls_PanelBrushRefs (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
+{
+	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->node_brush_refs ? api->node_brush_refs (api->context, names, max) : 0;
+}
 static size_t EditorControls_PanelTemplates (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
 {
 	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
@@ -613,7 +618,7 @@ static qboolean EditorControls_CreatePanels (void)
 	editor_node_panels_host_t host = {
 		.rect = EditorControls_PanelRect, .text = EditorControls_Text, .text_width = EditorControls_PanelTextWidth,
 		.line_height = EditorControls_PanelLineHeight, .status = EditorControls_PanelStatus, .place = EditorControls_PanelPlace,
-		.selected = EditorControls_PanelSelected, .models = EditorControls_PanelModels,
+		.selected = EditorControls_PanelSelected, .models = EditorControls_PanelModels, .brush_refs = EditorControls_PanelBrushRefs,
 		.templates = api->node_templates ? EditorControls_PanelTemplates : NULL,
 		.place_template = api->node_place_template ? EditorControls_PanelPlaceTemplate : NULL,
 		.save_template = api->node_save_template ? EditorControls_PanelSaveTemplate : NULL,

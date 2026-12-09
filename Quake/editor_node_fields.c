@@ -51,7 +51,7 @@ static const editor_node_field_t fields[F_COUNT] = {
 	[F_MODEL_PATH] = {"model.path", "Model", "A model to show, such as progs/door.mdl; empty for none.", EDITOR_COMP_MODEL},
 	[F_MINS] = {"model.mins", "Box mins", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
 	[F_MAXS] = {"model.maxs", "Box maxs", "The body's box about the origin: x y z.", EDITOR_COMP_MODEL},
-	[F_REF] = {"geometry.ref", "Geometry", "Brush data in the map: worldspawn or *N.", EDITOR_COMP_GEOMETRY},
+	[F_REF] = {"geometry.ref", "Geometry", "Brush data in the map: worldspawn, *N, or the name of a referencable brush or group.", EDITOR_COMP_GEOMETRY},
 };
 
 size_t					   EditorNodeFields_Count (void) { return F_COUNT; }
@@ -513,12 +513,17 @@ bool EditorNodeFields_Set (editor_document_t *doc, editor_node_id_t id, const ch
 	case F_REF:
 	{
 		bool ok = !strcmp (value, "worldspawn");
-		if (value[0] == '*' && value[1])
+		if (!ok && value[0] == '*' && value[1])
 		{
 			ok = true;
 			for (const char *p = value + 1; *p; ++p) ok &= isdigit ((unsigned char)*p) != 0;
 		}
-		if (!ok || strlen (value) >= sizeof (c.geometry.ref)) { Say (error, error_size, "geometry.ref: worldspawn or *N"); return false; }
+		if (!ok && value[0] && strlen (value) < sizeof (c.geometry.ref))
+		{
+			ok = isalpha ((unsigned char)value[0]) || value[0] == '_';
+			for (const char *p = value + 1; ok && *p; ++p) ok = isalnum ((unsigned char)*p) || *p == '_';
+		}
+		if (!ok || strlen (value) >= sizeof (c.geometry.ref)) { Say (error, error_size, "geometry.ref: worldspawn, *N, or a brush name"); return false; }
 		strcpy (c.geometry.ref, value);
 		break;
 	}

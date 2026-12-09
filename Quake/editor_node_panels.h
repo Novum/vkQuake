@@ -53,6 +53,9 @@ typedef struct
 	editor_node_id_t (*place_template) (void *user, const char *name, const float origin[3]);
 	/* Save a node as a template of a name; false with the reason as the status. Optional. */
 	bool (*save_template) (void *user, editor_node_id_t id, const char *name);
+	/* Brush refs a Geometry can point at: "worldspawn", "*N" and the names of
+	 * referencable brushes and groups. At most max; how many. Optional. */
+	size_t (*brush_refs) (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max);
 	/* A second tab on the Inspector's title, such as the map's own
 	 * properties, which the caller shows over the cards while it is chosen
 	 * (EditorNodePanels_SetTab). `tab` is told of a click on either. Optional. */

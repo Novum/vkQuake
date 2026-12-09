@@ -1548,6 +1548,26 @@ static void EditorUI_ActMerge (void *user)
 	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
 	if (!ui.api.selection_merge (ui.api.context)) EditorUI_FallbackError (old_status, "Merge rejected; the rooms must be joined by portals");
 }
+/* A brush or several of them, named so a node's Geometry can point at them. */
+static bool EditorUI_CanReference (void *user)
+{
+	(void)user;
+	if (!ui.api.selection_reference || !EditorUI_MultiSelect () || EditorUI_SectorMode () || EditorUI_DragInProgress ()) return false;
+	editor_item_t item; const int count = ui.api.selection_count (ui.api.context);
+	int volumes = 0;
+	for (int i = 0; i < count; ++i)
+	{
+		if (!ui.api.selection_item (ui.api.context, i, &item) || item.kind != EDITOR_ITEM_VOLUME) return false;
+		++volumes;
+	}
+	return volumes >= 1;
+}
+static void EditorUI_ActReference (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress () || !ui.api.selection_reference) return;
+	ui.api.selection_reference (ui.api.context);
+}
 /* The browser sets the material that new volumes and Apply Material use. */
 static bool EditorUI_CanBrowseMaterials (void *user) { (void)user; return ui.api.materials != NULL; }
 static void EditorUI_ActBrowseMaterials (void *user)
@@ -1998,6 +2018,7 @@ static editor_action_t editor_ui_actions[] = {
 	{"edit.select_all", "Select All", "Edit", {{'a', CTRL}}, EditorUI_CanSelectAll, NULL, EditorUI_ActSelectAll, NULL},
 	{"edit.select_none", "Select None", "Edit", {{'a', CTRL | SHIFT}}, EditorUI_CanSelectNone, NULL, EditorUI_ActSelectNone, NULL},
 	{"edit.merge", "Merge Rooms", "Edit", {{'m', CTRL}}, EditorUI_CanMerge, NULL, EditorUI_ActMerge, NULL},
+	{"edit.reference", "Make Referencable", "Edit", {{0, 0}}, EditorUI_CanReference, NULL, EditorUI_ActReference, NULL},
 	{"edit.nudge_forward", "Move Along View Axis +", "Edit", {{K_PGUP, 0}}, NULL, NULL, EditorUI_ActNudge, ARG (1)},
 	{"edit.nudge_back", "Move Along View Axis -", "Edit", {{K_PGDN, 0}}, NULL, NULL, EditorUI_ActNudge, ARG (-1)},
 	{"edit.extend", "Extend Along View Axis", "Edit", {{K_PGUP, SHIFT}}, NULL, NULL, EditorUI_ActResize, ARG (1)},

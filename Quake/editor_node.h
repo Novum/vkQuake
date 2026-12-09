@@ -53,10 +53,10 @@ typedef enum
  *  Model: `path` is a model to show (precached by the server if the file
  *    exists); mins and maxs are the box of the body, about the node's origin.
  *    A box that is not larger than 0 on every axis is "unsaid".
- *  Geometry: a REFERENCE to brush data that stays where it is, under the
- *    map's worldspawn: `ref` is "worldspawn" or a brush model "*N". The brush
- *    data itself is never in a node. If a Model has no bounds the body is the
- *    box of the referenced brush model, about the node's origin.
+ *  Geometry: a REFERENCE to brush data that stays in the map, never the data.
+ *    `ref` is "worldspawn", a brush model "*N", or the targetname of a brush
+ *    or brush group made referencable (one func_wall, or the entity those
+ *    brushes already were). The server finds that entity's model.
  * The body's box is, in order: the Model's bounds, the bounds of the model
  * the Model's path names, the Geometry's brush model, a 32-unit cube. */
 

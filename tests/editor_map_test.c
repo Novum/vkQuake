@@ -45,6 +45,39 @@ static void point_groups(void)
     assert(EditorMap_RemoveEntities(&m,NULL,0)&&m.num_entities==count-2);
     EditorMap_Free(&m);
 }
+static void brush_refs(void)
+{
+    editor_map_t m={0}; char names[8][EDITOR_MAP_REF_NAME], name[EDITOR_MAP_REF_NAME], error[80];
+    const double a[3]={0,0,0}, b[3]={32,32,32}, c[3]={64,0,0}, d[3]={96,32,32};
+    size_t first=99, door, group_entity;
+    assert(EditorMap_Init(&m));
+    assert(EditorMap_AddBox(&m,0,a,b,"stone1",NULL)&&EditorMap_AddBox(&m,0,c,d,"stone1",NULL));
+    assert(EditorMap_AddEntity(&m,"func_door",&door)&&EditorMap_AddBox(&m,door,a,b,"stone1",NULL));
+    assert(EditorMap_BrushRefs(&m,names,8)==2&&!strcmp(names[0],"worldspawn")&&!strcmp(names[1],"*1"));
+    const size_t both[]={1,0};
+    assert(EditorMap_MakeReferencable(&m,both,2,name,sizeof name,&first,error,sizeof error));
+    assert(!strcmp(name,"group")&&first==1&&m.entities[0].num_brushes==0);
+    assert(!strcmp(EditorMap_GetProperty(&m.entities[2],"classname"),"func_wall"));
+    assert(!strcmp(EditorMap_GetProperty(&m.entities[2],"targetname"),"group")&&m.entities[2].num_brushes==2);
+    assert(EditorMap_BrushRefs(&m,names,8)==3&&!strcmp(names[1],"*1")&&!strcmp(names[2],"group"));
+    /* The door is already one entity: naming it leaves the brushes where they are. */
+    const size_t one[]={0};
+    assert(EditorMap_MakeReferencable(&m,one,1,name,sizeof name,&first,error,sizeof error));
+    assert(!strcmp(name,"brush")&&!strcmp(EditorMap_GetProperty(&m.entities[1],"classname"),"func_door"));
+    assert(!strcmp(EditorMap_GetProperty(&m.entities[1],"targetname"),"brush")&&first==0&&m.entities[1].num_brushes==1);
+    assert(EditorMap_MakeReferencable(&m,one,1,name,sizeof name,&first,error,sizeof error)&&!strcmp(name,"brush"));
+    /* A group the compiler would fold into the world becomes a func_wall. */
+    assert(EditorMap_AddEntity(&m,"func_group",&group_entity)&&EditorMap_AddBox(&m,group_entity,a,b,"stone1",NULL));
+    size_t grouped=0; for(size_t e=0;e<group_entity;++e) grouped+=m.entities[e].num_brushes;
+    const size_t g[]={grouped};
+    assert(EditorMap_MakeReferencable(&m,g,1,name,sizeof name,&first,error,sizeof error));
+    assert(!strcmp(name,"brush2")&&!strcmp(EditorMap_GetProperty(&m.entities[group_entity],"classname"),"func_wall"));
+    assert(m.entities[group_entity].num_brushes==1&&first==grouped);
+    size_t count=m.num_entities; const size_t bad[]={1000};
+    assert(!EditorMap_MakeReferencable(&m,bad,1,name,sizeof name,&first,error,sizeof error)&&m.num_entities==count);
+    assert(!EditorMap_MakeReferencable(&m,NULL,1,name,sizeof name,NULL,error,sizeof error));
+    EditorMap_Free(&m);
+}
 static void point_entities(void)
 {
     editor_map_t m={0},loaded={0};double p[3]={24,-32,96},delta[3]={16,16,0},out[3];size_t light,duplicate;
@@ -219,6 +252,7 @@ static void model_entities(void)
 int main(void)
 {
     point_groups();
+    brush_refs();
     point_entities();
     light_colors();
     model_entities();

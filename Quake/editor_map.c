@@ -1276,3 +1276,254 @@ bool EditorMap_BrushResizeBox (editor_map_brush_t *brush, const double mins[3], 
 			brush->faces[face].points[point][face_axes[face]] = face_sides[face] ? maxs[face_axes[face]] : mins[face_axes[face]];
 	return true;
 }
+
+/* func_group and func_detail are added to the world and then dropped, so a
+ * name on them does not survive into the game. The same list as qbsp's
+ * IsWorldBrushEntity. */
+static bool WorldFoldedClass (const char *classname)
+{
+	static const char *const folded[] = {"func_group", "func_detail", "func_detail_illusionary", "func_detail_wall", "func_detail_fence", "func_illusionary_visblocker"};
+	if (!classname)
+		return false;
+	for (size_t i = 0; i < sizeof (folded) / sizeof (folded[0]); ++i)
+	{
+		const char *a = classname, *b = folded[i];
+		while (*a && *b && tolower ((unsigned char)*a) == tolower ((unsigned char)*b))
+		{
+			++a;
+			++b;
+		}
+		if (!*a && !*b)
+			return true;
+	}
+	return false;
+}
+static bool RefWord (const char *name)
+{
+	if (!name || !*name || strlen (name) >= EDITOR_MAP_REF_NAME)
+		return false;
+	if (!isalpha ((unsigned char)name[0]) && name[0] != '_')
+		return false;
+	for (const char *p = name + 1; *p; ++p)
+		if (!isalnum ((unsigned char)*p) && *p != '_')
+			return false;
+	return true;
+}
+static bool NameTaken (const editor_map_t *map, const char *name)
+{
+	for (size_t e = 0; e < map->num_entities; ++e)
+	{
+		const char *target = EditorMap_GetProperty (&map->entities[e], "targetname");
+		if (target && !strcmp (target, name))
+			return true;
+	}
+	return false;
+}
+static void PickRefName (const editor_map_t *map, bool group, char *out, size_t size)
+{
+	const char *base = group ? "group" : "brush";
+	if (!NameTaken (map, base))
+	{
+		snprintf (out, size, "%s", base);
+		return;
+	}
+	for (int n = 2; n < 100000; ++n)
+	{
+		snprintf (out, size, "%s%d", base, n);
+		if (!NameTaken (map, out))
+			return;
+	}
+	snprintf (out, size, "%s", base);
+}
+static bool LocateBrush (const editor_map_t *map, size_t index, size_t *entity, size_t *local)
+{
+	for (size_t e = 0; e < map->num_entities; ++e)
+	{
+		if (index < map->entities[e].num_brushes)
+		{
+			*entity = e;
+			*local = index;
+			return true;
+		}
+		index -= map->entities[e].num_brushes;
+	}
+	return false;
+}
+static size_t BrushGlobal (const editor_map_t *map, size_t entity)
+{
+	size_t index = 0;
+	for (size_t e = 0; e < entity && e < map->num_entities; ++e)
+		index += map->entities[e].num_brushes;
+	return index;
+}
+static void DetachBrush (editor_map_entity_t *entity, size_t local, editor_map_brush_t *out)
+{
+	*out = entity->brushes[local];
+	memmove (&entity->brushes[local], &entity->brushes[local + 1], (entity->num_brushes - local - 1) * sizeof (*entity->brushes));
+	--entity->num_brushes;
+}
+static int CompareSize (const void *a, const void *b)
+{
+	const size_t x = *(const size_t *)a, y = *(const size_t *)b;
+	return x < y ? -1 : x > y;
+}
+
+size_t EditorMap_BrushRefs (const editor_map_t *map, char names[][EDITOR_MAP_REF_NAME], size_t max)
+{
+	if (!map || !names || !max)
+		return 0;
+	size_t count = 0;
+	snprintf (names[count++], EDITOR_MAP_REF_NAME, "worldspawn");
+	int model = 0;
+	for (size_t e = 1; e < map->num_entities && count < max; ++e)
+	{
+		const editor_map_entity_t *entity = &map->entities[e];
+		if (!entity->num_brushes || WorldFoldedClass (EditorMap_GetProperty (entity, "classname")))
+			continue;
+		++model;
+		const char *target = EditorMap_GetProperty (entity, "targetname");
+		char next[EDITOR_MAP_REF_NAME];
+		if (RefWord (target))
+			snprintf (next, sizeof (next), "%s", target);
+		else
+			snprintf (next, sizeof (next), "*%d", model);
+		bool seen = false;
+		for (size_t i = 0; i < count; ++i)
+			seen = seen || !strcmp (names[i], next);
+		if (!seen)
+			snprintf (names[count++], EDITOR_MAP_REF_NAME, "%s", next);
+	}
+	return count;
+}
+
+bool EditorMap_MakeReferencable (editor_map_t *map, const size_t *brushes, size_t count, char *name, size_t name_size, size_t *out_first, char *error, size_t error_size)
+{
+	if (error && error_size)
+		error[0] = 0;
+	if (!map || !brushes || !count || !name || name_size < 16)
+	{
+		if (error && error_size)
+			snprintf (error, error_size, "Select a brush");
+		return false;
+	}
+	size_t *order = malloc (count * sizeof (*order));
+	size_t *entities = malloc (count * sizeof (*entities));
+	size_t *locals = malloc (count * sizeof (*locals));
+	if (!order || !entities || !locals)
+	{
+		free (order);
+		free (entities);
+		free (locals);
+		if (error && error_size)
+			snprintf (error, error_size, "Out of memory");
+		return false;
+	}
+	memcpy (order, brushes, count * sizeof (*order));
+	qsort (order, count, sizeof (*order), CompareSize);
+	bool ok = true;
+	for (size_t i = 0; ok && i < count; ++i)
+		ok = (i == 0 || order[i] != order[i - 1]) && LocateBrush (map, order[i], &entities[i], &locals[i]);
+	if (!ok)
+	{
+		free (order);
+		free (entities);
+		free (locals);
+		if (error && error_size)
+			snprintf (error, error_size, "No such brush");
+		return false;
+	}
+	/* Every brush of one entity that is not the world stays there: it is
+	 * already a model, or it becomes a func_wall so the name is not folded
+	 * away. Anything else is gathered into a new func_wall. */
+	bool whole = entities[0] != 0 && map->entities[entities[0]].num_brushes == count;
+	for (size_t i = 1; whole && i < count; ++i)
+		whole = entities[i] == entities[0];
+	if (whole)
+	{
+		editor_map_entity_t *entity = &map->entities[entities[0]];
+		if (WorldFoldedClass (EditorMap_GetProperty (entity, "classname")) && !EditorMap_SetProperty (entity, "classname", "func_wall"))
+		{
+			free (order);
+			free (entities);
+			free (locals);
+			if (error && error_size)
+				snprintf (error, error_size, "Could not make the brush referencable");
+			return false;
+		}
+		const char *existing = EditorMap_GetProperty (entity, "targetname");
+		if (!RefWord (existing))
+		{
+			PickRefName (map, count > 1, name, name_size);
+			if (!EditorMap_SetProperty (entity, "targetname", name))
+			{
+				free (order);
+				free (entities);
+				free (locals);
+				if (error && error_size)
+					snprintf (error, error_size, "Could not name the brush");
+				return false;
+			}
+		}
+		else
+			snprintf (name, name_size, "%s", existing);
+		if (out_first)
+			*out_first = BrushGlobal (map, entities[0]);
+		free (order);
+		free (entities);
+		free (locals);
+		return true;
+	}
+	const size_t old_entities = map->num_entities;
+	bool *sources = calloc (old_entities, sizeof (*sources));
+	editor_map_brush_t *taken = calloc (count, sizeof (*taken));
+	if (!sources || !taken)
+	{
+		free (sources);
+		free (taken);
+		free (order);
+		free (entities);
+		free (locals);
+		if (error && error_size)
+			snprintf (error, error_size, "Out of memory");
+		return false;
+	}
+	for (size_t i = 0; i < count; ++i)
+		sources[entities[i]] = true;
+	PickRefName (map, count > 1, name, name_size);
+	size_t created = 0;
+	const bool added = EditorMap_AddEntity (map, "func_wall", &created);
+	if (!added || !EditorMap_SetProperty (&map->entities[created], "targetname", name) ||
+		!Grow ((void **)&map->entities[created].brushes, count, sizeof (*map->entities[created].brushes)))
+	{
+		if (added)
+			EditorMap_RemoveEntity (map, created);
+		free (sources);
+		free (taken);
+		free (order);
+		free (entities);
+		free (locals);
+		if (error && error_size)
+			snprintf (error, error_size, "Could not make the brush referencable");
+		return false;
+	}
+	/* Highest first, so an earlier brush of the same entity keeps its index. */
+	for (size_t i = count; i-- > 0;)
+		DetachBrush (&map->entities[entities[i]], locals[i], &taken[i]);
+	memcpy (map->entities[created].brushes, taken, count * sizeof (*taken));
+	map->entities[created].num_brushes = count;
+	free (taken);
+	for (size_t e = old_entities; e-- > 1;)
+		if (sources[e] && map->entities[e].num_brushes == 0)
+		{
+			EditorMap_RemoveEntity (map, e);
+			if (e < created)
+				--created;
+		}
+	free (sources);
+	free (order);
+	free (entities);
+	free (locals);
+	if (out_first)
+		*out_first = BrushGlobal (map, created);
+	return true;
+}

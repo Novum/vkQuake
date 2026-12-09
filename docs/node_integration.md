@@ -165,12 +165,21 @@ document every frame.
 | `joint.mass`, `joint.damping` | 0 or more (0: the server's default); damping is angular for a hinge, linear for a slider |
 | `model.path` | one path, or nothing |
 | `model.mins`, `model.maxs` | x y z; mins <= maxs unless the other is all zero |
-| `geometry.ref` | `worldspawn` or `*N` |
+| `geometry.ref` | `worldspawn`, `*N`, or the name of a referencable brush or brush group |
 | `qs.<Component>.<field>` | a field of a component the map's script declares. A number, `1` or `0`, `x y z`, a targetname (or nothing, the world), or any text for a string. Setting one of a component the node has not got gives it that component first |
 
 Examples: `editor_node_set joint.axis 0 0 1`, `editor_node_set joint.limits
 -100 0`, `editor_node_set interactable.prompt "Open the door"`,
 `editor_node_set parent frame`.
+
+In a brush map, **Edit > Make Referencable** (or the same command on the
+scene menu) names the selected brushes so they appear in that dropdown. One
+brush that is already its own entity keeps that entity and gains a
+targetname; brushes of the world, or several brushes, become one `func_wall`.
+A `func_group` or `func_detail` is turned into a `func_wall`, because those
+are folded into the world at compile time and would lose the name. Ctrl-click
+selects more than one brush. The name is what `geometry.ref` stores, and at
+spawn the server uses that entity's brush model for the body's box.
 
 ### Undo
 
@@ -288,7 +297,7 @@ is `docs/examples/door.nodes.json`.
 | Interactable | `kind` "grab", `prompt` "", `strength` 1 |
 | PhysicsJoint | `joint` "revolute" (or "prismatic", "fixed"), `axis` (0,0,1), `anchor` 0, `limits` [lower, upper] in degrees (revolute) or game units (prismatic), `enableLimit` (true if `limits` are given and differ), `mass` kg, `damping`; 0 for mass or damping is the server's 50 kg and 1.0 |
 | Model | `path`, `mins`, `maxs`: the body's box about the node's origin |
-| Geometry | `ref`: "worldspawn" or "*N", a reference to brush data that stays in the map |
+| Geometry | `ref`: "worldspawn", "*N", or the targetname of a referencable brush or group |
 | a script component | `type` is the name the script declares (`Spin`), and every other key is a field: a number, `true`/`false`, a vector of three, or a string. A key the script does not name is kept. A field the file leaves out is the default (0, false, or nothing) once the script is known |
 
 ```json

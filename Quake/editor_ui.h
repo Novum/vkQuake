@@ -182,6 +182,12 @@ typedef struct
 	size_t (*node_templates) (void *context, char names[][64], size_t capacity);
 	uint32_t (*node_place_template) (void *context, const char *name, const float origin[3]);
 	qboolean (*node_save_template) (void *context, uint32_t id, const char *name);
+	/* Names a Geometry's brush ref can take, the same list EditorMap_BrushRefs
+	 * writes. Optional. */
+	size_t (*node_brush_refs) (void *context, char names[][64], size_t capacity);
+	/* Give the selected brushes one name a Geometry can point at. One undo
+	 * step. Optional; a brush map only. */
+	qboolean (*selection_reference) (void *context);
 } editor_ui_adapter_t;
 
 typedef enum

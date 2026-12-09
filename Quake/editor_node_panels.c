@@ -471,6 +471,18 @@ static void DropdownAction (ui_control_t *control, void *user)
 			MenuItem (label, DropdownChosen, (int)n->id, value, true);
 		}
 	}
+	else if (!strcmp (f->key, "geometry.ref"))
+	{
+		static char refs[EDITOR_NODE_PANELS_MODELS][EDITOR_NODE_PANELS_PATH];
+		size_t n = np.host.brush_refs ? np.host.brush_refs (np.host.user, refs, EDITOR_NODE_PANELS_MODELS) : 0;
+		if (!n)
+		{
+			snprintf (refs[0], sizeof (refs[0]), "worldspawn");
+			n = 1;
+		}
+		for (size_t i = 0; i < n; ++i)
+			MenuItem (refs[i], DropdownChosen, (int)i, refs[i], true);
+	}
 	else
 		for (int i = 0; f->options && f->options[i]; ++i) MenuItem (f->options[i], DropdownChosen, i, f->options[i], true);
 	for (int i = 0; i < np.choice_count; ++i)
@@ -898,7 +910,7 @@ static void BuildInspector (void)
 		VectorRow (body, id, "model.mins", "Bounds Min", 3, 1);
 		VectorRow (body, id, "model.maxs", "Bounds Max", 3, 1);
 	}
-	if (Has (node, EDITOR_COMP_GEOMETRY) && (body = Card ("Geometry", EDITOR_COMP_GEOMETRY, true))) TextRow (body, id, "geometry.ref", "Brush Ref");
+	if (Has (node, EDITOR_COMP_GEOMETRY) && (body = Card ("Geometry", EDITOR_COMP_GEOMETRY, true))) DropdownRow (body, id, "geometry.ref", "Brush Ref", NULL);
 	if (Has (node, EDITOR_COMP_INTERACTABLE) && (body = Card ("Interactable", EDITOR_COMP_INTERACTABLE, true)))
 	{
 		DropdownRow (body, id, "interactable.kind", "Kind", interaction_kinds);

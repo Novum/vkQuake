@@ -751,12 +751,6 @@ static void Editor_SelectionSet (void *ctx, const editor_item_t *items, int coun
 	EditorSelection_Clear (&editor.selection);
 	for (int i = 0; items && i < count; ++i)
 		if (Editor_ItemExists (items[i])) EditorSelection_Add (&editor.selection, items[i]);
-	/* Legacy brush maps are frozen at one selected item. */
-	if (!editor.sector_mode && editor.selection.count > 1)
-	{
-		editor_item_t primary; EditorSelection_Primary (&editor.selection, &primary);
-		EditorSelection_Clear (&editor.selection); EditorSelection_Add (&editor.selection, primary);
-	}
 	Editor_ApplyPrimary ();
 }
 /* The selected volumes and points as document indices, ascending. */
@@ -838,6 +832,27 @@ static qboolean Editor_SelectionMerge (void *ctx)
 	EditorSelection_Clear (&editor.selection); EditorSelection_Add (&editor.selection, (editor_item_t){EDITOR_ITEM_VOLUME, (int)merged});
 	Editor_ApplyPrimary ();
 	char message[64]; q_snprintf (message, sizeof (message), "Merged %u rooms into sector %u", (unsigned)nv, (unsigned)merged);
+	Editor_Status (message); return true;
+}
+/* The selected brushes become one named brush model a Geometry can point at. */
+static qboolean Editor_MakeReferencable (void *ctx)
+{
+	(void)ctx;
+	static size_t volumes[EDITOR_SELECTION_MAX], points[EDITOR_SELECTION_MAX]; size_t nv, np;
+	if (!editor.has_map || editor.sector_mode) { Editor_Status ("Brush references are for a brush map"); return false; }
+	Editor_SelectedIndices (volumes, &nv, points, &np);
+	if (!nv || np) { Editor_Status (np ? "A point entity is not a brush" : "Select a brush"); return false; }
+	editor_map_t map; char name[EDITOR_MAP_REF_NAME], error[160] = ""; size_t first = 0;
+	if (!Editor_Clone (&map)) return false;
+	if (!EditorMap_MakeReferencable (&map, volumes, nv, name, sizeof (name), &first, error, sizeof (error)))
+	{ EditorMap_Free (&map); Editor_Status (*error ? error : "Could not make the selection referencable"); return false; }
+	Editor_Commit (&map);
+	EditorSelection_Clear (&editor.selection);
+	for (size_t i = 0; i < nv && first + i <= (size_t)INT_MAX; ++i)
+		EditorSelection_Add (&editor.selection, (editor_item_t){EDITOR_ITEM_VOLUME, (int)(first + i)});
+	Editor_ApplyPrimary ();
+	char message[96];
+	q_snprintf (message, sizeof (message), nv > 1 ? "Brush group referencable as %s" : "Brush referencable as %s", name);
 	Editor_Status (message); return true;
 }
 /* Copies of every selected prop and point entity, offset together, become
@@ -2204,6 +2219,17 @@ static void Editor_AddModelPath (char paths[][64], size_t *count, size_t capacit
 	for (size_t i = 0; i < *count; ++i) if (!q_strcasecmp (paths[i], path)) return;
 	q_strlcpy (paths[(*count)++], path, 64);
 }
+static size_t Editor_BrushRefs (void *ctx, char names[][64], size_t capacity)
+{
+	(void)ctx;
+	if (!editor.has_map || editor.sector_mode)
+	{
+		if (!capacity) return 0;
+		q_strlcpy (names[0], "worldspawn", 64);
+		return 1;
+	}
+	return EditorMap_BrushRefs (&editor.map, names, capacity);
+}
 static size_t Editor_NodeModels (void *ctx, char paths[][64], size_t capacity)
 {
 	(void)ctx;
@@ -3148,6 +3174,7 @@ void Editor_Init (void)
 	adapter.selection_count = Editor_SelectionCount; adapter.selection_item = Editor_SelectionItem; adapter.selection_set = Editor_SelectionSet;
 	adapter.selection_translate = Editor_SelectionTranslate; adapter.selection_remove = Editor_SelectionRemove;
 	adapter.selection_merge = Editor_SelectionMerge;
+	adapter.selection_reference = Editor_MakeReferencable;
 	adapter.materials = Editor_Materials; adapter.materials_rescan = Editor_MaterialsRescan; adapter.material_thumbnail = Editor_MaterialThumbnail;
 	adapter.material_current = Editor_MaterialCurrent; adapter.material_set_current = Editor_MaterialSetCurrent;
 	adapter.material_export_wad = Editor_MaterialExportWad; adapter.material_wad_default = Editor_MaterialWadDefault;
@@ -3162,6 +3189,7 @@ void Editor_Init (void)
 	adapter.map_names = Editor_MapNames; adapter.recent_maps = Editor_RecentMaps;
 	adapter.document_new = Editor_DocumentNew; adapter.document_open = Editor_DocumentOpen; adapter.document_save_as = Editor_DocumentSaveAs;
 	adapter.node_models = Editor_NodeModels; adapter.node_templates = Editor_NodeTemplates;
+	adapter.node_brush_refs = Editor_BrushRefs;
 	adapter.node_place_template = Editor_NodePlaceTemplate; adapter.node_save_template = Editor_NodeSaveTemplate;
 	adapter.sector_mode = Editor_IsSectorMode; adapter.sector_face_id = Editor_SectorFaceId;
 	adapter.sector_prop_type = Editor_SectorPropType; adapter.sector_set_prop_type = Editor_SectorSetPropType; adapter.sector_create_prop = Editor_CreateProp;

@@ -22,7 +22,7 @@
  *   model.path            a model path, or nothing
  *   model.mins, model.maxs  x y z; mins <= maxs on each axis unless the other
  *                         is unsaid (all zero)
- *   geometry.ref          "worldspawn" or "*N"
+ *   geometry.ref          "worldspawn", "*N", or a brush or group's name
  *   qs.<Component>.<field>  a field of a component the map's script declares:
  *                         a number, 1 or 0, x y z, a targetname (or nothing,
  *                         the world), or any text for a string. Setting one

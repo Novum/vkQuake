@@ -58,6 +58,14 @@ static size_t HostTemplates (void *u, char names[][EDITOR_NODE_PANELS_PATH], siz
 	snprintf (names[0], EDITOR_NODE_PANELS_PATH, "door_hinged");
 	return 1;
 }
+static size_t HostBrushRefs (void *u, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
+{
+	(void)u;
+	if (max < 2) return 0;
+	snprintf (names[0], EDITOR_NODE_PANELS_PATH, "worldspawn");
+	snprintf (names[1], EDITOR_NODE_PANELS_PATH, "crate");
+	return 2;
+}
 static char				placed_template[64];
 static editor_node_id_t HostPlaceTemplate (void *u, const char *name, const float o[3])
 {
@@ -152,6 +160,7 @@ int main (void)
 	EditorNodeUI_Init ();
 	EditorNodeUI_Clear ();
 	editor_node_panels_host_t host = {NULL, Rect, Text, HostWidth, HostLine, HostStatus, HostPlace, HostSelected, HostModels, HostTemplates, HostPlaceTemplate, NULL};
+	host.brush_refs = HostBrushRefs;
 	CHECK (EditorNodePanels_Create (hierarchy, inspector, &host), "panels made");
 	Frame ();
 	CHECK (Drew ("Hierarchy") && Drew ("Inspector") && Drew ("No node selected."), "empty panels");
@@ -265,6 +274,13 @@ int main (void)
 	/* a model picked from the list */
 	CHECK (Click (EditorNodePanels_Button ("pick_model"), 1) && ChooseItem ("progs/door.mdl"), "a model picked");
 	CHECK (!strcmp (((editor_comp_model_t *)EditorNode_GetComponent (Node (door), EDITOR_COMP_MODEL))->path, "progs/door.mdl"), "model path set");
+
+	/* a brush ref chosen from the map's brushes and groups */
+	CHECK (Click (EditorNodePanels_Button ("add_component"), 1) && ChooseItem ("Geometry"), "geometry added");
+	CHECK (Click (EditorNodePanels_Dropdown ("geometry.ref"), 1) && ChooseItem ("crate"), "brush ref chosen");
+	CHECK (!strcmp (((editor_comp_geometry_t *)EditorNode_GetComponent (Node (door), EDITOR_COMP_GEOMETRY))->ref, "crate"), "ref is crate");
+	CHECK (Click (EditorNodePanels_Button ("remove:Geometry"), 1), "remove Geometry");
+	Frame ();
 
 	/* removing a component with its x */
 	CHECK (Click (EditorNodePanels_Button ("remove:Model"), 1), "remove Model");

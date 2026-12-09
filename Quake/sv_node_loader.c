@@ -84,11 +84,27 @@ static int SV_NodeLoader_ModelIndex (const char *path)
 }
 
 /* A brush model of the map by its name, "*N", or NULL. */
-static qmodel_t *SV_NodeLoader_Brush (const char *ref)
+static qmodel_t *SV_NodeLoader_BrushModel (const char *ref)
 {
-	if (ref[0] != '*') return NULL;
+	if (!ref || ref[0] != '*') return NULL;
 	for (int i = 1; i < MAX_MODELS && sv.model_precache[i]; ++i)
 		if (!strcmp (sv.model_precache[i], ref) && sv.models[i] && sv.models[i]->type == mod_brush) return sv.models[i];
+	return NULL;
+}
+/* "*N", or the targetname of a referencable brush or group: that entity's model. */
+static qmodel_t *SV_NodeLoader_Brush (const char *ref)
+{
+	if (!ref || !ref[0] || !strcmp (ref, "worldspawn")) return SV_NodeLoader_BrushModel (ref);
+	if (ref[0] == '*') return SV_NodeLoader_BrushModel (ref);
+	for (int i = 1; i < sv.qcvm.num_edicts; ++i)
+	{
+		edict_t *e = EDICT_NUM (i);
+		if (!e || e->free) continue;
+		const char *target = PR_GetString (e->v.targetname);
+		if (!target || !target[0] || strcmp (target, ref)) continue;
+		qmodel_t *brush = SV_NodeLoader_BrushModel (PR_GetString (e->v.model));
+		if (brush) return brush;
+	}
 	return NULL;
 }
 

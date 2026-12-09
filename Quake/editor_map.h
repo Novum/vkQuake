@@ -106,4 +106,19 @@ bool EditorMap_BrushTranslate (editor_map_brush_t *brush, const double delta[3])
 /* Resize only a six-sided axis-aligned box; all face mappings survive. */
 bool EditorMap_BrushResizeBox (editor_map_brush_t *brush, const double mins[3], const double maxs[3]);
 
+/* A name a node's Geometry can point at. "worldspawn" is always first, then
+ * each brush entity that compiles to its own model: its targetname, or "*N"
+ * when it has none (N is the model's number, worldspawn's being 0). A
+ * func_group or func_detail is folded into the world by the compiler, so it
+ * is not listed until it is made referencable. */
+#define EDITOR_MAP_REF_NAME 64
+size_t EditorMap_BrushRefs (const editor_map_t *map, char names[][EDITOR_MAP_REF_NAME], size_t max);
+/* The brushes at these indices (entity 0's brushes, then entity 1's, and so
+ * on) become one referencable brush model: a single brush keeps the entity
+ * it is already the whole of, and is given a targetname if it lacks one; a
+ * brush of the world, or several brushes, are moved into one func_wall.
+ * Several are a group. `name` receives the targetname. `out_first` is the
+ * index of the first of them afterwards. The map is unchanged on failure. */
+bool EditorMap_MakeReferencable (editor_map_t *map, const size_t *brushes, size_t count, char *name, size_t name_size, size_t *out_first, char *error, size_t error_size);
+
 #endif

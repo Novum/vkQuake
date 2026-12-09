@@ -169,8 +169,9 @@ static void TestModelGeometry (void)
 	CHECK (Refused ("model.maxs", "4 32 -1", "mins must not be above maxs"), "maxs below mins");
 	CHECK (Set ("model.maxs", "0 0 0") && Set ("model.mins", "8 8 8"), "an unsaid side is not compared");
 	CHECK (Set ("model.path", "") && Is ("model.path", ""), "no model");
-	CHECK (Set ("geometry.ref", "*3") && Is ("geometry.ref", "*3") && Set ("geometry.ref", "worldspawn"), "ref");
-	CHECK (Refused ("geometry.ref", "*", "worldspawn or *N") && Refused ("geometry.ref", "*x", "worldspawn or *N") && Refused ("geometry.ref", "brush", "worldspawn"),
+	CHECK (Set ("geometry.ref", "*3") && Is ("geometry.ref", "*3") && Set ("geometry.ref", "worldspawn") && Set ("geometry.ref", "crate"), "ref");
+	CHECK (Refused ("geometry.ref", "*", "worldspawn") && Refused ("geometry.ref", "*x", "worldspawn") && Refused ("geometry.ref", "two words", "brush name") &&
+			   Refused ("geometry.ref", "1crate", "brush name"),
 		"refs");
 }
 
