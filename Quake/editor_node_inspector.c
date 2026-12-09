@@ -1,67 +1,151 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Minimal inspector surface for the node document.
- * Call from the existing editor UI when a node is selected. */
-#include "quakedef.h"
-#include "editor_node.h"
+/* What the editor shows of the node document. See editor_node_inspector.h. */
+#include "editor_node_inspector.h"
+#include "editor_node_ui.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static editor_document_t *insp_doc;
-static editor_node_id_t insp_selected;
+static editor_node_id_t	  insp_selected;
 
 void EditorNodeInspector_SetDocument (editor_document_t *doc)
 {
+	if (doc != insp_doc) insp_selected = EDITOR_NODE_NONE;
 	insp_doc = doc;
 }
 
 void EditorNodeInspector_Select (editor_node_id_t id)
 {
-	insp_selected = id;
+	insp_selected = insp_doc && id != EDITOR_NODE_NONE && EditorNode_Get (insp_doc, id) ? id : EDITOR_NODE_NONE;
 }
 
-void EditorNodeInspector_Draw (void)
+editor_node_id_t EditorNodeInspector_Selected (void)
 {
-	if (!insp_doc) return;
-	Con_Printf ("--- Node Inspector ---\n");
+	/* A node that has gone is not selected. */
+	if (insp_doc && insp_selected != EDITOR_NODE_NONE && !EditorNode_Get (insp_doc, insp_selected)) insp_selected = EDITOR_NODE_NONE;
+	return insp_doc ? insp_selected : EDITOR_NODE_NONE;
+}
+
+bool EditorNodeInspector_SelectByName (const char *name)
+{
+	if (!insp_doc || !name || !*name) return false;
 	for (size_t i = 0; i < insp_doc->num_nodes; ++i)
-	{
-		editor_node_t *n = &insp_doc->nodes[i];
-		const char *mark = (n->id == insp_selected) ? ">" : " ";
-		Con_Printf ("%s [%u] %s\n", mark, n->id, n->name ? n->name : "(unnamed)");
-		if (n->id == insp_selected)
+		if (insp_doc->nodes[i].name && !strcmp (insp_doc->nodes[i].name, name))
 		{
-			for (size_t c = 0; c < n->num_components; ++c)
-			{
-				const char *tname = "?";
-				switch (n->components[c].type)
-				{
-				case EDITOR_COMP_TRANSFORM: tname = "Transform"; break;
-				case EDITOR_COMP_INTERACTABLE: tname = "Interactable"; break;
-				case EDITOR_COMP_PHYSICS_JOINT: tname = "PhysicsJoint"; break;
-				default: break;
-				}
-				Con_Printf ("    - %s\n", tname);
-			}
+			insp_selected = insp_doc->nodes[i].id;
+			return true;
+		}
+	return false;
+}
+
+bool EditorNodeInspector_SelectByText (const char *text)
+{
+	if (!insp_doc || !text || !*text) return false;
+	char *end;
+	const unsigned long id = strtoul (text, &end, 10);
+	if (!*end && id > 0 && id < 0xffffffffUL && EditorNode_Get (insp_doc, (editor_node_id_t)id))
+	{
+		insp_selected = (editor_node_id_t)id;
+		return true;
+	}
+	return EditorNodeInspector_SelectByName (text);
+}
+
+static bool AddDefault (editor_component_type_t type)
+{
+	editor_node_t *node = insp_doc ? EditorNode_Get (insp_doc, EditorNodeInspector_Selected ()) : NULL;
+	if (!node) return false;
+	union
+	{
+		editor_comp_interactable_t i;
+		editor_comp_physics_joint_t j;
+	} c;
+	EditorNode_DefaultComponent (type, &c, sizeof (c));
+	if (!EditorNode_AddComponent (node, type, &c, EditorNode_ComponentSize (type))) return false;
+	EditorNodeUI_MarkDirty ();
+	return true;
+}
+
+bool EditorNodeInspector_AddInteractable (void) { return AddDefault (EDITOR_COMP_INTERACTABLE); }
+bool EditorNodeInspector_AddJoint (void) { return AddDefault (EDITOR_COMP_PHYSICS_JOINT); }
+
+static void Line (char lines[][EDITOR_NODE_LINE_SIZE], size_t max, size_t *n, const char *fmt, ...)
+{
+	if (*n >= max) return;
+	va_list ap;
+	va_start (ap, fmt);
+	vsnprintf (lines[*n], EDITOR_NODE_LINE_SIZE, fmt, ap);
+	va_end (ap);
+	++*n;
+}
+
+static void Components (const editor_node_t *node, char lines[][EDITOR_NODE_LINE_SIZE], size_t max, size_t *n)
+{
+	for (size_t c = 0; c < node->num_components; ++c)
+	{
+		const void *d = node->components[c].data;
+		switch (node->components[c].type)
+		{
+		case EDITOR_COMP_TRANSFORM:
+		{
+			const editor_comp_transform_t *t = d;
+			Line (lines, max, n, "    Transform  %g %g %g  angles %g %g %g", t->origin[0], t->origin[1], t->origin[2], t->angles[0], t->angles[1], t->angles[2]);
+			break;
+		}
+		case EDITOR_COMP_INTERACTABLE:
+		{
+			const editor_comp_interactable_t *i = d;
+			Line (lines, max, n, "    Interactable  %s \"%s\" x%g", i->type, i->prompt, i->strength);
+			break;
+		}
+		case EDITOR_COMP_PHYSICS_JOINT:
+		{
+			const editor_comp_physics_joint_t *j = d;
+			Line (lines, max, n, "    PhysicsJoint  %s axis %g %g %g", j->type == EDITOR_JOINT_PRISMATIC ? "prismatic" : j->type == EDITOR_JOINT_FIXED ? "fixed" : "revolute",
+				j->axis[0], j->axis[1], j->axis[2]);
+			if (j->enable_limit) Line (lines, max, n, "      limits %g to %g, %g kg", j->limits[0], j->limits[1], j->mass);
+			else Line (lines, max, n, "      no limits, %g kg", j->mass);
+			break;
+		}
+		case EDITOR_COMP_MODEL:
+		{
+			const editor_comp_model_t *m = d;
+			Line (lines, max, n, "    Model  %s", m->path[0] ? m->path : "(none)");
+			break;
+		}
+		case EDITOR_COMP_GEOMETRY: Line (lines, max, n, "    Geometry  %s", ((const editor_comp_geometry_t *)d)->ref); break;
+		default: break;
 		}
 	}
 }
 
-/* Quick actions for the selected node. */
-void EditorNodeInspector_AddInteractable (void)
+size_t EditorNodeInspector_Lines (char lines[][EDITOR_NODE_LINE_SIZE], size_t max)
 {
-	if (!insp_doc || insp_selected == EDITOR_NODE_NONE) return;
-	editor_node_t *n = EditorNode_Get (insp_doc, insp_selected);
-	if (!n) return;
-	editor_comp_interactable_t it = { .type = "grab", .strength = 1.0f };
-	q_strlcpy (it.prompt, "Use", sizeof (it.prompt));
-	EditorNode_AddComponent (n, EDITOR_COMP_INTERACTABLE, &it, sizeof (it));
+	size_t n = 0;
+	if (!insp_doc || !insp_doc->num_nodes || !lines) return 0;
+	const editor_node_id_t selected = EditorNodeInspector_Selected ();
+	Line (lines, max, &n, "NODES %zu%s", insp_doc->num_nodes, EditorNodeUI_Dirty () ? " *" : "");
+	/* A window of the nodes about the selected one. */
+	const size_t rows = 5;
+	size_t		 at = 0;
+	for (size_t i = 0; i < insp_doc->num_nodes; ++i)
+		if (insp_doc->nodes[i].id == selected) at = i;
+	size_t first = at > rows / 2 ? at - rows / 2 : 0;
+	if (first + rows > insp_doc->num_nodes) first = insp_doc->num_nodes > rows ? insp_doc->num_nodes - rows : 0;
+	for (size_t i = first; i < insp_doc->num_nodes && i < first + rows; ++i)
+	{
+		const editor_node_t *node = &insp_doc->nodes[i];
+		Line (lines, max, &n, "%c [%u] %s%s", node->id == selected ? '>' : ' ', node->id, node->name ? node->name : "(unnamed)",
+			node->parent ? " (child)" : "");
+	}
+	const editor_node_t *node = selected ? EditorNode_Get (insp_doc, selected) : NULL;
+	if (node)
+	{
+		if (node->parent) Line (lines, max, &n, "    parent [%u]", node->parent);
+		Components (node, lines, max, &n);
+	}
+	return n;
 }
-
-void EditorNodeInspector_AddJoint (void)
-{
-	if (!insp_doc || insp_selected == EDITOR_NODE_NONE) return;
-	editor_node_t *n = EditorNode_Get (insp_doc, insp_selected);
-	if (!n) return;
-	editor_comp_physics_joint_t j = { .type = EDITOR_JOINT_REVOLUTE, .mass = 50.0f };
-	j.axis[2] = 1.0f;
-	EditorNode_AddComponent (n, EDITOR_COMP_PHYSICS_JOINT, &j, sizeof (j));
-}
-

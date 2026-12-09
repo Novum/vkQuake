@@ -1285,6 +1285,20 @@ void EditorUI_Update (void)
 		ui.drag = EDIT_DRAG_NONE;
 		EditorUI_SetStatus ("Light move cancelled: document changed");
 	}
+	/* A point entity picked in the map selects the node of the same targetname,
+	 * if there is one; the node panel follows it, and may be moved on by the
+	 * editor_node_select command until another point is picked. */
+	{
+		static int followed = -2;
+		const int  point = EditorUI_PointSelected ();
+		if (point != followed)
+		{
+			followed = point;
+			const editor_map_entity_t *entity = point >= 0 ? EditorUI_Entity (point) : NULL;
+			const char				  *name = entity ? EditorMap_GetProperty (entity, "targetname") : NULL;
+			if (name && *name) EditorNodeInspector_SelectByName (name);
+		}
+	}
 	if (ui.last_face_click.valid && !Editor3D_SameFaceClickView (&ui.last_face_click)) ui.last_face_click.valid = false;
 	if (ui.face_press.valid && !Editor3D_SameFaceClickView (&ui.face_press))
 	{
@@ -2565,13 +2579,25 @@ void EditorUI_GetInfo (char *out, size_t size)
 		if (used < size) q_snprintf (out + used, size - used, "  %s %d", is_model ? (model.character ? "CHARACTER" : "MODEL") : "LIGHT", point);
 	}
 }
+/* The node document's panel, over the bottom left of the scene: the nodes and
+ * the selected one's components. Nothing if the map has no nodes. */
+static void EditorUI_DrawNodes (cb_context_t *cbx)
+{
+	char		 lines[EDITOR_NODE_LINES][EDITOR_NODE_LINE_SIZE];
+	const size_t count = EditorNodeInspector_Lines (lines, EDITOR_NODE_LINES);
+	if (!count) return;
+	const float scale = EditorUI_Scale (), step = (EDITOR_TEXT_EM + 3) * scale;
+	const float x = EditorUI_Left () + 8 * scale, y = EditorUI_Bottom () - ((float)count + 1) * step;
+	EditorUI_FillClipped (cbx, x - 4 * scale, y - 2 * scale, 440 * scale, (float)count * step + 6 * scale, 0, 0.6f);
+	for (size_t i = 0; i < count; ++i)
+		EditorUI_Text (cbx, x, y + (float)i * step, lines[i]);
+}
 void EditorUI_Draw (cb_context_t *cbx)
 {
 	if (!ui.active) return;
-	EditorNodeInspector_Draw ();
 	EditorUI_RefreshShownSelection ();
 	EditorUI_PreparePortalEdges ();
-	if (ui.perspective) { Editor3D_Draw (cbx); EditorUI_DrawGizmo (cbx); EditorControls_Draw (cbx); return; }
+	if (ui.perspective) { Editor3D_Draw (cbx); EditorUI_DrawGizmo (cbx); EditorUI_DrawNodes (cbx); EditorControls_Draw (cbx); return; }
 	const int h = EditorUI_HAxis (), v = EditorUI_VAxis ();
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
@@ -2662,6 +2688,7 @@ void EditorUI_Draw (cb_context_t *cbx)
 		}
 	}
 	EditorUI_DrawGizmo (cbx);
+	EditorUI_DrawNodes (cbx);
 	EditorControls_Draw (cbx);
 }
 
