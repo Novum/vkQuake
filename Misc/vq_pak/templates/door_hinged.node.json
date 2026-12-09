@@ -1,0 +1,12 @@
+{
+"version": 2,
+"nodes": [
+{"id": 1, "name": "door_hinged", "parent": 0, "components": [
+  {"type": "Transform", "origin": [0, 0, 0], "angles": [0, 0, 0], "scale": 1},
+  {"type": "Interactable", "kind": "grab", "prompt": "Open", "strength": 1},
+  {"type": "PhysicsJoint", "joint": "revolute", "axis": [0, 0, 1], "anchor": [0, 0, 0],
+   "limits": [-100, 0], "enableLimit": true, "mass": 40, "damping": 1},
+  {"type": "Model", "path": "", "mins": [0, -4, -48], "maxs": [56, 4, 48]}
+]}
+]
+}

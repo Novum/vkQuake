@@ -1,0 +1,12 @@
+{
+"version": 2,
+"nodes": [
+{"id": 1, "name": "drawer_slider", "parent": 0, "components": [
+  {"type": "Transform", "origin": [0, 0, 0], "angles": [0, 0, 0], "scale": 1},
+  {"type": "Interactable", "kind": "grab", "prompt": "Pull", "strength": 1},
+  {"type": "PhysicsJoint", "joint": "prismatic", "axis": [1, 0, 0], "anchor": [0, 0, 0],
+   "limits": [0, 24], "enableLimit": true, "mass": 8, "damping": 4},
+  {"type": "Model", "path": "", "mins": [-12, -16, -6], "maxs": [12, 16, 6]}
+]}
+]
+}
