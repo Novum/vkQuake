@@ -130,9 +130,11 @@ static qmodel_t *SV_Box3D_Brushes (const edict_t *ent)
 	return model && model->type == mod_brush ? model : NULL;
 }
 
-/* A map's prop_movable, the engine's own and not the game's. */
+/* A map's prop_movable, the engine's own and not the game's. One a node's
+ * Geometry has claimed moves with that node instead (sv_node_loader.c). */
 static qboolean SV_Box3D_IsProp (const edict_t *ent)
 {
+	if (SV_NodeLoader_Drives (ent)) return false;
 	if (ent->free || ent->v.solid == SOLID_NOT || ent->v.solid == SOLID_TRIGGER) return false;
 	if (ent->v.movetype != MOVETYPE_TOSS && ent->v.movetype != MOVETYPE_NONE) return false;
 	if (!SV_Box3D_BrushModel (ent) || strcmp (PR_GetString (ent->v.classname), "prop_movable")) return false;
@@ -208,9 +210,12 @@ static void SV_Box3D_GiveBack (int e, edict_t *ent)
 	SV_LinkEdict (ent, false);
 }
 
-/* Whether an entity is a mover to Box3D: drawn of brushes and solid. */
+/* Whether an entity is a mover to Box3D: drawn of brushes and solid.
+ * A brush a node drives is moved by the node, not as a mover of its own,
+ * or the door would be stuck against its own shape. */
 static qboolean SV_Box3D_IsMover (const edict_t *ent)
 {
+	if (SV_NodeLoader_Drives (ent)) return false;
 	return !ent->free && ent->v.solid == SOLID_BSP && SV_Box3D_Brushes (ent);
 }
 
@@ -372,6 +377,8 @@ void SV_Box3D_Tick (double frametime)
 		}
 		SV_LinkEdict (ent, false);
 	}
+	/* Brushes a node's Geometry named go where that node has just gone. */
+	SV_NodeLoader_DriveBrushes ();
 	const double ms = (Sys_DoubleTime () - began) * 1000.0;
 	if (sv_b3.held) SV_Ragdoll_Box3DStepped ();
 	sv_b3.tick_ms = ms;

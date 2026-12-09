@@ -24,6 +24,7 @@
 #include "sv_box3d.h"
 #include "sv_ecs.h"
 #include "sv_node_loader.h"
+#include "phys_box3d.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -331,6 +332,182 @@ static void SV_NodeLoader_GiveScripts (edict_t *ent, const editor_node_t *node, 
 	}
 }
 
+/* A brush named by a node's Geometry, and the pose it had when the map
+ * started. Several nodes may name one brush; the first keeps it. */
+typedef struct
+{
+	int	   node, brush;
+	vec3_t node_origin, node_angles;
+	vec3_t brush_origin, brush_angles;
+	vec3_t model_mins, model_maxs; /* the brush model's own box, not one rewritten as it turns */
+} node_brush_drive_t;
+
+static node_brush_drive_t *node_drives;
+static int					node_drive_count;
+
+qboolean SV_NodeLoader_Drives (const edict_t *ent)
+{
+	if (!ent || ent->free || !node_drive_count) return false;
+	const int n = NUM_FOR_EDICT ((edict_t *)ent);
+	for (int i = 0; i < node_drive_count; ++i)
+		if (node_drives[i].brush == n) return true;
+	return false;
+}
+
+/* q = q1 * q2, the same product Box3D uses for a brush model's angles. */
+static void NodeQuatMul (const float q1[4], const float q2[4], float out[4])
+{
+	out[0] = q1[3] * q2[0] + q2[3] * q1[0] + q1[1] * q2[2] - q1[2] * q2[1];
+	out[1] = q1[3] * q2[1] + q2[3] * q1[1] + q1[2] * q2[0] - q1[0] * q2[2];
+	out[2] = q1[3] * q2[2] + q2[3] * q1[2] + q1[0] * q2[1] - q1[1] * q2[0];
+	out[3] = q1[3] * q2[3] - q1[0] * q2[0] - q1[1] * q2[1] - q1[2] * q2[2];
+}
+
+/* v turned by q, matching b3RotateVector. */
+static void NodeQuatRotate (const float q[4], const float v[3], float out[3])
+{
+	const float qx = q[0], qy = q[1], qz = q[2], qs = q[3];
+	const float t1x = qy * v[2] - qz * v[1];
+	const float t1y = qz * v[0] - qx * v[2];
+	const float t1z = qx * v[1] - qy * v[0];
+	const float t2x = t1x + qs * v[0];
+	const float t2y = t1y + qs * v[1];
+	const float t2z = t1z + qs * v[2];
+	out[0] = v[0] + 2.0f * (qy * t2z - qz * t2y);
+	out[1] = v[1] + 2.0f * (qz * t2x - qx * t2z);
+	out[2] = v[2] + 2.0f * (qx * t2y - qy * t2x);
+}
+
+static edict_t *SV_NodeLoader_BrushEntity (const char *ref, const edict_t *self)
+{
+	if (!ref || !ref[0] || !strcmp (ref, "worldspawn")) return NULL;
+	for (int i = 1; i < sv.qcvm.num_edicts; ++i)
+	{
+		edict_t *e = EDICT_NUM (i);
+		if (!e || e->free || e == self) continue;
+		if (ref[0] == '*')
+		{
+			const char *model = PR_GetString (e->v.model);
+			if (!model || strcmp (model, ref) || !SV_NodeLoader_BrushModel (model)) continue;
+			return e;
+		}
+		const char *target = PR_GetString (e->v.targetname);
+		if (!target || !target[0] || strcmp (target, ref)) continue;
+		if (!SV_NodeLoader_BrushModel (PR_GetString (e->v.model))) continue;
+		return e;
+	}
+	return NULL;
+}
+
+/* The named brush is the node's: it is no longer a prop of its own, and the
+ * node does not keep a second, unturned box over the same shape. */
+static void SV_NodeLoader_AttachBrushes (edict_t *const *ents, const editor_node_t *const *nodes, size_t count)
+{
+	if (!ents || !nodes) return;
+	for (size_t i = 0; i < count; ++i)
+	{
+		const editor_node_t			 *node = nodes[i];
+		edict_t						 *ent = ents[i];
+		const editor_comp_geometry_t *geo = node ? EditorNode_GetComponent (node, EDITOR_COMP_GEOMETRY) : NULL;
+		if (!ent || !geo || !geo->ref[0]) continue;
+		edict_t *brush = SV_NodeLoader_BrushEntity (geo->ref, ent);
+		if (!brush)
+		{
+			if (strcmp (geo->ref, "worldspawn"))
+				Con_DPrintf ("NodeLoader: \"%s\" has no brush named %s\n", node->name ? node->name : "?", geo->ref);
+			continue;
+		}
+		if (SV_NodeLoader_Drives (brush))
+		{
+			Con_DPrintf ("NodeLoader: brush %s is already part of a node\n", geo->ref);
+			continue;
+		}
+		node_brush_drive_t *grown = (node_brush_drive_t *)realloc (node_drives, (size_t)(node_drive_count + 1) * sizeof (*grown));
+		if (!grown) return;
+		node_drives = grown;
+		node_brush_drive_t *link = &node_drives[node_drive_count++];
+		memset (link, 0, sizeof (*link));
+		link->node = NUM_FOR_EDICT (ent);
+		link->brush = NUM_FOR_EDICT (brush);
+		VectorCopy (ent->v.origin, link->node_origin);
+		VectorCopy (ent->v.angles, link->node_angles);
+		VectorCopy (brush->v.origin, link->brush_origin);
+		VectorCopy (brush->v.angles, link->brush_angles);
+		VectorCopy (brush->v.mins, link->model_mins);
+		VectorCopy (brush->v.maxs, link->model_maxs);
+		/* PUSH, not toss: a prop_movable named by the door must not fall away
+		 * on its own. BSP so the hull turns with the brush, as a door's does. */
+		brush->v.movetype = MOVETYPE_PUSH;
+		VectorCopy (vec3_origin, brush->v.velocity);
+		VectorCopy (vec3_origin, brush->v.avelocity);
+		if (brush->v.solid != SOLID_NOT) brush->v.solid = SOLID_BSP;
+		SV_LinkEdict (brush, false);
+		if (brush->v.solid == SOLID_BSP)
+		{
+			ent->v.solid = SOLID_NOT;
+			SV_LinkEdict (ent, false);
+		}
+	}
+}
+
+/* Where the brush is drawn: origin + R(angles) * model point. That has to
+ * stay fixed to the node. The model's points are not about the node, so the
+ * brush entity's origin is not the node's. */
+void SV_NodeLoader_DriveBrushes (void)
+{
+	for (int i = 0; i < node_drive_count; ++i)
+	{
+		const node_brush_drive_t *link = &node_drives[i];
+		edict_t					 *node = EDICT_NUM (link->node);
+		edict_t					 *brush = EDICT_NUM (link->brush);
+		if (!node || node->free || !brush || brush->free) continue;
+		float q_now[4], q_rest[4], q_brush[4], q_delta[4], q_out[4];
+		PhysB3_AnglesToQuat (node->v.angles, q_now);
+		PhysB3_AnglesToQuat (link->node_angles, q_rest);
+		PhysB3_AnglesToQuat (link->brush_angles, q_brush);
+		const float q_rest_inv[4] = {-q_rest[0], -q_rest[1], -q_rest[2], q_rest[3]};
+		NodeQuatMul (q_now, q_rest_inv, q_delta); /* how the node has turned since the map started */
+		NodeQuatMul (q_delta, q_brush, q_out);
+		vec3_t origin, angles, offset, turned;
+		PhysB3_QuatToAngles (q_out, angles);
+		VectorSubtract (link->brush_origin, link->node_origin, offset);
+		NodeQuatRotate (q_delta, offset, turned);
+		VectorAdd (node->v.origin, turned, origin);
+		vec3_t wmin, wmax, corner, spun;
+		for (int c = 0; c < 8; ++c)
+		{
+			corner[0] = (c & 1) ? link->model_maxs[0] : link->model_mins[0];
+			corner[1] = (c & 2) ? link->model_maxs[1] : link->model_mins[1];
+			corner[2] = (c & 4) ? link->model_maxs[2] : link->model_mins[2];
+			NodeQuatRotate (q_out, corner, spun);
+			VectorAdd (origin, spun, spun);
+			if (!c)
+			{
+				VectorCopy (spun, wmin);
+				VectorCopy (spun, wmax);
+				continue;
+			}
+			for (int k = 0; k < 3; ++k)
+			{
+				if (spun[k] < wmin[k]) wmin[k] = spun[k];
+				if (spun[k] > wmax[k]) wmax[k] = spun[k];
+			}
+		}
+		vec3_t mins, maxs;
+		VectorSubtract (wmin, origin, mins);
+		VectorSubtract (wmax, origin, maxs);
+		if (origin[0] == brush->v.origin[0] && origin[1] == brush->v.origin[1] && origin[2] == brush->v.origin[2] &&
+			angles[0] == brush->v.angles[0] && angles[1] == brush->v.angles[1] && angles[2] == brush->v.angles[2])
+			continue;
+		VectorCopy (origin, brush->v.origin);
+		VectorCopy (angles, brush->v.angles);
+		VectorCopy (mins, brush->v.mins);
+		VectorCopy (maxs, brush->v.maxs);
+		VectorSubtract (maxs, mins, brush->v.size);
+		SV_LinkEdict (brush, false);
+	}
+}
+
 void SV_NodeLoader_Load (const char *json, size_t length)
 {
 	editor_document_t doc;
@@ -392,6 +569,7 @@ void SV_NodeLoader_Load (const char *json, size_t length)
 	/* Script components after every node exists, so a field can name one of them. */
 	for (size_t i = 0; i < made; ++i)
 		SV_NodeLoader_GiveScripts (made_ent[i], made_node[i], made_ent, made_node, made);
+	SV_NodeLoader_AttachBrushes (made_ent, made_node, made);
 	free (made_ent);
 	free (made_node);
 	EditorNode_Free (&doc);
@@ -475,5 +653,9 @@ qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec
 
 void SV_NodeLoader_Clear (void)
 {
-	/* Nothing is kept between maps: what a node is, is on its entity. */
+	/* Nothing is kept between maps: what a node is, is on its entity.
+	 * A brush it was driving is the next map's, or none. */
+	free (node_drives);
+	node_drives = NULL;
+	node_drive_count = 0;
 }

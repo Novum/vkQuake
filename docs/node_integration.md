@@ -178,8 +178,11 @@ brush that is already its own entity keeps that entity and gains a
 targetname; brushes of the world, or several brushes, become one `func_wall`.
 A `func_group` or `func_detail` is turned into a `func_wall`, because those
 are folded into the world at compile time and would lose the name. Ctrl-click
-selects more than one brush. The name is what `geometry.ref` stores, and at
-spawn the server uses that entity's brush model for the body's box.
+selects more than one brush. The name is what `geometry.ref` stores. At
+spawn the server uses that brush for the body's box, and the brush moves
+with the node: a door swings it and a slider carries it. It is not left
+where it was built, and it is not a loose `prop_movable` of its own.
+`worldspawn` only sizes the box; the world is not moved.
 
 In a sector map the same command names the selected props. A world room is
 empty space, so it is refused: press `O` to make the sector a prop first.
@@ -187,7 +190,8 @@ One prop is named `brush` (then `brush2`, and so on); several share `group`.
 At playtest they compile as one brush model, a `func_wall` (or a
 `func_illusionary` when every one of them has collision off), with that
 targetname, instead of being folded into the world. The name is listed in
-the Geometry dropdown with `worldspawn`.
+the Geometry dropdown with `worldspawn`. A node that names it takes that
+brush with it when the node moves.
 
 ### Undo
 

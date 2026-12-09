@@ -3947,6 +3947,7 @@ void SV_SpawnServer (const char *server, qboolean restoring)
 	SV_ECS_ProgsLoaded ();
 	ED_LoadFromFile (qcvm->worldmodel->entities);
 	if (!restoring) SV_NodeLoader_TryLoadMap ();
+	else SV_NodeLoader_Clear ();
 	if (SV_ECSStressMap ())
 	{
 		ED_ECSReconcile ();

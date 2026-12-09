@@ -16,6 +16,12 @@ void SV_NodeLoader_Clear (void);
  * Box3D is off. */
 void SV_NodeLoader_Bind (void);
 
+/* A brush a node's Geometry names (not worldspawn) is part of that node.
+ * It is not a loose prop of its own: Box3D must not take it, and
+ * SV_NodeLoader_DriveBrushes moves it with the node after the bodies move. */
+qboolean SV_NodeLoader_Drives (const edict_t *ent);
+void	 SV_NodeLoader_DriveBrushes (void);
+
 /* The joint of a node entity bound to a body, of any type: its type, the
  * world-space pivot (a point on its axis) and the unit axis (what a revolute
  * joint turns about and a prismatic one slides along; a fixed one's is
