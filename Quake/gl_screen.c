@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "model_editor.h"
 #include "faceposer.h"
 #include "sv_dialogue.h"
+#include "sv_node_loader.h"
 
 #include <setjmp.h>
 
@@ -1704,6 +1705,7 @@ static void SCR_DrawGUI (void *unused)
 			SCR_CheckDrawCenterString (cbx);
 			Sbar_Draw (cbx);
 		}
+		CL_Prompt_Draw (cbx);	// an interactable's prompt, over it
 		CL_Dialogue_Draw (cbx); // what is being said to the player, over the game and under the console
 		Caption_Draw (cbx);		// the words of voice lines being heard, unless a talk shows them already
 		SCR_DrawDevStats (cbx); // johnfitz

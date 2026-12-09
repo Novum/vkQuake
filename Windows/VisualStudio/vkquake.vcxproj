@@ -393,6 +393,7 @@ copy "$(SolutionDir)\..\..\Misc\editor_defaults.wad" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\animgraph_compile.c" />
     <ClCompile Include="..\..\Quake\snd_caption.c" />
     <ClCompile Include="..\..\Quake\cl_dialogue.c" />
+    <ClCompile Include="..\..\Quake\cl_prompt.c" />
     <ClCompile Include="..\..\Quake\automap.c" />
     <ClCompile Include="..\..\Quake\cl_automap.c" />
     <ClCompile Include="..\..\Quake\dialogue.c" />

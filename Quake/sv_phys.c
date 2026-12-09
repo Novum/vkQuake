@@ -464,6 +464,24 @@ static void SV_Impact (edict_t *e1, edict_t *e2)
 	SV_PushNativeSectorProp (e2, e1);
 	SV_Box3D_Touch (e1, e2);
 	SV_Box3D_Touch (e2, e1);
+	/* A nail or a rocket, once: it is removed by the touch that follows. A
+	 * rocket's model is missile.mdl; a nail stays a pellet's worth. */
+	if (e1->v.movetype == MOVETYPE_FLYMISSILE)
+	{
+		const char *model = PR_GetString (e1->v.model);
+		const float kick = model && strstr (model, "missile") ? SV_BOX3D_PELLET * 4.0f : SV_BOX3D_PELLET;
+		vec3_t		from;
+		VectorSubtract (e1->v.origin, e1->v.velocity, from);
+		SV_Box3D_Shot (e2, from, e1->v.origin, kick);
+	}
+	if (e2->v.movetype == MOVETYPE_FLYMISSILE)
+	{
+		const char *model = PR_GetString (e2->v.model);
+		const float kick = model && strstr (model, "missile") ? SV_BOX3D_PELLET * 4.0f : SV_BOX3D_PELLET;
+		vec3_t		from;
+		VectorSubtract (e2->v.origin, e2->v.velocity, from);
+		SV_Box3D_Shot (e1, from, e2->v.origin, kick);
+	}
 
 	int old_self, old_other, e1_prog, e2_prog;
 

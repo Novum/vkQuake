@@ -570,7 +570,7 @@ void PF_ecs_set_v (void)
 }
 
 /* A string field's text, which a string number the game code no longer has is not. */
-static const char *SV_ECS_String (uint32_t word)
+const char *SV_ECS_String (uint32_t word)
 {
 	const int number = (int)word;
 	if (number >= 0 ? number >= sv.qcvm.stringssize : (number < -sv.qcvm.numknownstrings || !sv.qcvm.knownstrings[-1 - number]))

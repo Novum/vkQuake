@@ -487,6 +487,29 @@ void SV_Box3D_Touch (edict_t *pusher, edict_t *thing)
 	PhysB3_Push (sv_b3.world, body, at, impulse);
 }
 
+void SV_Box3D_Shot (edict_t *hit, const vec3_t from, const vec3_t at, float impulse)
+{
+	if (!sv_b3.world || qcvm != &sv.qcvm || !hit || hit->free || !from || !at || !(impulse > 0)) return;
+	/* The brush is the shape the shot hit. The body that moves is the node's. */
+	edict_t *body_ent = hit;
+	if (SV_NodeLoader_Drives (hit))
+	{
+		body_ent = SV_NodeLoader_Driver (hit);
+		if (!body_ent) return;
+	}
+	editor_joint_type_t type;
+	vec3_t				pivot, axis;
+	if (SV_NodeLoader_Joint (body_ent, &type, pivot, axis) && type == EDITOR_JOINT_FIXED) return;
+	const physb3_body_t body = SV_Box3D_BodyOf (body_ent);
+	if (body < 0) return;
+	vec3_t dir;
+	VectorSubtract (at, from, dir);
+	if (VectorNormalize (dir) < 1e-4f) return;
+	vec3_t kick;
+	VectorScale (dir, impulse, kick);
+	PhysB3_Push (sv_b3.world, body, at, kick);
+}
+
 static void SV_Box3D_Stats_f (void)
 {
 	if (!sv_b3.world)

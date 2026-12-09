@@ -634,6 +634,7 @@ srcs = [
     'Quake/lipsync_mouth.c',
     'Quake/lipsync_align.c',
     'Quake/cl_dialogue.c',
+    'Quake/cl_prompt.c',
     'Quake/automap.c',
     'Quake/cl_automap.c',
     'Quake/box_world.c',

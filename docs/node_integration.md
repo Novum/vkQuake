@@ -155,7 +155,7 @@ document every frame.
 | `parent` | a node's id or name, or `none`; a loop is refused |
 | `transform.origin` (`origin`), `transform.angles` (`angles`) | x y z |
 | `interactable.kind` | one word (grab, use, toggle...) |
-| `interactable.prompt` | any text, no quotes |
+| `interactable.prompt` | any text, no quotes; empty shows the kind |
 | `interactable.strength` | 0 or more |
 | `joint.type` | revolute, prismatic, fixed |
 | `joint.axis` | x y z, not zero; made unit length |
@@ -349,3 +349,23 @@ a little; the grab never applies any. Force is in newtons as Box3D has it: the
 grab's strength (`sv_grab_strength`, newtons) times the share of effort, along
 a unit direction, so nothing is converted; a torque's lever is in units, so
 its newton-units are divided by 32 to newton metres.
+
+## What the player is shown
+
+An interactable's `prompt` is drawn over it while the player can see it: in
+front, within 1024 units, and not behind a wall. A listen server draws that
+for its own player; a remote client does not have the server's components to
+read. A prompt left empty shows the kind instead (`grab`), so a thing that
+can be taken hold of is not silent. If a key is bound to `+use`, its name is
+drawn with the words (`[E] Open`). Nothing is bound to `+use` until a game,
+or the player, binds one.
+
+A shot pushes the body. The weapons' tracelines (a shotgun's pellets, the
+axe) and a missile that hits the brush a node drives, or the node itself,
+give its Box3D body an impulse along the shot, at the point that was hit. A
+hinge swings the way the shot was going: a shotgun blast into a door of the
+usual mass (about 40 to 50 kg) carries it open, and one pellet nudges it. A
+shot into the stop does not open it; the joint will not turn that way. A
+slider is shoved by as much of the shot as lies along it. A weld does not
+give. A loose prop is pushed the same way, as itself. A heavier door takes
+more. A rocket hits harder than a nail.

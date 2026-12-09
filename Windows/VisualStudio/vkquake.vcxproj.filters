@@ -507,6 +507,9 @@
     <ClCompile Include="..\..\Quake\cl_dialogue.c">
       <Filter>Server</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_prompt.c">
+      <Filter>Server</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\automap.c">
       <Filter>Server</Filter>
     </ClCompile>

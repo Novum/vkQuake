@@ -354,6 +354,19 @@ qboolean SV_NodeLoader_Drives (const edict_t *ent)
 	return false;
 }
 
+edict_t *SV_NodeLoader_Driver (const edict_t *brush)
+{
+	if (!brush || brush->free || !node_drive_count) return NULL;
+	const int n = NUM_FOR_EDICT ((edict_t *)brush);
+	for (int i = 0; i < node_drive_count; ++i)
+		if (node_drives[i].brush == n)
+		{
+			edict_t *node = EDICT_NUM (node_drives[i].node);
+			return node && !node->free ? node : NULL;
+		}
+	return NULL;
+}
+
 /* q = q1 * q2, the same product Box3D uses for a brush model's angles. */
 static void NodeQuatMul (const float q1[4], const float q2[4], float out[4])
 {
@@ -649,6 +662,97 @@ qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec
 	VectorCopy (b->pivot, pivot);
 	VectorCopy (b->axis, axis);
 	return true;
+}
+
+/* Nearest first. One further than every one already kept is dropped. */
+static void SV_NodeLoader_KeepPrompt (sv_node_prompt_t *out, int *count, int max, const sv_node_prompt_t *item)
+{
+	if (*count == max && !(item->distance < out[max - 1].distance)) return;
+	int place = *count < max ? *count : max - 1;
+	while (place > 0 && item->distance < out[place - 1].distance)
+		--place;
+	for (int i = (*count < max ? *count : max - 1); i > place; --i)
+		out[i] = out[i - 1];
+	out[place] = *item;
+	if (*count < max) ++*count;
+}
+
+int SV_NodeLoader_Prompts (const vec3_t eye, int ignore, sv_node_prompt_t *out, int max)
+{
+	if (!sv.active || !eye || !out || max < 1 || !sv.qcvm.ecs_world) return 0;
+	if (max > SV_NODE_PROMPTS) max = SV_NODE_PROMPTS;
+	const uint64_t mask = SV_ECS_Mask (node_component_defs[NODE_COMP_INTERACTABLE].name);
+	if (!mask) return 0;
+
+	qcvm_t *was = qcvm;
+	if (was != &sv.qcvm)
+	{
+		if (was) PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (&sv.qcvm);
+	}
+
+	edict_t *skip = ignore > 0 && ignore < qcvm->num_edicts ? EDICT_NUM (ignore) : NULL;
+	int		 count = 0;
+	for (uint32_t slot = (uint32_t)svs.maxclients + 1;
+		 (slot = ECS_NextMatchUntil (sv.qcvm.ecs_world, slot, (uint32_t)sv.qcvm.num_edicts, mask, 0)) != ECS_INVALID_INDEX; ++slot)
+	{
+		edict_t *ent = EDICT_NUM ((int)slot);
+		if (!ent || ent->free) continue;
+		const node_interactable_t *it = SV_NodeLoader_Of (slot, NODE_COMP_INTERACTABLE);
+		if (!it) continue;
+		const char *prompt = SV_ECS_String ((uint32_t)it->prompt);
+		const char *kind = SV_ECS_String ((uint32_t)it->kind);
+		const char *text = prompt && prompt[0] ? prompt : kind;
+		if (!text || !text[0]) continue;
+
+		/* The brush it drives is what the player sees. The node itself may
+		 * be only the hinge, and not solid. */
+		edict_t *show = ent;
+		for (int i = 0; i < node_drive_count; ++i)
+		{
+			if (node_drives[i].node != (int)slot) continue;
+			edict_t *brush = EDICT_NUM (node_drives[i].brush);
+			if (brush && !brush->free) show = brush;
+			break;
+		}
+		vec3_t center;
+		qboolean sized = false;
+		for (int k = 0; k < 3; ++k)
+			if (show->v.absmax[k] > show->v.absmin[k] + 1.0f) sized = true;
+		if (sized)
+			for (int k = 0; k < 3; ++k)
+				center[k] = (show->v.absmin[k] + show->v.absmax[k]) * 0.5f;
+		else
+			VectorCopy (show->v.origin, center);
+		vec3_t away;
+		VectorSubtract (center, eye, away);
+		const float distance = VectorLength (away);
+		if (!(distance < SV_NODE_PROMPT_REACH)) continue;
+
+		vec3_t from, to;
+		VectorCopy (eye, from);
+		VectorCopy (center, to);
+		const trace_t trace = SV_Move (from, vec3_origin, vec3_origin, to, MOVE_NOMONSTERS, skip);
+		/* A wall in the way hides it. Hitting the thing itself, or nothing, does not. */
+		if (!trace.startsolid && trace.fraction < 1 && trace.ent != show && trace.ent != ent) continue;
+
+		sv_node_prompt_t item;
+		memset (&item, 0, sizeof (item));
+		VectorCopy (center, item.center);
+		VectorCopy (center, item.at);
+		item.at[2] = show->v.absmax[2] + 8.0f;
+		if (item.at[2] < center[2] + 16.0f) item.at[2] = center[2] + 24.0f;
+		item.distance = distance;
+		q_strlcpy (item.text, text, sizeof (item.text));
+		SV_NodeLoader_KeepPrompt (out, &count, max, &item);
+	}
+
+	if (was != &sv.qcvm)
+	{
+		PR_SwitchQCVM (NULL);
+		if (was) PR_SwitchQCVM (was);
+	}
+	return count;
 }
 
 void SV_NodeLoader_Clear (void)

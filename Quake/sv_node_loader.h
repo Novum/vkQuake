@@ -20,6 +20,8 @@ void SV_NodeLoader_Bind (void);
  * It is not a loose prop of its own: Box3D must not take it, and
  * SV_NodeLoader_DriveBrushes moves it with the node after the bodies move. */
 qboolean SV_NodeLoader_Drives (const edict_t *ent);
+/* The node a driven brush belongs to, or NULL. */
+edict_t *SV_NodeLoader_Driver (const edict_t *brush);
 void	 SV_NodeLoader_DriveBrushes (void);
 
 /* The joint of a node entity bound to a body, of any type: its type, the
@@ -27,5 +29,27 @@ void	 SV_NodeLoader_DriveBrushes (void);
  * joint turns about and a prismatic one slides along; a fixed one's is
  * unused). False for any other entity. */
 qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis);
+
+/* How far an interactable's prompt is drawn, in units. */
+#define SV_NODE_PROMPT_REACH 1024.0f
+#define SV_NODE_PROMPTS		 16
+
+/* One interactable the eye can see. `at` is a point above it, `center` is
+ * the middle of what is drawn; the prompt is the text, or the kind when the
+ * prompt was left empty. */
+typedef struct
+{
+	vec3_t at, center;
+	float  distance;
+	char   text[64];
+} sv_node_prompt_t;
+
+/* Interactables in sight of `eye`, not hidden behind a wall, within
+ * SV_NODE_PROMPT_REACH. Nearest first, at most `max` (and SV_NODE_PROMPTS).
+ * `ignore` is an entity number the trace does not hit (the player), or 0. */
+int SV_NodeLoader_Prompts (const vec3_t eye, int ignore, sv_node_prompt_t *out, int max);
+
+/* Drawn over those, for the player of a listen server. */
+void CL_Prompt_Draw (struct cb_context_s *cbx);
 
 #endif

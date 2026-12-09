@@ -13,8 +13,17 @@ void SV_Box3D_Tick (double frametime);
 /* A box moved against an entity that Box3D moves. False if it is not one,
  * and the hull is to be asked. */
 qboolean SV_Box3D_Clip (edict_t *ent, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, trace_t *trace);
-/* `pusher` has walked into `thing`: a player pushes what Box3D moves. */
+/* A player has walked into `thing`: a player pushes what Box3D moves. */
 void SV_Box3D_Touch (edict_t *pusher, edict_t *thing);
+
+/* How hard one pellet of a shotgun pushes, in kilograms times units a second.
+ * A blast of them swings a door of ordinary mass open; one nudges it. */
+#define SV_BOX3D_PELLET 960.0f
+/* A shot landed on `hit` at `at`, having come from `from`. `impulse` is how
+ * hard, in kilograms times units a second. A brush a node drives pushes that
+ * node; a loose prop pushes itself. A weld does not give. The push is along
+ * the shot, so a hinge swings the way the shot was going. */
+void SV_Box3D_Shot (edict_t *hit, const vec3_t from, const vec3_t at, float impulse);
 
 /* Box3D's world for this map, made with the map in it if there is none yet;
  * NULL if Box3D is off (sv_box3d 0) or no world can be made. Whoever keeps

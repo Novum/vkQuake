@@ -54,6 +54,8 @@ uint32_t *SV_ECS_Give (uint32_t slot, const char *name);
 uint64_t SV_ECS_Mask (const char *name);
 /* A string with this text for a string field, as one read from a file is: it lasts as long as the level. */
 int SV_ECS_NewString (const char *text);
+/* The text of a string field (what SV_ECS_NewString stored). Empty for none, or for a number that is no longer a string. */
+const char *SV_ECS_String (uint32_t word);
 
 /* Components game code has declared keep their data in the ECS world, which
  * a load builds anew. A saved game carries the data as lines of text: write

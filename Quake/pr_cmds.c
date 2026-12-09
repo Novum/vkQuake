@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "sv_box3d.h"
 
 // #define	STRINGTEMP_BUFFERS		16
 // #define	STRINGTEMP_LENGTH		1024
@@ -717,6 +718,15 @@ static void PF_traceline (void)
 		v2[0] = v2[1] = v2[2] = 0;
 
 	trace = SV_Move (v1, vec3_origin, vec3_origin, v2, nomonsters, ent);
+
+	/* A player's shot is this traceline (nomonsters 0: the shotgun, the axe),
+	 * not a sight check, which passes monsters by. What it hits is pushed. */
+	if (nomonsters == 0 && trace.fraction < 1 && trace.ent && ent)
+	{
+		const int who = NUM_FOR_EDICT (ent);
+		if (who >= 1 && who <= svs.maxclients)
+			SV_Box3D_Shot (trace.ent, v1, trace.endpos, SV_BOX3D_PELLET);
+	}
 
 	pr_global_struct->trace_allsolid = trace.allsolid;
 	pr_global_struct->trace_startsolid = trace.startsolid;
