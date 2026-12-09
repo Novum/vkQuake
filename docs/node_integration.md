@@ -1,50 +1,37 @@
 # Node document integration
 
-## Map start (sv_main.c)
+A map's free point nodes (hinged doors, levers, anything with an Interactable
+and a PhysicsJoint) live in `maps/<mapname>.nodes.json`. The format is below.
 
-Add at the top:
-```c
-#include "sv_node_loader.h"
-```
+## Where it is wired
 
-In `SV_SpawnServer`, right after `ED_LoadFromFile (qcvm->worldmodel->entities);`:
-```c
-if (!restoring)
-    SV_NodeLoader_TryLoadMap ();
-```
+| Place | What it does |
+| --- | --- |
+| `SV_SpawnServer` (`sv_main.c`), after `ED_LoadFromFile` | `if (!restoring) SV_NodeLoader_TryLoadMap ();` reads `maps/<mapname>.nodes.json` and spawns the `node_entity` entities |
+| `SV_Box3D_Tick` (`sv_box3d.c`) | `SV_NodeLoader_Bind ()` gives grabbable nodes their Box3D body and hinge once the world exists; the use key then grabs them (`sv_grab.c`) |
+| `Editor_Init` (`editor.c`) | `EditorNodeUI_Init ()` makes the editor's one shared node document (`editor_node_ui.c`) and gives it to the inspector |
+| `Editor_ResetDocument`, `Editor_ResetSectorDocument` | opening or creating a map reads `maps/<name>.nodes.json` into the shared document, and clears it on a map change |
+| `Editor_Save` | `editor_save` writes the nodes beside the map when there are any or they changed; a file that could not be read is never overwritten |
+| `EditorUI_Draw` (`editor_ui.c`) | draws the node panel (the nodes, and the selected one's components) over the bottom left of the scene |
 
-Or call the helper:
-```c
-SV_NodeLoader_FromSpawnServer (restoring);
-```
+A playtest (`editor_play`) builds the map under a temporary name, so it does
+not see the nodes: save the map and `map <name>` it to try them.
 
-`SV_NodeLoader_TryLoadMap` looks for `maps/<mapname>.nodes.json`.
+## In the editor
 
-## Editor UI (editor_ui.c)
+Selecting a point entity whose `targetname` is a node's name selects that
+node. Otherwise use the console:
 
-Add:
-```c
-#include "editor_node_inspector.h"
-```
+| Command | |
+| --- | --- |
+| `editor_nodes` | print the panel |
+| `editor_node_new <name> [x y z] [parent id or name]` | place a free point node (it is selected) |
+| `editor_node_select <id or name>` | select a node |
+| `editor_node_interactable`, `editor_node_joint` | add the component, with its defaults, to the selected node |
+| `editor_nodes_save` | write the nodes alone (they are also saved by `editor_save`) |
 
-In the draw path (e.g. end of `EditorUI_Draw` or the inspector panel):
-```c
-EditorNodeInspector_Draw ();
-```
-
-When the user selects a node, call `EditorNodeInspector_Select (id)`.
-
-## meson.build
-Add to the sources list:
-```
-'Quake/sv_node_loader.c',
-'Quake/sv_node_loader_hook.c',
-'Quake/sv_node_loader_call.c',
-'Quake/editor_node_inspector.c',
-'Quake/editor_node.c',
-'Quake/editor_node_ui.c',
-```
-
+Components are edited in the file for now (see below); the commands add them
+with their defaults.
 
 ## The node file (`maps/<mapname>.nodes.json`)
 

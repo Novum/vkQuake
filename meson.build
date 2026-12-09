@@ -563,7 +563,6 @@ srcs = [
     'Quake/editor_node_ui.c',
     'Quake/sv_node_loader.c',
     'Quake/sv_node_loader_hook.c',
-    'Quake/sv_node_loader_call.c',
     'Quake/editor_node_inspector.c',
     'Quake/ui_control.c',
     'Quake/ui_font.c',
