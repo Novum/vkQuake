@@ -186,6 +186,8 @@ static void Editor_PushSectorHistory (editor_sector_map_t *history, int *count, 
 }
 static void Editor_ReconcileSelection (void);
 static void Editor_ApplyPrimary (void);
+static void Editor_ScriptOpen (void);
+static void Editor_ScriptRefresh (void);
 /* Called before the matching Editor_PushSectorHistory, with its count. */
 static void Editor_PushSelectionHistory (editor_selection_t *history, int count)
 {
@@ -515,8 +517,6 @@ static const char *Editor_WorldScript (void *ctx)
 	const char *value = map && map->num_entities ? EditorMap_GetProperty (&map->entities[0], "_quiver_script") : NULL;
 	return value ? value : "";
 }
-static void		Editor_ScriptOpen (void);
-static void		Editor_ScriptRefresh (void);
 static qboolean Editor_SetWorldScript (void *ctx, const char *path)
 {
 	(void)ctx;
