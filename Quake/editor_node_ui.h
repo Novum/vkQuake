@@ -41,4 +41,32 @@ bool EditorNodeUI_MakeGrabbable (editor_node_id_t id, editor_joint_type_t joint_
  * is relative to the origin, so the hinge moves with it. */
 bool EditorNodeUI_SetOrigin (editor_node_id_t id, const float origin[3]);
 
+/* ---- Undo ----
+ * Node moves are steps of the editor's undo history, in the order they were
+ * made among the map's own steps. The map's snapshots stay where they are
+ * (editor.c); this keeps the node steps and the order of both. A step is a
+ * node's origin before and after, so it costs nothing to keep and does not
+ * copy the map. The editor calls HistoryMapStep when it commits a map change
+ * and HistoryPop when it undoes or redoes. */
+#define EDITOR_NODE_HISTORY 32
+
+typedef enum
+{
+	EDITOR_HISTORY_NONE, /* nothing to undo or redo */
+	EDITOR_HISTORY_MAP,	 /* the map's own step: the editor undoes or redoes it */
+	EDITOR_HISTORY_NODE, /* a node move, already undone or redone */
+} editor_history_kind_t;
+
+/* Like SetOrigin, and the move is one step of the undo history (and clears
+ * what could be redone). Nothing is recorded if it did not move. */
+bool EditorNodeUI_MoveOrigin (editor_node_id_t id, const float origin[3]);
+/* The map has a new undo step (and nothing can be redone). */
+void EditorNodeUI_HistoryMapStep (void);
+/* Takes the newest step to undo (or to redo) and says what it is. A node
+ * move is carried out here, marks the nodes changed, and `*node` is the node;
+ * for a map step the editor does it. NONE if there is no step. */
+editor_history_kind_t EditorNodeUI_HistoryPop (bool redo, editor_node_id_t *node);
+/* Forgets all steps: a new document. Clear and SetText do it. */
+void EditorNodeUI_HistoryClear (void);
+
 #endif

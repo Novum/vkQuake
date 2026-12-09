@@ -3018,7 +3018,7 @@ static void EditorUI_PressNode (int index)
 static void EditorUI_FinishNodeDrag (void)
 {
 	if (!memcmp (ui.point_original, ui.point_preview, sizeof (vec3_t))) return;
-	if (EditorNodeUI_SetOrigin ((editor_node_id_t)ui.drag_index, ui.point_preview)) EditorUI_SetStatus ("Node moved");
+	if (EditorNodeUI_MoveOrigin ((editor_node_id_t)ui.drag_index, ui.point_preview)) EditorUI_SetStatus ("Node moved");
 	EditorUI_SnapshotNodes ();
 }
 static void EditorUI_DrawNodeMarkers (cb_context_t *cbx)

@@ -195,6 +195,7 @@ static void Editor_CommitSector (editor_sector_map_t *next)
 	Editor_FreeSectorHistory (editor.sector_redo, &editor.nsector_redo);
 	Editor_PushSelectionHistory (editor.selection_undo, editor.nsector_undo);
 	Editor_PushSectorHistory (editor.sector_undo, &editor.nsector_undo, &editor.sectors);
+	EditorNodeUI_HistoryMapStep ();
 	editor.sectors = *next; memset (next, 0, sizeof (*next));
 	editor.dirty = true;
 	++editor.revision;
@@ -211,6 +212,7 @@ static void Editor_Commit (editor_map_t *next)
 {
 	Editor_FreeHistory (editor.redo, &editor.nredo);
 	Editor_PushHistory (editor.undo, &editor.nundo, &editor.map);
+	EditorNodeUI_HistoryMapStep ();
 	editor.map = *next; memset (next, 0, sizeof (*next));
 	editor.dirty = true;
 	++editor.revision;
@@ -225,6 +227,16 @@ static qboolean Editor_Clone (editor_map_t *copy)
 }
 static void Editor_UndoRedo (qboolean redo)
 {
+	/* Node moves and the map's changes are one history, in the order made. */
+	editor_node_id_t node = EDITOR_NODE_NONE;
+	const editor_history_kind_t kind = EditorNodeUI_HistoryPop (redo, &node);
+	if (kind == EDITOR_HISTORY_NONE) { Editor_Status (redo ? "Nothing to redo" : "Nothing to undo"); return; }
+	if (kind == EDITOR_HISTORY_NODE)
+	{
+		EditorNodeInspector_Select (node);
+		Editor_Status (redo ? "Redid node move" : "Undid node move");
+		return;
+	}
 	if (editor.sector_mode)
 	{
 		editor_sector_map_t *from = redo ? editor.sector_redo : editor.sector_undo, *to = redo ? editor.sector_undo : editor.sector_redo;

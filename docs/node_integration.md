@@ -42,8 +42,11 @@ markers are drawn.
 A click on a marker selects the node (the inspector shows it) and unselects
 the map; dragging it moves its Transform origin, snapped to the grid, in the
 2D view's plane or the 3D view's plane facing the camera, and marks the nodes
-changed (`editor_save` writes them; Escape cancels the drag; the move is not
-in the map's undo history). Ctrl+click toggles the node and leaves the map's
+changed (`editor_save` writes them; Escape cancels the drag). A drag is one
+step of the editor's undo history, in order with the map's own steps: Undo and
+Redo move the node back and forth, select it, and mark the nodes changed.
+Steps are kept as the node's origin before and after (`editor_node_ui.h`), 32
+at most like the map's; the map's snapshots are as they were. Ctrl+click toggles the node and leaves the map's
 selection as it is. A click without Ctrl on anything else unselects the node.
 
 Which wins a click: the gizmo's arrows first; then a marker over a brush or

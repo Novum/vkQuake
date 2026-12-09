@@ -1056,6 +1056,13 @@ static void TestNodeMarkers (int key, int horizontal, int vertical, int hidden)
 	assert (EditorNodeUI_Dirty () && test_point_moves == 0);
 	ExpectNear (NodeTransform (id)->origin[horizontal], 48); ExpectNear (NodeTransform (id)->origin[vertical], 64);
 	ExpectNear (NodeTransform (id)->origin[hidden], 5);
+	/* the drag was one undo step */
+	{ editor_node_id_t undone = EDITOR_NODE_NONE;
+		assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id);
+		ExpectNear (NodeTransform (id)->origin[horizontal], 16); ExpectNear (NodeTransform (id)->origin[vertical], 48);
+		assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NONE);
+		assert (EditorNodeUI_HistoryPop (true, &undone) == EDITOR_HISTORY_NODE);
+		ExpectNear (NodeTransform (id)->origin[horizontal], 48); }
 	/* the point entity is the nearer now: it is picked and the node let go */
 	EditorUI_Update (); Pixel (21, 48, &x, &y);
 	Mouse (x, y); Click (K_MOUSE1, true); Click (K_MOUSE1, false);

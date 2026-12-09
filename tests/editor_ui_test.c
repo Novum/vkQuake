@@ -1093,6 +1093,9 @@ static void TestNodeMarkers3D (editor_ui_adapter_t *base)
 	/* drag it sideways in the view plane */
 	Mouse (320,211); Click (K_MOUSE1, true); Mouse (357,211); Click (K_MOUSE1, false);
 	assert (EditorNodeUI_Dirty () && test_point_moves == 0 && NodeTransform3D (id)->origin[1] < nearer[1] - 1);
+	{ editor_node_id_t undone = EDITOR_NODE_NONE; const float moved = NodeTransform3D (id)->origin[1];
+		assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id && NodeTransform3D (id)->origin[1] == nearer[1]);
+		assert (EditorNodeUI_HistoryPop (true, &undone) == EDITOR_HISTORY_NODE && NodeTransform3D (id)->origin[1] == moved); }
 	/* behind the brush: the brush is picked, the node let go */
 	test_point_count = 0; const float behind[3] = {200, 0, 80};
 	assert (EditorNodeUI_SetOrigin (id, behind));

@@ -134,11 +134,100 @@ static void TestOwnDocument (void)
 	EditorNodeUI_Init ();
 }
 
+/* Node moves in the undo history, in order with the map's steps. */
+static float OriginX (editor_node_id_t id)
+{
+	const editor_comp_transform_t *xf = EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_TRANSFORM);
+	return xf ? xf->origin[0] : -9999;
+}
+static void TestHistory (void)
+{
+	EditorNodeUI_Init ();
+	EditorNodeUI_Clear ();
+	editor_node_id_t node = EDITOR_NODE_NONE;
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE && EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "empty");
+	const float		 at[3] = {0, 0, 0};
+	editor_node_id_t a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	editor_node_id_t b = EditorNodeUI_PlacePoint ("b", at, EDITOR_NODE_NONE);
+	EditorNodeUI_MarkSaved ();
+	float to[3] = {0, 0, 0};
+
+	/* one move is one step, undone and redone, with the nodes marked changed */
+	to[0] = 16;
+	CHECK (EditorNodeUI_MoveOrigin (a, to) && OriginX (a) == 16 && EditorNodeUI_Dirty (), "moved");
+	CHECK (EditorNodeUI_MoveOrigin (a, to) && EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == a && OriginX (a) == 0,
+		"moving to where it is records nothing: one undo is the whole move");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "and that was the only step");
+	EditorNodeUI_MarkSaved ();
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE && node == a && OriginX (a) == 16 && EditorNodeUI_Dirty (), "redone, changed");
+	EditorNodeUI_MarkSaved ();
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && OriginX (a) == 0 && EditorNodeUI_Dirty (), "undone again, changed");
+
+	/* in the order made among map steps: move a, map, move b, map */
+	EditorNodeUI_Clear ();
+	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	b = EditorNodeUI_PlacePoint ("b", at, EDITOR_NODE_NONE);
+	to[0] = 8; EditorNodeUI_MoveOrigin (a, to);
+	EditorNodeUI_HistoryMapStep ();
+	to[0] = 24; EditorNodeUI_MoveOrigin (b, to);
+	EditorNodeUI_HistoryMapStep ();
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_MAP, "last: a map step, for the editor");
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == b && OriginX (b) == 0 && OriginX (a) == 8, "then b's move");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE && node == b && OriginX (b) == 24, "redo b's move first");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_MAP, "then the map's");
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "nothing more to redo");
+	/* back to the start */
+	EditorNodeUI_HistoryPop (false, &node); EditorNodeUI_HistoryPop (false, &node);
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_MAP && EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE && node == a && OriginX (a) == 0 &&
+		EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "all the way back");
+
+	/* a new step forgets what could be redone, of either kind */
+	to[0] = 40; EditorNodeUI_MoveOrigin (a, to);
+	EditorNodeUI_HistoryPop (false, &node);
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE, "redo is there");
+	EditorNodeUI_HistoryPop (false, &node);
+	EditorNodeUI_HistoryMapStep ();
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "a map step clears redo");
+	EditorNodeUI_HistoryPop (false, &node);
+	to[0] = 48; EditorNodeUI_MoveOrigin (a, to);
+	CHECK (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NONE, "a move clears redo");
+
+	/* a node without a Transform cannot be moved or recorded */
+	editor_node_id_t bare = EditorNode_Create (EditorNodeUI_Document (), "bare", EDITOR_NODE_NONE);
+	EditorNodeUI_Clear ();
+	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	bare = EditorNode_Create (EditorNodeUI_Document (), "bare", EDITOR_NODE_NONE);
+	CHECK (!EditorNodeUI_MoveOrigin (bare, to) && EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "no Transform, no step");
+
+	/* only the newest EDITOR_NODE_HISTORY steps are kept, the rest of the log in step */
+	EditorNodeUI_Clear ();
+	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	for (int i = 1; i <= EDITOR_NODE_HISTORY + 8; ++i) { to[0] = (float)i; EditorNodeUI_MoveOrigin (a, to); }
+	int undone = 0;
+	while (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NODE) ++undone;
+	CHECK (undone == EDITOR_NODE_HISTORY && OriginX (a) == 8, "the newest %d: %d, at %g", EDITOR_NODE_HISTORY, undone, OriginX (a));
+	while (EditorNodeUI_HistoryPop (true, &node) == EDITOR_HISTORY_NODE) {}
+	CHECK (OriginX (a) == EDITOR_NODE_HISTORY + 8, "and redone");
+
+	/* a new document forgets it all */
+	to[0] = 1; EditorNodeUI_MoveOrigin (a, to);
+	EditorNodeUI_HistoryMapStep ();
+	EditorNodeUI_Clear ();
+	CHECK (EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "cleared with the document");
+	a = EditorNodeUI_PlacePoint ("a", at, EDITOR_NODE_NONE);
+	to[0] = 2; EditorNodeUI_MoveOrigin (a, to);
+	char *text; size_t length;
+	CHECK (EditorNodeUI_GetText (&text, &length), "text");
+	CHECK (EditorNodeUI_SetText (text, length) && EditorNodeUI_HistoryPop (false, &node) == EDITOR_HISTORY_NONE, "or read from text");
+	free (text);
+}
+
 int main (void)
 {
 	TestShared ();
 	TestPanelWindow ();
 	TestOwnDocument ();
+	TestHistory ();
 	EditorNodeUI_Shutdown ();
 	CHECK (!EditorNodeUI_Dirty (), "shut down");
 	if (failures) printf ("%d failures\n", failures);
