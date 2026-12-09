@@ -101,6 +101,18 @@ void Caption_SoundStarted (int entnum, int entchannel, const char *sound, float 
 	CC_Add (&list, realtime, entnum, entchannel, text, speaker, use_color ? color : NULL, delay, duration);
 }
 
+/* The caption the captions files give a sound (not the .lipsync's): its words in text, true if there are some. The Faceposer
+ * starts a line it has no .lipsync for from them. */
+qboolean Caption_Lookup (const char *sound, char *text, size_t size)
+{
+	Caption_LoadTable ();
+	const cc_entry_t *entry = CC_TableFind (&table, sound);
+	if (!entry || !entry->text || !entry->text[0])
+		return false;
+	q_strlcpy (text, entry->text, size);
+	return true;
+}
+
 /* A sound was stopped, or another took its channel. */
 void Caption_SoundStopped (int entnum, int entchannel)
 {

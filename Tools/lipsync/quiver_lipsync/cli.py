@@ -6,6 +6,7 @@
     python3 -m quiver_lipsync bake line.wav --speaker Ada --color "#ffd166" --caption "You're early."
     python3 -m quiver_lipsync caption sound/vo/ada_hello.lipsync --speaker Ada       # captions of a line already baked
     python3 -m quiver_lipsync caption sound/vo/narrator.wav --speaker Narrator       # captions only, no face
+    python3 -m quiver_lipsync align line.wav --segment 1.2 1.9 "retyped words" -o words.lipsync   # only those stretches
     python3 -m quiver_lipsync show sound/vo/ada_hello.lipsync
 """
 
@@ -14,7 +15,9 @@ import json
 import math
 import os
 import sys
+import tempfile
 import time
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -200,6 +203,48 @@ def bake(args):
     return 0
 
 
+def align_segments(args):
+    """Words and phonemes for stretches of a line, to put into a line already made (the Faceposer's auto-align of words
+    typed or changed): each --segment START END "words" is cut out of the sound and aligned, MFA then MMS then even
+    spacing, as bake does for a whole line; the times in the .lipsync written are in the whole line."""
+    log = (lambda *a: None) if args.quiet else (lambda *a: print(*a, file=sys.stderr))
+    if not args.segment:
+        raise SystemExit("align: give at least one --segment START END \"words\"")
+    x, rate = audio.load(args.wav)
+    total = len(x) / rate
+    cuts = []
+    for a, b, text in args.segment:
+        a, b = max(0.0, float(a)), min(total, float(b))
+        if not align.words_of(text):
+            raise SystemExit(f"--segment {a:g} {b:g}: {text!r} has no words")
+        if b - a < 0.02:
+            raise SystemExit(f"--segment {a:g} {b:g}: too short to align")
+        cuts.append((a, b, text))
+    t0 = time.time()
+    with tempfile.TemporaryDirectory(prefix="quiver_align_") as tmp:
+        items = []
+        for i, (a, b, text) in enumerate(cuts):
+            seg = x[int(round(a * rate)):int(round(b * rate))]
+            path = Path(tmp) / f"seg{i}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes((np.clip(seg, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+            items.append((path, text))
+        alignments = align.align(items, args.aligner, log=log)
+    words, phones = [], []
+    for (a, b, _), al in zip(cuts, alignments):
+        words += [(w, a + s, a + e) for w, s, e in al.words]
+        phones += [(p, a + s, a + e) for p, s, e in al.phones]
+    log(f"aligned {len(cuts)} stretch(es) with {alignments[0].aligner} in {time.time() - t0:.1f} s")
+    ls = sidecar.Lipsync(rate=args.fps, frames=audio.frame_count(x, rate, args.fps), sample_rate=rate,
+                         sound=_sound_name(args.wav, args.sound_name), words=words, phones=phones,
+                         info={"tool": f"quiver_lipsync {__version__}", "aligner": alignments[0].aligner})
+    Path(args.output).write_bytes(sidecar.write(ls))
+    return 0
+
+
 def show(args):
     ls = sidecar.read(Path(args.file).read_bytes())
     print(f"{args.file}: {ls.sound or '(no sound named)'}, {ls.duration:.2f} s at {ls.rate:g} keys/s, "
@@ -261,6 +306,16 @@ def main(argv=None):
     c.add_argument("-o", "--output", help="write here instead of over the file")
     c.add_argument("-q", "--quiet", action="store_true")
     c.set_defaults(func=caption)
+    g = sub.add_parser("align", help="words and phonemes for stretches of a line only (no curves): what the Faceposer's auto-align asks for")
+    g.add_argument("wav")
+    g.add_argument("--segment", nargs=3, action="append", metavar=("START", "END", "WORDS"), default=[],
+                   help="a stretch (seconds) and the words said in it; repeat for more")
+    g.add_argument("--aligner", choices=["auto", "mfa", "mms", "even"], default="auto", help="auto: MFA, else MMS, else even spacing")
+    g.add_argument("--fps", type=float, default=60.0)
+    g.add_argument("--sound-name", help="the sound as the game names it (default: its path under sound/)")
+    g.add_argument("-o", "--output", required=True, help="the .lipsync to write: words and phonemes at times in the whole line")
+    g.add_argument("-q", "--quiet", action="store_true")
+    g.set_defaults(func=align_segments)
     s = sub.add_parser("show", help="what is in a .lipsync")
     s.add_argument("file")
     s.add_argument("--at", type=float, help="also sample every curve at this time")

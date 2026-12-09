@@ -229,6 +229,7 @@ void Caption_Init (void);
 void Caption_SoundStarted (int entnum, int entchannel, const char *sound, float delay, float duration);
 void Caption_SoundStopped (int entnum, int entchannel);
 void Caption_StopAll (void);
+qboolean Caption_Lookup (const char *sound, char *text, size_t size);
 void Caption_Draw (struct cb_context_s *cbx);
 
 #endif /* __QUAKE_SOUND__ */

@@ -628,6 +628,7 @@ srcs = [
     'Quake/faceposer.c',
     'Quake/lipsync_edit.c',
     'Quake/lipsync_mouth.c',
+    'Quake/lipsync_align.c',
     'Quake/cl_dialogue.c',
     'Quake/automap.c',
     'Quake/cl_automap.c',
@@ -1938,10 +1939,13 @@ test('MDX morphs on skinned vertices, at the bind pose and posed', mdx_morph_tes
 mesh_edit_test = executable('mesh_edit_test', ['tests/mesh_edit_test.c', 'Quake/mesh_edit.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('A model\'s shape changed and written', mesh_edit_test, args : files('Misc/beloved/parts/top_coat.md5mesh'))
-faceposer_srcs = ['Quake/lipsync_edit.c', 'Quake/lipsync_mouth.c', 'Quake/lipsync.c']
+faceposer_srcs = ['Quake/lipsync_edit.c', 'Quake/lipsync_mouth.c', 'Quake/lipsync_align.c', 'Quake/lipsync.c']
 faceposer_test = executable('faceposer_test', ['tests/faceposer_test.c'] + faceposer_srcs,
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Faceposer, lip sync files edited, undone, written and read back whole', faceposer_test)
+lipsync_align_test = executable('lipsync_align_test', ['tests/lipsync_align_test.c'] + faceposer_srcs,
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Lip sync words given phonemes, a transcript set on a line, the aligner\'s answer taken back', lipsync_align_test)
 faceposer_tool = executable('faceposer_tool', ['tests/faceposer_tool.c'] + faceposer_srcs,
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Faceposer, the mouth made again in C as the bake makes it, and its files read by the tool', python,

@@ -15,6 +15,9 @@ plays it on the entity that plays the sound, on the face shapes of its
 | `Quake/snd_lipsync.c` | Which entity is saying which line, and the weights it gives that entity's face now. |
 | `Quake/mdx_morph.h`, `Quake/mdx_morph.c` | An `.mdx` surface's vertices with morph targets added, for the GPU skinning to draw. |
 | `Quake/snd_caption.c`, `Quake/caption.c` | [Closed captions](captions.md): the words of a line, from its `.lipsync` or a captions file. |
+| `Quake/lipsync_edit.c`, `Quake/lipsync_mouth.c`, `Quake/faceposer.c` | The [Faceposer](faceposer.md): a `.lipsync` opened whole and edited, the mouth made again in C, and the editor itself. |
+| `Quake/lipsync_align.c` | Words to phonemes in the engine: a transcript's words, a spelling-rule guess at each, a transcript set on a line so that only what changed is new, and the aligner's answer for those words taken back. |
+| `tests/lipsync_align_test.c` | All of that: words, pronunciations, an empty line given a transcript, one word retyped (the rest untouched), the aligner's answer merged. |
 | `tests/lipsync_test.c` | The reader and the sampling, and files it must refuse. |
 | `tests/lipsync_tool_test.py` | A line baked: closures, F and V, and the engine reading the file back the same. |
 | `tests/mdx_morph_test.c` | Morphs on skinned vertices, at the bind pose and posed. |
@@ -42,6 +45,16 @@ is there:
 | ... when there is neither | Nothing: words and phonemes spread over the voiced part of the line by their usual lengths. Rough. | |
 | The face around the mouth | [NVIDIA Audio2Face-3D](https://github.com/NVIDIA/Audio2Face-3D-SDK) v2.3, run on the CPU with `onnxruntime`. A model folder downloaded from Hugging Face (`nvidia/Audio2Face-3D-v2.3-Mark`, `-Claire` or `-James`), given as `--a2f-model` or `QUIVER_A2F_MODEL`. | The SDK MIT; the models the NVIDIA Open Model License |
 | ... when there is no Audio2Face | Blinks, brows on the pitch, eyes and cheeks on emphasis, made up from the sound. | |
+
+`python -m quiver_lipsync align line.wav --segment START END "words" [--segment ...] -o words.lipsync` aligns only
+those stretches of the sound (cut out, aligned as above, the times put back in the whole line) and writes a `.lipsync`
+of just their words and phonemes, with no curves. It is what the Faceposer's auto-align asks for when words were
+retyped, so that the rest of the line, and what was put right in it by hand, is left as it was; `bake --text "..."`
+is what it asks for a whole line (docs/faceposer.md).
+
+A sound with no `.lipsync` and no transcript file can be opened in the Faceposer as an empty line: type the words
+(or take the caption's), press A, and save. The pronunciations the Faceposer uses with no aligner (a table of irregular
+words, then spelling rules) are rough and are its own; the tool's `cmudict` is more exact where it is installed.
 
 `--speaker`, `--color` and `--caption` put the line's [closed caption](captions.md) in the file, and
 `python -m quiver_lipsync caption` does it for a line baked already, without baking it again.

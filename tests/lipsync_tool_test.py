@@ -141,6 +141,24 @@ with tempfile.TemporaryDirectory() as d:
     assert nar.curves == {} and nar.sound == 'vo/narr.wav' and abs(nar.duration - 2.4) < 0.05
     assert (nar.caption, nar.speaker) == ('The narrator speaks.', 'Narrator')
 
+    # Stretches of a line aligned alone, as the Faceposer's auto-align asks for new or retyped words: the words and
+    # phonemes come back at times in the whole line, inside the stretches, and with no curves.
+    seg = os.path.join(d, 'seg.lipsync')
+    assert cli.main(['align', wav, '--segment', '0.5', '1.5', 'mop fob', '--segment', '1.8', '2.3', "vim's", '--aligner', 'even',
+                     '-o', seg, '-q']) in (0, None)
+    sg = sidecar.read(Path(seg).read_bytes())
+    assert [w for w, _, _ in sg.words] == ['mop', 'fob', "vim's"], sg.words
+    assert sg.words[0][1] >= 0.49 and sg.words[1][2] <= 1.51 and sg.words[2][1] >= 1.79 and sg.words[2][2] <= 2.31, sg.words
+    assert all(a < b for _, a, b in sg.words) and sg.words[0][2] <= sg.words[1][1] + 1e-6
+    assert sg.curves == {} and sg.phones and all(0.49 <= a and b <= 2.31 for _, a, b in sg.phones), sg.phones
+    assert sg.info.get('aligner') == 'even' and abs(sg.duration - 2.4) < 0.05
+    for bad in (['--segment', '0.5', '1', '123'], ['--segment', '0.5', '0.51', 'mop'], []):
+        try:
+            cli.main(['align', wav, *bad, '--aligner', 'even', '-o', seg, '-q'])
+            raise AssertionError(bad)
+        except SystemExit:
+            pass
+
     # The engine's reader gives the same weights.
     if len(sys.argv) > 1:
         got = subprocess.run([sys.argv[1], out], capture_output=True, text=True, check=True).stdout

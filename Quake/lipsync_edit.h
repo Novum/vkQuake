@@ -28,8 +28,10 @@ typedef enum
 
 typedef struct
 {
-	char  text[LSE_TEXT];
-	float start, end; /* seconds */
+	char	text[LSE_TEXT];
+	float	start, end; /* seconds */
+	uint8_t unaligned;	/* a word whose phonemes are not an aligner's for this text (typed, retyped, or a guess): the next
+						 * auto-align gives it new ones. Not written to the file; kept by undo. Words only. */
 } lse_span_t;
 
 typedef struct
@@ -84,6 +86,9 @@ typedef struct lipsync_doc_s
 	lse_span_t	*derived;
 } lipsync_doc_t;
 
+/* A document with no words, phonemes or curves, for a sound that has no file yet: frames keys at rate a second, the sound
+ * as the game names it ("vo/line.wav"). NULL if out of memory. */
+lipsync_doc_t *LSE_New (float rate, uint32_t frames, uint32_t sample_rate, const char *sound);
 /* A document from a file's bytes, or NULL with the reason. Only a file Lipsync_Read takes is opened. */
 lipsync_doc_t *LSE_Read (const void *data, size_t size, char *error, size_t error_size);
 lipsync_doc_t *LSE_Clone (const lipsync_doc_t *doc);

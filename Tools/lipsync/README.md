@@ -9,6 +9,7 @@ python -m quiver_lipsync bake line.wav --text "..." -o line.lipsync
 python -m quiver_lipsync bake line.wav --speaker Ada --color "#ffd166" --caption "You're early."
 python -m quiver_lipsync caption line.lipsync --speaker Ada          # captions of a line baked already
 python -m quiver_lipsync caption narrator.wav --speaker Narrator     # captions only, no face
+python -m quiver_lipsync align line.wav --segment 1.2 1.9 "retyped words" -o words.lipsync   # only those stretches
 python -m quiver_lipsync show line.lipsync --at 1.5
 ```
 

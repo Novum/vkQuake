@@ -14,6 +14,9 @@
 #include "model_editor.h"
 #include "lipsync_edit.h"
 #include "lipsync_mouth.h"
+#include "lipsync_align.h"
+#include "caption.h"
+#include "platform.h"
 #include "mdx.h"
 #include "editor_process.h"
 
@@ -32,6 +35,11 @@ static cvar_t fp_cam_dist = {"fp_cam_dist", "40", CVAR_ARCHIVE};
 static cvar_t fp_python = {"fp_python", "python3", CVAR_ARCHIVE};
 static cvar_t fp_tools = {"fp_tools", "", CVAR_ARCHIVE};
 static cvar_t fp_bake_args = {"fp_bake_args", "", CVAR_ARCHIVE};
+static cvar_t fp_aligner = {"fp_aligner", "auto", CVAR_ARCHIVE}; /* auto (MFA, then MMS, then even spacing), mfa, mms or even */
+
+#define FP_NEW_RATE	  60.0f /* keys a second of a line made here from a sound (the bake's own) */
+#define FP_TEXT_MOST  2048	/* bytes of a transcript typed or pasted */
+#define FP_LINE_WORDS 8192	/* bytes of a line's words joined, for the tool */
 
 enum
 {
@@ -57,6 +65,13 @@ typedef struct
 {
 	float x, y, w, h;
 } rect_t;
+
+enum
+{
+	JOB_REBAKE, /* bake --phones-from: the curves again, the phonemes as they are */
+	JOB_LINE,	/* bake --text: the whole line aligned, words, phonemes and curves */
+	JOB_WORDS	/* align --segment: only the words that are new or changed, in the time round them */
+};
 
 typedef struct
 {
@@ -132,6 +147,16 @@ static struct
 	editor_process_t *bake;
 	char			  bake_in[MAX_OSPATH], bake_out[MAX_OSPATH], bake_log[2048];
 	size_t			  bake_log_size;
+	int				  bake_kind;   /* JOB_* */
+	int				  bake_serial; /* fp.serial when it began: a whole-line answer is for the line as it was */
+	unsigned		  bake_hash;   /* of the windows a JOB_WORDS was asked for: the answer is for those */
+	int				  bake_words;  /* the words it is working on */
+	double			  bake_time;
+
+	qboolean fresh;		 /* a line made here from its sound: no .lipsync yet */
+	char	 seed[1024]; /* what a new line is offered to start from: the .txt or .lab beside it, or its caption */
+	qboolean text_entry; /* the transcript box is open */
+	char	 text[FP_TEXT_MOST];
 
 	cb_context_t  *cbx;
 	float		   s; /* pixels a unit */
@@ -241,8 +266,11 @@ static void FP_StopAudio (void)
 	fp.playing = false;
 }
 
+static void FP_CancelBake (void);
+
 static void FP_FreeLine (void)
 {
+	FP_CancelBake ();
 	FP_StopAudio ();
 	Lipsync_Preview (0, NULL, 0.0f);
 	LSE_Free (fp.doc);
@@ -260,6 +288,8 @@ static void FP_FreeLine (void)
 	fp.ja = fp.li = NULL;
 	fp.axes_frames = 0;
 	fp.dirty = false;
+	fp.fresh = false;
+	fp.text_entry = false;
 }
 
 /* Where the face is on the model: the middle of what its mouth shapes move. */
@@ -325,28 +355,103 @@ static void FP_LoadSound (void)
 	Mem_Free (data);
 }
 
+/* Words to start a line with that has none: the .txt or .lab beside its sound (as the bake looks), else its caption. */
+static qboolean FP_Seed (const char *sound, char *out, size_t size)
+{
+	char					 base[MAX_QPATH], path[MAX_QPATH];
+	static const char *const exts[] = {".txt", ".lab"};
+	COM_StripExtension (sound, base, sizeof (base));
+	for (int i = 0; i < 2; ++i)
+	{
+		q_snprintf (path, sizeof (path), "sound/%s%s", base, exts[i]);
+		unsigned int id;
+		byte		*data = COM_LoadFile (path, &id);
+		if (!data)
+			continue;
+		const size_t n = q_min ((size_t)com_filesize, size - 1);
+		memcpy (out, data, n);
+		out[n] = 0;
+		Mem_Free (data);
+		qboolean words = false;
+		for (char *p = out; *p; ++p)
+		{
+			if ((unsigned char)*p < 32)
+				*p = ' ';
+			words |= q_isalpha (*p);
+		}
+		if (words)
+			return true;
+	}
+	return Caption_Lookup (sound, out, size);
+}
+
+/* A document for a sound with no .lipsync: empty, as long as the sound. */
+static lipsync_doc_t *FP_NewDoc (const char *sound, char *why, size_t why_size)
+{
+	char path[MAX_QPATH];
+	q_snprintf (path, sizeof (path), "sound/%s", sound);
+	unsigned int id;
+	byte		*data = COM_LoadFile (path, &id);
+	if (!data)
+	{
+		q_snprintf (why, why_size, "there is no %s either", path);
+		return NULL;
+	}
+	float		  *x;
+	int			   count, rate;
+	const qboolean ok = LSM_ReadWav (data, (size_t)com_filesize, &x, &count, &rate, why, why_size);
+	Mem_Free (data);
+	if (!ok)
+		return NULL;
+	free (x);
+	lipsync_doc_t *doc = LSE_New (FP_NEW_RATE, (uint32_t)ceil ((double)count / (double)rate * FP_NEW_RATE) + 1, (uint32_t)rate, sound);
+	if (!doc)
+	{
+		q_strlcpy (why, "out of memory", why_size);
+		return NULL;
+	}
+	LSE_SetInfo (doc, "tool", "faceposer");
+	LSE_SetInfo (doc, "aligner", "none");
+	return doc;
+}
+
 static qboolean FP_Load (const char *sound)
 {
 	char base[MAX_QPATH], path[MAX_QPATH];
 	COM_StripExtension (sound, base, sizeof (base));
 	q_snprintf (path, sizeof (path), "sound/%s.lipsync", base);
-	unsigned int id;
-	byte		*data = COM_LoadFile (path, &id);
+	unsigned int   id;
+	byte		  *data = COM_LoadFile (path, &id);
+	char		   why[256];
+	lipsync_doc_t *doc;
+	qboolean	   fresh = false;
 	if (!data)
 	{
-		Con_Printf ("faceposer: no %s; bake the line first (docs/lipsync.md)\n", path);
-		return false;
+		/* no file: an empty line to put the words and their phonemes in (T, then A) */
+		doc = FP_NewDoc (sound, why, sizeof (why));
+		if (!doc)
+		{
+			Con_Printf ("faceposer: no %s, and no new line can be made from the sound: %s\n", path, why);
+			return false;
+		}
+		fresh = true;
 	}
-	char		   why[256];
-	lipsync_doc_t *doc = LSE_Read (data, (size_t)com_filesize, why, sizeof (why));
-	Mem_Free (data);
-	if (!doc)
+	else
 	{
-		Con_Printf ("faceposer: %s: %s\n", path, why);
-		return false;
+		doc = LSE_Read (data, (size_t)com_filesize, why, sizeof (why));
+		Mem_Free (data);
+		if (!doc)
+		{
+			Con_Printf ("faceposer: %s: %s\n", path, why);
+			return false;
+		}
 	}
 	FP_FreeLine ();
 	fp.doc = doc;
+	fp.fresh = fresh;
+	fp.seed[0] = 0;
+	if (fresh)
+		FP_Seed (sound, fp.seed, sizeof (fp.seed));
 	q_strlcpy (fp.sound, sound, sizeof (fp.sound));
 	q_strlcpy (fp.path, path, sizeof (fp.path));
 	if (!COM_FileOSPath (path, fp.ospath, sizeof (fp.ospath)))
@@ -363,8 +468,13 @@ static qboolean FP_Load (const char *sound)
 	fp.list_scroll = 0;
 	fp.dirty = false;
 	FP_Replay ();
-	FP_Status (
-		"%s: %d words, %d phonemes, %d shapes, %.2f s", path, fp.doc->numspans[LSE_WORDS], fp.doc->numspans[LSE_PHONES], fp.doc->numcurves, FP_Duration ());
+	if (fresh)
+		FP_Status (
+			"%s: no .lipsync yet: an empty line, %.2f s. T types its words%s, A puts the phonemes under them, Ctrl+S saves it", path, FP_Duration (),
+			fp.seed[0] ? " (the caption's are offered)" : "");
+	else
+		FP_Status (
+			"%s: %d words, %d phonemes, %d shapes, %.2f s", path, fp.doc->numspans[LSE_WORDS], fp.doc->numspans[LSE_PHONES], fp.doc->numcurves, FP_Duration ());
 	return true;
 }
 
@@ -436,6 +546,7 @@ static void FP_Save (void)
 	}
 	free (data);
 	fp.dirty = false;
+	fp.fresh = false;
 	fp.confirm_close = false;
 	/* the game reads it again, as lipsync_reload does */
 	Cbuf_AddText ("lipsync_reload\n");
@@ -472,7 +583,8 @@ static void FP_CancelBake (void)
 		return;
 	Editor_ProcessDestroy (fp.bake);
 	fp.bake = NULL;
-	remove (fp.bake_in);
+	if (fp.bake_in[0])
+		remove (fp.bake_in);
 	remove (fp.bake_out);
 }
 
@@ -867,30 +979,63 @@ static qboolean FP_ToolsDir (char *out, size_t size)
 	return false;
 }
 
+/* A message, and the console's too: the answer of a job that ran a while is not seen by whoever asked from the console. */
+static void FP_Report (const char *fmt, ...) FUNC_PRINTF (1, 2);
+static void FP_Report (const char *fmt, ...)
+{
+	va_list args;
+	va_start (args, fmt);
+	q_vsnprintf (fp.status, sizeof (fp.status), fmt, args);
+	va_end (args);
+	fp.status_time = realtime;
+	Con_Printf ("faceposer: %s\n", fp.status);
+}
+
+static const char bake_code[] = "import sys; sys.path.insert(0, sys.argv.pop(1)); from quiver_lipsync import cli; sys.exit(cli.main())";
+
+/* The tool and the sound's file, for a job that runs the tool. */
+static qboolean FP_ToolReady (char *tools, size_t size, char *why, size_t why_size)
+{
+	if (!FP_ToolsDir (tools, size))
+	{
+		q_strlcpy (why, "Tools/lipsync not found (fp_tools is the folder of it)", why_size);
+		return false;
+	}
+	if (!fp.wavpath[0])
+	{
+		q_strlcpy (why, "the sound is not a file of its own (in a pak?)", why_size);
+		return false;
+	}
+	return true;
+}
+
+static void FP_JobStarted (int kind, int words)
+{
+	fp.bake_log_size = 0;
+	fp.bake_kind = kind;
+	fp.bake_serial = fp.serial;
+	fp.bake_words = words;
+	fp.bake_time = realtime;
+}
+
 static void FP_Rebake (void)
 {
 	if (!fp.doc)
 		return;
 	if (fp.bake)
 	{
-		FP_Status ("a re-bake is running already");
+		FP_Status ("%s is running already", fp.bake_kind == JOB_REBAKE ? "a re-bake" : "an auto-align");
 		return;
 	}
-	char tools[MAX_OSPATH];
-	if (!FP_ToolsDir (tools, sizeof (tools)))
+	char tools[MAX_OSPATH], why[256];
+	if (!FP_ToolReady (tools, sizeof (tools), why, sizeof (why)))
 	{
-		FP_Status ("re-bake: Tools/lipsync not found; set fp_tools to its folder");
-		return;
-	}
-	if (!fp.wavpath[0])
-	{
-		FP_Status ("re-bake: the sound is not a file of its own (in a pak?)");
+		FP_Status ("re-bake: %s", why);
 		return;
 	}
 	q_snprintf (fp.bake_in, sizeof (fp.bake_in), "%s.faceposer-in.lipsync", fp.ospath);
 	q_snprintf (fp.bake_out, sizeof (fp.bake_out), "%s.faceposer-out.lipsync", fp.ospath);
 	size_t	 size;
-	char	 why[256];
 	uint8_t *data = LSE_Write (fp.doc, &size, why, sizeof (why));
 	if (!data || !FP_WriteFile (fp.bake_in, data, size))
 	{
@@ -899,12 +1044,11 @@ static void FP_Rebake (void)
 		return;
 	}
 	free (data);
-	static const char code[] = "import sys; sys.path.insert(0, sys.argv.pop(1)); from quiver_lipsync import cli; sys.exit(cli.main())";
-	const char		 *argv[48];
-	int				  argc = 0;
+	const char *argv[48];
+	int			argc = 0;
 	argv[argc++] = fp_python.string;
 	argv[argc++] = "-c";
-	argv[argc++] = code;
+	argv[argc++] = bake_code;
 	argv[argc++] = tools;
 	argv[argc++] = "bake";
 	argv[argc++] = fp.wavpath;
@@ -930,25 +1074,13 @@ static void FP_Rebake (void)
 		FP_Status ("re-bake: %s", why);
 		return;
 	}
-	fp.bake_log_size = 0;
+	FP_JobStarted (JOB_REBAKE, 0);
 	FP_Status ("re-baking %s with the phonemes as they are...", fp.sound);
 }
 
-static void FP_BakeFinished (uint32_t code)
+/* What the tool wrote, as a document (and the files it was given gone), or NULL with the reason. */
+static lipsync_doc_t *FP_ReadOut (char *why, size_t why_size)
 {
-	fp.bake_log[q_min (fp.bake_log_size, sizeof (fp.bake_log) - 1)] = 0;
-	if (code)
-	{
-		const char *last = fp.bake_log;
-		for (const char *p = fp.bake_log; *p; ++p)
-			if (*p == '\n' && p[1])
-				last = p + 1;
-		Con_Printf ("faceposer: re-bake failed (%u):\n%s\n", code, fp.bake_log);
-		FP_Status ("re-bake failed: %s", last);
-		remove (fp.bake_in);
-		remove (fp.bake_out);
-		return;
-	}
 	FILE *f = fopen (fp.bake_out, "rb");
 	byte *data = NULL;
 	long  size = 0;
@@ -962,25 +1094,25 @@ static void FP_BakeFinished (uint32_t code)
 			free (data), data = NULL;
 		fclose (f);
 	}
-	remove (fp.bake_in);
+	if (fp.bake_in[0])
+		remove (fp.bake_in);
 	remove (fp.bake_out);
-	char		   why[256] = "nothing was written";
-	lipsync_doc_t *baked = data ? LSE_Read (data, (size_t)size, why, sizeof (why)) : NULL;
+	q_strlcpy (why, "nothing was written", why_size);
+	lipsync_doc_t *doc = data ? LSE_Read (data, (size_t)size, why, why_size) : NULL;
 	free (data);
-	if (!baked)
-	{
-		FP_Status ("re-bake: %s", why);
-		return;
-	}
-	/* the new curves and what baked them; the words, phonemes, caption and the rest stay the document's. A bake
-	   without Audio2Face (not installed here, say) does not take the face it made away: the line keeps its own
-	   around the mouth. */
+	return doc;
+}
+
+/* The curves of a bake, and what baked them, into the document; its words, phonemes, caption and the rest stay as they
+ * are. A bake without Audio2Face (not installed here, say) does not take the face it made away: the line keeps its own
+ * around the mouth. The caller has done FP_Before. Returns whether it kept the face. */
+static qboolean FP_TakeBaked (lipsync_doc_t *baked)
+{
 	const char	  *was = LSE_Info (fp.doc, "expressive"), *now = LSE_Info (baked, "expressive");
 	const qboolean keep_face = was && strchr (was, '+') && !(now && strchr (now, '+'));
 	char		   kept_expressive[128] = "";
 	if (keep_face)
 		q_strlcpy (kept_expressive, was, sizeof (kept_expressive));
-	FP_Before ("re-bake");
 	if (keep_face)
 		for (int i = 0; i < fp.doc->numcurves; ++i)
 		{
@@ -1008,15 +1140,472 @@ static void FP_BakeFinished (uint32_t code)
 	fp.doc->numderived = baked->numderived;
 	baked->derived = NULL;
 	baked->numderived = 0;
-	LSE_Free (baked);
 	if (keep_face)
 		LSE_SetInfo (fp.doc, "expressive", kept_expressive);
 	LSM_Settings (fp.doc, &fp.settings);
+	return keep_face;
+}
+
+static void FP_RebakeFinished (void)
+{
+	char		   why[256];
+	lipsync_doc_t *baked = FP_ReadOut (why, sizeof (why));
+	if (!baked)
+	{
+		FP_Status ("re-bake: %s", why);
+		return;
+	}
+	const char *now = LSE_Info (baked, "expressive");
+	char		now_copy[128];
+	q_strlcpy (now_copy, now ? now : "?", sizeof (now_copy));
+	FP_Before ("re-bake");
+	const qboolean keep_face = FP_TakeBaked (baked);
+	LSE_Free (baked);
 	FP_After (false);
 	if (keep_face)
-		FP_Status ("re-baked: the mouth; the bake had no Audio2Face (%s), so the face around it is the line's own", now ? now : "?");
+		FP_Status ("re-baked: the mouth; the bake had no Audio2Face (%s), so the face around it is the line's own", now_copy);
 	else
 		FP_Status ("re-baked: %d shapes", fp.doc->numcurves);
+}
+
+/* ---- the words of a line, and their phonemes put under them ---- */
+
+/* Where the voice is in the sound: its first and last 10 ms with more than 35 dB below the loudest, or -1 for both. */
+static void FP_Speech (float *a, float *b)
+{
+	*a = *b = -1.0f;
+	if (!fp.wave || fp.wave_rate <= 0)
+		return;
+	const int hop = q_max (1, fp.wave_rate / 100), n = fp.wave_count / hop;
+	if (n < 2)
+		return;
+	float *rms = (float *)malloc (sizeof (float) * (size_t)n);
+	if (!rms)
+		return;
+	float peak = 0.0f;
+	for (int i = 0; i < n; ++i)
+	{
+		double sum = 0.0;
+		for (int j = 0; j < hop; ++j)
+			sum += (double)fp.wave[i * hop + j] * (double)fp.wave[i * hop + j];
+		rms[i] = (float)sqrt (sum / hop);
+		peak = q_max (peak, rms[i]);
+	}
+	if (peak > 1e-4f)
+	{
+		const float thr = peak * 0.0178f;
+		int			first = -1, last = -1;
+		for (int i = 0; i < n; ++i)
+			if (rms[i] > thr)
+			{
+				if (first < 0)
+					first = i;
+				last = i;
+			}
+		if (first >= 0)
+			*a = (float)(first * hop) / (float)fp.wave_rate, *b = (float)((last + 1) * hop) / (float)fp.wave_rate;
+	}
+	free (rms);
+}
+
+static int FP_Unaligned (void)
+{
+	int n = 0;
+	for (int i = 0; i < fp.doc->numspans[LSE_WORDS]; ++i)
+	{
+		int first, count;
+		LSE_PhonesOfWord (fp.doc, i, &first, &count);
+		n += fp.doc->spans[LSE_WORDS][i].unaligned || !count;
+	}
+	return n;
+}
+
+/* The words a line has, or what it is offered to start with: the words as typed, else the caption's. */
+static void FP_LineText (char *out, size_t size)
+{
+	LSA_Transcript (fp.doc, out, size);
+	if (!out[0])
+		q_strlcpy (out, fp.seed, size);
+}
+
+/* The words of a line as the text says: those that stay stay, with their phonemes; those that are new have a guess at
+ * theirs at once (the aligner, A, puts them where they are said). One step to undo. */
+static qboolean FP_SetWords (const char *text)
+{
+	char		   why[256];
+	float		   a, b;
+	lipsync_doc_t *before = LSE_Clone (fp.doc);
+	if (!before)
+		return false;
+	FP_Speech (&a, &b);
+	FP_Before ("set the words");
+	const int n = LSA_SetTranscript (fp.doc, text, a, b, why, sizeof (why));
+	if (n < 0)
+	{
+		LSE_HistoryDrop (&fp.history);
+		LSE_Free (before);
+		FP_Status ("the words were not set: %s", why);
+		return false;
+	}
+	LSA_Guess (fp.doc, 0);
+	char line[FP_LINE_WORDS];
+	LSA_Transcript (fp.doc, line, sizeof (line));
+	LSE_SetInfo (fp.doc, "transcript", line);
+	const qboolean same = LSE_Equal (before, fp.doc) && !n;
+	LSE_Free (before);
+	if (same)
+	{
+		LSE_HistoryDrop (&fp.history);
+		FP_Status ("those are the line's words already");
+		return true;
+	}
+	FP_After (true);
+	fp.sel = SEL_NONE;
+	if (n)
+		FP_Status ("%d word%s new or changed: guessed phonemes for now; A puts them where they are said", n, n == 1 ? "" : "s");
+	else
+		FP_Status ("words taken out; the others keep their phonemes");
+	return true;
+}
+
+static void FP_OpenText (void)
+{
+	if (!fp.doc || fp.bake)
+	{
+		if (fp.bake)
+			FP_Status ("wait for the %s to finish", fp.bake_kind == JOB_REBAKE ? "re-bake" : "auto-align");
+		return;
+	}
+	FP_LineText (fp.text, sizeof (fp.text));
+	fp.text_entry = true;
+	fp.typing = false;
+	fp.drag = DRAG_NONE;
+	FP_StopAudio ();
+}
+
+static unsigned FP_Hash (unsigned h, const void *p, size_t n)
+{
+	const unsigned char *c = (const unsigned char *)p;
+	for (size_t i = 0; i < n; ++i)
+		h = (h ^ c[i]) * 16777619u;
+	return h;
+}
+
+/* A name for the windows as they are, with their words: an answer is only for the windows it was asked for. */
+static unsigned FP_WindowsHash (const lsa_window_t *win, int n)
+{
+	unsigned h = 2166136261u;
+	for (int k = 0; k < n; ++k)
+	{
+		const int q[4] = {win[k].first, win[k].count, (int)lrintf (win[k].start * 1000.0f), (int)lrintf (win[k].end * 1000.0f)};
+		h = FP_Hash (h, q, sizeof (q));
+		for (int i = 0; i < win[k].count; ++i)
+			h = FP_Hash (h, fp.doc->spans[LSE_WORDS][win[k].first + i].text, strlen (fp.doc->spans[LSE_WORDS][win[k].first + i].text) + 1);
+	}
+	return h;
+}
+
+/* Starts the tool on the whole line (words as the line has them: bake --text) or on stretches of it (align --segment).
+ * Returns false with the reason when it could not be run at all. */
+static qboolean FP_AlignLaunch (int kind, const lsa_window_t *win, int numwin, char *why, size_t why_size)
+{
+	char tools[MAX_OSPATH];
+	if (!FP_ToolReady (tools, sizeof (tools), why, why_size))
+		return false;
+	const char **argv = (const char **)calloc ((size_t)(24 + 4 * numwin), sizeof (char *));
+	char	   **own = (char **)calloc ((size_t)(3 * numwin + 4), sizeof (char *));
+	int			 argc = 0, nown = 0;
+	if (!argv || !own)
+	{
+		free (argv);
+		free (own);
+		q_strlcpy (why, "out of memory", why_size);
+		return false;
+	}
+	q_snprintf (fp.bake_in, sizeof (fp.bake_in), "%s", "");
+	q_snprintf (fp.bake_out, sizeof (fp.bake_out), "%s.faceposer-out.lipsync", fp.ospath);
+	argv[argc++] = fp_python.string;
+	argv[argc++] = "-c";
+	argv[argc++] = bake_code;
+	argv[argc++] = tools;
+	char fps[32];
+	q_snprintf (fps, sizeof (fps), "%g", fp.doc->rate);
+	if (kind == JOB_LINE)
+	{
+		char *text = (char *)malloc (FP_LINE_WORDS);
+		if (text)
+		{
+			LSA_Transcript (fp.doc, text, FP_LINE_WORDS);
+			own[nown++] = text;
+		}
+		argv[argc++] = "bake";
+		argv[argc++] = fp.wavpath;
+		argv[argc++] = "--text";
+		argv[argc++] = text ? text : "";
+	}
+	else
+	{
+		argv[argc++] = "align";
+		argv[argc++] = fp.wavpath;
+		for (int k = 0; k < numwin; ++k)
+		{
+			char *a = (char *)malloc (32), *b = (char *)malloc (32), *text = (char *)malloc ((size_t)win[k].count * LSE_TEXT + 1);
+			if (!a || !b || !text)
+			{
+				free (a), free (b), free (text);
+				continue;
+			}
+			own[nown++] = a, own[nown++] = b, own[nown++] = text;
+			q_snprintf (a, 32, "%.4f", win[k].start);
+			q_snprintf (b, 32, "%.4f", win[k].end);
+			LSA_WindowText (fp.doc, &win[k], text, (size_t)win[k].count * LSE_TEXT + 1);
+			argv[argc++] = "--segment";
+			argv[argc++] = a;
+			argv[argc++] = b;
+			argv[argc++] = text;
+		}
+	}
+	argv[argc++] = "-o";
+	argv[argc++] = fp.bake_out;
+	argv[argc++] = "--sound-name";
+	argv[argc++] = fp.sound;
+	argv[argc++] = "--fps";
+	argv[argc++] = fps;
+	if (strcmp (fp_aligner.string, "auto") && fp_aligner.string[0])
+	{
+		argv[argc++] = "--aligner";
+		argv[argc++] = fp_aligner.string;
+	}
+	static char extra[1024];
+	if (kind == JOB_LINE)
+	{
+		q_strlcpy (extra, fp_bake_args.string, sizeof (extra));
+		for (char *p = strtok (extra, " \t"); p && argc < 20 + 4 * numwin; p = strtok (NULL, " \t"))
+			argv[argc++] = p;
+	}
+	argv[argc] = NULL;
+	fp.bake = Editor_ProcessStart (argv, why, why_size);
+	for (int i = 0; i < nown; ++i)
+		free (own[i]);
+	free (own);
+	free (argv);
+	return fp.bake != NULL;
+}
+
+/* No aligner to ask, or it failed: the in-engine guess (spelling rules, the phonemes spread over each word's time), for
+ * the words that are new or changed, or for all of them. The mouth follows. One step to undo. */
+static void FP_GuessWords (const char *why, qboolean all)
+{
+	FP_Before ("auto-align (guess)");
+	if (all)
+		for (int i = 0; i < fp.doc->numspans[LSE_WORDS]; ++i)
+			fp.doc->spans[LSE_WORDS][i].unaligned = 1;
+	const int n = LSA_Guess (fp.doc, 1);
+	if (!n)
+	{
+		LSE_HistoryDrop (&fp.history);
+		FP_Report ("auto-align: %s", why);
+		return;
+	}
+	LSE_SetInfo (fp.doc, "aligner", "guess");
+	FP_Derive (false, true);
+	FP_After (false);
+	FP_Report (
+		"auto-align: %s; guessed %d word%s' phonemes in the engine instead (spelling rules, spread evenly over each word's time)", why, n, n == 1 ? "" : "s");
+}
+
+static void FP_LastLine (char *out, size_t size)
+{
+	const char *last = fp.bake_log;
+	for (const char *p = fp.bake_log; *p; ++p)
+		if (*p == '\n' && p[1])
+			last = p + 1;
+	q_strlcpy (out, last, size);
+	for (char *p = out; *p; ++p)
+		if (*p == '\n' || *p == '\r')
+			*p = 0;
+}
+
+/* Which aligner the tool says it used ("aligned 1 line(s) with mms in 41.9 s"). */
+static void FP_AlignerUsed (char *out, size_t size)
+{
+	q_strlcpy (out, "an aligner", size);
+	const char *p = strstr (fp.bake_log, "aligned ");
+	if (!p || !(p = strstr (p, " with ")))
+		return;
+	p += 6;
+	size_t n = 0;
+	while (p[n] && p[n] != ' ' && p[n] != '\n' && p[n] != '\r' && n + 1 < size)
+		++n;
+	if (n)
+		memcpy (out, p, n), out[n] = 0;
+}
+
+static void FP_LineFinished (void)
+{
+	char		   why[256];
+	lipsync_doc_t *baked = FP_ReadOut (why, sizeof (why));
+	if (!baked)
+	{
+		FP_GuessWords (why, true);
+		return;
+	}
+	if (fp.serial != fp.bake_serial)
+	{
+		LSE_Free (baked);
+		FP_Report ("auto-align: the line was changed while it aligned, so the answer was not used; press A again");
+		return;
+	}
+	char used[32];
+	FP_AlignerUsed (used, sizeof (used));
+	FP_Before ("auto-align");
+	for (int t = 0; t < LSE_TRACKS; ++t)
+	{
+		free (fp.doc->spans[t]);
+		fp.doc->spans[t] = baked->spans[t];
+		fp.doc->numspans[t] = baked->numspans[t];
+		baked->spans[t] = NULL;
+		baked->numspans[t] = 0;
+	}
+	FP_TakeBaked (baked);
+	LSE_Free (baked);
+	FP_After (false);
+	fp.sel = SEL_NONE;
+	FP_Report (
+		"auto-align: the line aligned with %s in %.0f s: %d words, %d phonemes, %d shapes", used, realtime - fp.bake_time, fp.doc->numspans[LSE_WORDS],
+		fp.doc->numspans[LSE_PHONES], fp.doc->numcurves);
+}
+
+static void FP_WordsFinished (void)
+{
+	char		   why[256];
+	lipsync_doc_t *answer = FP_ReadOut (why, sizeof (why));
+	if (!answer)
+	{
+		FP_GuessWords (why, false);
+		return;
+	}
+	lsa_window_t win[LSA_WORDS_MOST];
+	const int	 n = LSA_Windows (fp.doc, win, LSA_WORDS_MOST);
+	if (!n || FP_WindowsHash (win, n) != fp.bake_hash)
+	{
+		LSE_Free (answer);
+		FP_Report ("auto-align: the words were changed while they aligned, so the answer was not used; press A again");
+		return;
+	}
+	char used[32];
+	FP_AlignerUsed (used, sizeof (used));
+	FP_Before ("auto-align");
+	const int guessed = LSA_Merge (fp.doc, win, n, answer, why, sizeof (why));
+	LSE_Free (answer);
+	if (guessed < 0)
+	{
+		LSE_HistoryDrop (&fp.history);
+		FP_GuessWords (why, false);
+		return;
+	}
+	LSE_SetInfo (fp.doc, "aligner", used);
+	FP_Derive (false, true);
+	FP_After (false);
+	fp.sel = SEL_NONE;
+	if (guessed)
+		FP_Report (
+			"auto-align: %d word%s aligned with %s in %.0f s (%d not found by it: guessed in their time); the phonemes of the other words are as they were",
+			fp.bake_words, fp.bake_words == 1 ? "" : "s", used, realtime - fp.bake_time, guessed);
+	else
+		FP_Report (
+			"auto-align: %d word%s aligned with %s in %.0f s; the phonemes of the other words are as they were", fp.bake_words, fp.bake_words == 1 ? "" : "s",
+			used, realtime - fp.bake_time);
+}
+
+static void FP_BakeFinished (uint32_t code)
+{
+	fp.bake_log[q_min (fp.bake_log_size, sizeof (fp.bake_log) - 1)] = 0;
+	if (code)
+	{
+		char last[256];
+		FP_LastLine (last, sizeof (last));
+		Con_Printf ("faceposer: the tool failed (%u):\n%s\n", code, fp.bake_log);
+		if (fp.bake_in[0])
+			remove (fp.bake_in);
+		remove (fp.bake_out);
+		if (fp.bake_kind == JOB_REBAKE)
+			FP_Status ("re-bake failed: %s", last);
+		else
+		{
+			char reason[300];
+			q_snprintf (reason, sizeof (reason), "the aligner failed (%s)", last[0] ? last : "no reason given");
+			FP_GuessWords (reason, fp.bake_kind == JOB_LINE);
+		}
+		return;
+	}
+	if (fp.bake_kind == JOB_REBAKE)
+		FP_RebakeFinished ();
+	else if (fp.bake_kind == JOB_LINE)
+		FP_LineFinished ();
+	else
+		FP_WordsFinished ();
+}
+
+/* Auto-align: phonemes under the words that have none of an aligner's: those new or retyped (and the neighbours of a
+ * word with too little room). Words that are as they were, and the phonemes a hand put right, are left alone; full
+ * aligns the whole line again. Without Python and the tool, or when the aligner fails, the in-engine guess. */
+static void FP_Autoalign (qboolean full)
+{
+	if (!fp.doc)
+		return;
+	if (fp.bake)
+	{
+		FP_Status ("%s is running already", fp.bake_kind == JOB_REBAKE ? "a re-bake" : "an auto-align");
+		return;
+	}
+	fp.text_entry = false;
+	if (!fp.doc->numspans[LSE_WORDS])
+	{
+		/* a new line: what it is offered to start from, else the box to type it in */
+		char text[FP_LINE_WORDS];
+		FP_LineText (text, sizeof (text));
+		if (!text[0])
+		{
+			FP_OpenText ();
+			FP_Status ("no words yet: type them (Shift+Enter sets them and aligns)");
+			return;
+		}
+		if (!FP_SetWords (text))
+			return;
+		full = false;
+	}
+	lsa_window_t win[LSA_WORDS_MOST];
+	int			 n = 0;
+	const int	 words = fp.doc->numspans[LSE_WORDS];
+	if (!full)
+	{
+		n = LSA_Windows (fp.doc, win, LSA_WORDS_MOST);
+		if (!n)
+		{
+			FP_Status ("nothing to align: every word has phonemes (Shift+A aligns the whole line again, replacing them)");
+			return;
+		}
+	}
+	const int kind = full || (n == 1 && win[0].count == words) ? JOB_LINE : JOB_WORDS;
+	int		  count = words;
+	if (kind == JOB_WORDS)
+	{
+		count = 0;
+		for (int k = 0; k < n; ++k)
+			count += win[k].count;
+		fp.bake_hash = FP_WindowsHash (win, n);
+	}
+	char why[256];
+	if (!FP_AlignLaunch (kind, win, n, why, sizeof (why)))
+	{
+		char reason[300];
+		q_snprintf (reason, sizeof (reason), "the aligner could not be run (%s)", why);
+		FP_GuessWords (reason, kind == JOB_LINE);
+		return;
+	}
+	FP_JobStarted (kind, count);
+	FP_Status ("aligning %s...", kind == JOB_LINE ? "the line" : va ("%d word%s", count, count == 1 ? "" : "s"));
 }
 
 static void FP_BakeFrame (void)
@@ -1052,9 +1641,17 @@ static void FP_BakeFrame (void)
 		fp.bake = NULL;
 		if (st == EDITOR_PROCESS_ERROR)
 		{
-			FP_Status ("re-bake: %s", why);
-			remove (fp.bake_in);
+			if (fp.bake_in[0])
+				remove (fp.bake_in);
 			remove (fp.bake_out);
+			if (fp.bake_kind == JOB_REBAKE)
+				FP_Status ("re-bake: %s", why);
+			else
+			{
+				char reason[300];
+				q_snprintf (reason, sizeof (reason), "the aligner could not be run (%s)", why);
+				FP_GuessWords (reason, fp.bake_kind == JOB_LINE);
+			}
 			return;
 		}
 		FP_BakeFinished (code);
@@ -1078,7 +1675,11 @@ static qboolean FP_LitCamera (void)
 }
 static qboolean FP_LitBake (void)
 {
-	return fp.bake != NULL;
+	return fp.bake != NULL && fp.bake_kind == JOB_REBAKE;
+}
+static qboolean FP_LitAlign (void)
+{
+	return fp.bake != NULL && fp.bake_kind != JOB_REBAKE;
 }
 static qboolean FP_LitHelp (void)
 {
@@ -1087,6 +1688,10 @@ static qboolean FP_LitHelp (void)
 static qboolean FP_LitSave (void)
 {
 	return fp.dirty;
+}
+static void FP_PressAutoalign (void)
+{
+	FP_Autoalign (fp.shift);
 }
 static void FP_PressLoop (void)
 {
@@ -1133,6 +1738,9 @@ static button_t buttons[] = {
 	{"Loop", "L: loop the line, or what is chosen", FP_PressLoop, FP_LitLoop},
 	{"Fit", "F: the whole line in view", FP_FitView, NULL},
 	{"Derive", "D: make the mouth again from the phonemes (Shift: from them alone)", FP_PressDerive, NULL},
+	{"Words", "T: type or paste the line's words; Enter sets them (new ones get a guess), Shift+Enter sets them and aligns", FP_OpenText, NULL},
+	{"Auto-align", "A: put phonemes under the new or changed words (Shift+A: the whole line again); MFA, then MMS, then even spacing", FP_PressAutoalign,
+	 FP_LitAlign},
 	{"Re-bake", "Ctrl+B: bake again with the bake tool, keeping these phonemes", FP_Rebake, FP_LitBake},
 	{"Undo", "Ctrl+Z", FP_Undo, NULL},
 	{"Redo", "Ctrl+Y or Ctrl+Shift+Z", FP_Redo, NULL},
@@ -1194,6 +1802,14 @@ static void FP_CommitTyping (void)
 		return;
 	FP_Before (fp.type_track == LSE_PHONES ? "retype a phoneme" : "retype a word");
 	LSE_SpanSetText (fp.doc, fp.type_track, fp.type_index, text);
+	if (fp.type_track == LSE_WORDS && fp.doc->spans[LSE_WORDS][fp.type_index].unaligned)
+	{
+		/* another word is another sound: a guess at it now, the aligner's when A is pressed */
+		LSA_GuessWord (fp.doc, fp.type_index, 0);
+		FP_After (true);
+		FP_Status ("\"%s\" has guessed phonemes now: A puts them where it is said", text);
+		return;
+	}
 	FP_After (fp.type_track == LSE_PHONES);
 	if (fp.type_track == LSE_PHONES && !LSM_KnownPhone (text))
 		FP_Status ("%s is not an ARPAbet phoneme the rules know: its mouth is AH's", text);
@@ -1210,7 +1826,9 @@ static void FP_Insert (int track, float t)
 		FP_Status ("no room there: drag an edge to make a gap, or split one (X)");
 		return;
 	}
-	FP_After (track == LSE_PHONES);
+	if (track == LSE_WORDS)
+		LSA_GuessWord (fp.doc, at, 0); /* it has the sound of its text from the start */
+	FP_After (true);
 	FP_StartTyping (track, at);
 }
 
@@ -1531,6 +2149,49 @@ static void FP_Release (void)
 
 /* ---- keys ---- */
 
+/* The box the line's words are typed in (T). */
+static qboolean FP_TextEntry (int key)
+{
+	size_t n = strlen (fp.text);
+	switch (key)
+	{
+	case K_ENTER:
+	case K_KP_ENTER:
+	{
+		char text[FP_TEXT_MOST];
+		q_strlcpy (text, fp.text, sizeof (text));
+		const qboolean align = fp.shift;
+		fp.text_entry = false;
+		if (FP_SetWords (text) && align)
+			FP_Autoalign (false);
+		return true;
+	}
+	case K_ESCAPE:
+		fp.text_entry = false;
+		return true;
+	case K_BACKSPACE:
+		while (n && ((unsigned char)fp.text[n - 1] & 0xC0) == 0x80)
+			--n;
+		if (n)
+			--n;
+		fp.text[n] = 0;
+		return true;
+	default:
+		if (fp.ctrl && key == 'u')
+			fp.text[0] = 0;
+		else if (fp.ctrl && key == 'v')
+		{
+			char *clip = PL_GetClipboardData ();
+			for (const char *p = clip; p && *p && n + 1 < sizeof (fp.text); ++p)
+				fp.text[n++] = (unsigned char)*p < 32 ? ' ' : *p;
+			fp.text[n] = 0;
+			if (clip)
+				Mem_Free (clip);
+		}
+		return true; /* the characters come as text */
+	}
+}
+
 static qboolean FP_Typing (int key)
 {
 	size_t n = strlen (fp.typed);
@@ -1585,6 +2246,8 @@ qboolean Faceposer_KeyEvent (int key, qboolean down)
 			FP_Release ();
 			return true;
 		}
+		if (fp.text_entry)
+			return true; /* Enter or Esc leaves the box */
 		if (fp.typing)
 			FP_CommitTyping ();
 		if (key == K_MOUSE1)
@@ -1624,6 +2287,8 @@ qboolean Faceposer_KeyEvent (int key, qboolean down)
 	/* the console and a screenshot are the engine's, whatever keys they are on, even while typing */
 	if (keybindings[key] && (!strcmp (keybindings[key], "toggleconsole") || !strncmp (keybindings[key], "screenshot", 10)))
 		return false;
+	if (fp.text_entry)
+		return FP_TextEntry (key);
 	if (fp.typing)
 		return FP_Typing (key);
 	if (key == K_ESCAPE)
@@ -1684,6 +2349,12 @@ qboolean Faceposer_KeyEvent (int key, qboolean down)
 		break;
 	case 'd':
 		FP_PressDerive ();
+		break;
+	case 'a':
+		FP_Autoalign (fp.shift);
+		break;
+	case 't':
+		FP_OpenText ();
 		break;
 	case 'c':
 		FP_PressCamera ();
@@ -1775,11 +2446,20 @@ qboolean Faceposer_KeyEvent (int key, qboolean down)
 
 qboolean Faceposer_WantsText (void)
 {
-	return fp.active && fp.typing;
+	return fp.active && (fp.typing || fp.text_entry);
 }
 
 void Faceposer_TextInput (const char *utf8)
 {
+	if (fp.text_entry)
+	{
+		size_t n = strlen (fp.text);
+		for (const char *p = utf8; *p && n + 1 < sizeof (fp.text); ++p)
+			if ((unsigned char)*p >= 32 && *p != 127)
+				fp.text[n++] = *p;
+		fp.text[n] = 0;
+		return;
+	}
 	if (!fp.typing)
 		return;
 	if (fp.type_fresh)
@@ -2024,6 +2704,8 @@ static void FP_DrawTrack (int track)
 		}
 		if (!known)
 			cr = 0.5f, cg = 0.1f, cb = 0.1f;
+		if (track == LSE_WORDS && s->unaligned)
+			cr = 0.45f, cg = 0.30f, cb = 0.10f; /* words whose phonemes are not an aligner's yet */
 		if (chosen)
 			cr += 0.25f, cg += 0.25f, cb += 0.2f;
 		Box (x0 + 1, r->y + U (2), q_max (1.0f, x1 - x0 - 2), r->h - U (4), cr, cg, cb, 0.95f);
@@ -2041,7 +2723,22 @@ static void FP_DrawTrack (int track)
 			Text (x0 + q_max (U (2), (x1 - x0 - tw) * 0.5f), r->y + U (4), t, chosen ? clip : inner, 1, 1, 1, 1);
 	}
 	const float lab[4] = {0, r->y, fp.ruler.x, r->h};
-	Text (U (8), r->y + U (4), track == LSE_WORDS ? "Words" : (stale ? "Phonemes *" : "Phonemes"), lab, 0.8f, 0.8f, 0.85f, 1);
+	char		name[48];
+	qboolean	pending = false;
+	if (track == LSE_WORDS)
+	{
+		int todo = 0;
+		for (int i = 0; i < fp.doc->numspans[LSE_WORDS]; ++i)
+			todo += fp.doc->spans[LSE_WORDS][i].unaligned;
+		pending = todo > 0;
+		if (todo)
+			q_snprintf (name, sizeof (name), "Words (%d to align)", todo);
+		else
+			q_strlcpy (name, "Words", sizeof (name));
+	}
+	else
+		q_strlcpy (name, stale ? "Phonemes *" : "Phonemes", sizeof (name));
+	Text (U (8), r->y + U (4), name, lab, 0.8f, pending ? 0.65f : 0.8f, pending ? 0.4f : 0.85f, 1);
 }
 
 static void FP_DrawAxes (void)
@@ -2177,13 +2874,15 @@ static void FP_DrawToolbar (void)
 		x += w + U (4);
 	}
 	char title[MAX_QPATH + 96];
-	q_snprintf (title, sizeof (title), "%s%s   entity %d   %.2f / %.2f s", fp.path, fp.dirty ? " *" : "", fp.entnum, fp.playhead, FP_Duration ());
+	q_snprintf (
+		title, sizeof (title), "%s%s%s   entity %d   %.2f / %.2f s", fp.path, fp.fresh ? " (new)" : "", fp.dirty ? " *" : "", fp.entnum, fp.playhead,
+		FP_Duration ());
 	Text ((float)glwidth - TextWidth (title) - U (10), fp.toolbar.y + U (6), title, NULL, 0.85f, 0.85f, 0.9f, 1);
 }
 
 static const char help_line[] =
 	"Space play  L loop  wheel zoom  Shift+wheel / right-drag ruler: pan  click: choose  drag: move / time  double-click: retype / insert / add key  "
-	"right-click: delete / insert  X split  D derive  Ctrl+Z undo  Ctrl+S save  C camera  F1 help  Esc close";
+	"right-click: delete / insert  X split  T words  A auto-align  D derive  Ctrl+Z undo  Ctrl+S save  C camera  F1 help  Esc close";
 
 static const char *const help_text[] = {
 	"Faceposer: a line's phonemes, words and face curves, on the face that says it",
@@ -2200,6 +2899,12 @@ static const char *const help_text[] = {
 	"  Phonemes are ARPAbet (AA AE AH AO AW AY B CH D DH EH ER EY F G HH IH IY JH K L M N NG OW OY P R S SH T TH UH UW V W Y Z ZH).",
 	"  The mouth follows the phonemes as they change (fp_autoderive); D makes it again by hand, Shift+D from the phonemes alone.",
 	"",
+	"Words and their phonemes: T types or pastes the line's words (Enter sets them; a word that is new or changed shows orange and has a",
+	"  guess at its sound at once). A is Auto-align: it puts phonemes under the orange words, in the time round them, with MFA, then MMS, then",
+	"  even spacing, and the mouth and face follow, as one step to undo. Words that were not touched and phonemes put right by hand are left",
+	"  alone. Shift+A aligns the whole line again. Shift+Enter in the box sets the words and aligns. A sound with no .lipsync opens as an empty",
+	"  line (its caption is offered as the words). Without Python or the tool, or if the aligner fails, the engine guesses from the spelling.",
+	"",
 	"Lanes: the shapes pinned in the list on the right, then those that move most. Drag a key (Shift: in time only,",
 	"  Alt: in weight only); double-click to add one; right-click or Del to delete; Up / Down change the chosen key's",
 	"  weight (Shift: by 0.1), Alt+Left / Right its frame. K keys every lane at the playhead.",
@@ -2207,6 +2912,41 @@ static const char *const help_text[] = {
 	"Ctrl+Z / Ctrl+Y undo / redo      Ctrl+S save (the old file is kept as .bak)      Ctrl+B re-bake with the bake tool",
 	"C  camera on the face; drag above the panel to turn it, wheel there to come closer      Esc  close",
 };
+
+static float FP_MeasureText (const char *text, size_t length, void *user)
+{
+	char buf[256];
+	(void)user;
+	length = q_min (length, sizeof (buf) - 1);
+	memcpy (buf, text, length);
+	buf[length] = 0;
+	return TextWidth (buf);
+}
+
+/* The box the line's words are typed in: over the ruler and the waveform, the words wrapped, the end of them in view. */
+static void FP_DrawTextEntry (void)
+{
+	const float x = U (6), y = fp.ruler.y, w = (float)glwidth - U (12), h = fp.track[LSE_WORDS].y - U (2) - y;
+	Box (x, y, w, h, 0.05f, 0.05f, 0.08f, 0.97f);
+	Box (x, y, w, 1, 0.9f, 0.7f, 0.3f, 1);
+	const float clip[4] = {x, y, w, h};
+	Text (
+		x + U (8), y + U (3), "The line's words: Enter sets them, Shift+Enter sets them and aligns, Ctrl+V pastes, Ctrl+U clears, Esc cancels", clip, 0.9f,
+		0.7f, 0.3f, 1);
+	char shown[FP_TEXT_MOST + 2];
+	q_snprintf (shown, sizeof (shown), "%s_", fp.text);
+	int		  starts[64], lengths[64];
+	const int lines = CC_Wrap (shown, w - U (20), 0.0f, FP_MeasureText, NULL, starts, lengths, 64);
+	const int rows = q_max (1, (int)((h - U (20)) / U (14))), from = q_max (0, lines - rows);
+	for (int i = from; i < lines; ++i)
+	{
+		char		 row[256];
+		const size_t n = q_min ((size_t)lengths[i], sizeof (row) - 1);
+		memcpy (row, shown + starts[i], n);
+		row[n] = 0;
+		Text (x + U (10), y + U (18) + (float)(i - from) * U (14), row, clip, 1, 1, 1, 1);
+	}
+}
 
 void Faceposer_Draw (cb_context_t *cbx)
 {
@@ -2257,8 +2997,9 @@ void Faceposer_Draw (cb_context_t *cbx)
 	else
 		Text (
 			U (8), fp.status_box.y + U (3),
-			fp.typing ? "typing: what is typed replaces it (Left or Right to add to it); Enter keeps it, Tab keeps it and goes on, Esc leaves it as it was"
-					  : help_line,
+			fp.text_entry ? "words: Enter sets them (new ones get a guess), Shift+Enter sets them and aligns, Esc cancels"
+			: fp.typing	  ? "typing: what is typed replaces it (Left or Right to add to it); Enter keeps it, Tab keeps it and goes on, Esc leaves it as it was"
+						  : help_line,
 			clip, 0.65f, 0.65f, 0.7f, 1);
 
 	if (fp.help)
@@ -2271,9 +3012,19 @@ void Faceposer_Draw (cb_context_t *cbx)
 		for (int i = 0; i < n; ++i)
 			Text (x + U (12), y + U (10) + U (16) * (float)i, help_text[i], hc, i ? 0.85f : 1.0f, i ? 0.85f : 0.8f, i ? 0.9f : 0.4f, 1);
 	}
+	if (fp.text_entry)
+		FP_DrawTextEntry ();
 	if (fp.bake)
 	{
-		const char *msg = "re-baking...";
+		char	  msg[96];
+		const int secs = (int)(realtime - fp.bake_time);
+		if (fp.bake_kind == JOB_REBAKE)
+			q_snprintf (msg, sizeof (msg), "re-baking... %d s", secs);
+		else if (fp.bake_kind == JOB_LINE)
+			q_snprintf (msg, sizeof (msg), "aligning the line%.*s %d s", 1 + (int)(realtime * 2.0) % 3, "...", secs);
+		else
+			q_snprintf (
+				msg, sizeof (msg), "aligning %d word%s%.*s %d s", fp.bake_words, fp.bake_words == 1 ? "" : "s", 1 + (int)(realtime * 2.0) % 3, "...", secs);
 		Text ((float)glwidth - TextWidth (msg) - U (10), fp.status_box.y + U (3), msg, NULL, 0.5f, 0.9f, 0.5f, 1);
 	}
 }
@@ -2340,6 +3091,55 @@ static void Faceposer_Rebake_f (void)
 {
 	if (FP_Need ())
 		FP_Rebake (), Con_Printf ("%s\n", fp.status);
+}
+
+/* faceposer_autoalign [full]: phonemes under the words that are new or changed (full: the whole line again) */
+static void Faceposer_Autoalign_f (void)
+{
+	if (!FP_Need ())
+		return;
+	FP_Autoalign (Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "full"));
+	Con_Printf ("%s\n", fp.status);
+}
+
+/* faceposer_text [words]: the line's words as typed here (the words of the line, with none given); Auto-align puts phonemes under them */
+static void Faceposer_Text_f (void)
+{
+	if (!FP_Need ())
+		return;
+	if (Cmd_Argc () < 2)
+	{
+		char text[FP_LINE_WORDS];
+		FP_LineText (text, sizeof (text));
+		Con_Printf ("faceposer_text <words>: sets the line's words (faceposer_autoalign then puts phonemes under them); now: %s\n", text[0] ? text : "(none)");
+		return;
+	}
+	if (fp.bake)
+	{
+		Con_Printf ("faceposer: wait for the %s to finish\n", fp.bake_kind == JOB_REBAKE ? "re-bake" : "auto-align");
+		return;
+	}
+	FP_SetWords (Cmd_Args ());
+	Con_Printf ("%s\n", fp.status);
+}
+
+/* faceposer_words: each word with its time and its phonemes, and which are still to be aligned (for looking, and for tests) */
+static void Faceposer_Words_f (void)
+{
+	if (!FP_Need ())
+		return;
+	for (int i = 0; i < fp.doc->numspans[LSE_WORDS]; ++i)
+	{
+		const lse_span_t *w = &fp.doc->spans[LSE_WORDS][i];
+		int				  first, count;
+		char			  line[512];
+		size_t			  n = 0;
+		LSE_PhonesOfWord (fp.doc, i, &first, &count);
+		line[0] = 0;
+		for (int p = 0; p < count && n + LSE_TEXT < sizeof (line); ++p)
+			n += (size_t)q_snprintf (line + n, sizeof (line) - n, "%s%s", p ? " " : "", fp.doc->spans[LSE_PHONES][first + p].text);
+		Con_Printf ("word %d %s %.3f-%.3f%s: %s\n", i, w->text, w->start, w->end, w->unaligned ? " (to align)" : "", line);
+	}
 }
 
 static void Faceposer_Undo_f (void)
@@ -2422,9 +3222,9 @@ static void Faceposer_Info_f (void)
 		return;
 	Con_Printf ("%s (%s), entity %d%s\n", fp.path, fp.ospath, fp.entnum, fp.dirty ? ", changed" : "");
 	Con_Printf (
-		"%.2f s at %g keys/s; %d words, %d phonemes%s, %d shapes; %d to undo, %d to redo\n", FP_Duration (), fp.doc->rate, fp.doc->numspans[LSE_WORDS],
-		fp.doc->numspans[LSE_PHONES], LSM_Stale (fp.doc) ? " (the mouth not made from them yet)" : "", fp.doc->numcurves, fp.history.numundo,
-		fp.history.numredo);
+		"%.2f s at %g keys/s; %d words (%d to align), %d phonemes%s, %d shapes; %d to undo, %d to redo\n", FP_Duration (), fp.doc->rate,
+		fp.doc->numspans[LSE_WORDS], FP_Unaligned (), fp.doc->numspans[LSE_PHONES], LSM_Stale (fp.doc) ? " (the mouth not made from them yet)" : "",
+		fp.doc->numcurves, fp.history.numundo, fp.history.numredo);
 	Con_Printf (
 		"playhead %.3f; mouth: lead %g, jaw %g, lip %g, jali_range %g; sound %s\n", fp.playhead, fp.settings.lead, fp.settings.jaw, fp.settings.lip,
 		fp.settings.jali_range, fp.voice ? "measured" : "not there");
@@ -2450,11 +3250,15 @@ void Faceposer_Init (void)
 	Cvar_RegisterVariable (&fp_python);
 	Cvar_RegisterVariable (&fp_tools);
 	Cvar_RegisterVariable (&fp_bake_args);
+	Cvar_RegisterVariable (&fp_aligner);
 	Cmd_AddCommand ("faceposer", Faceposer_f);
 	Cmd_AddCommand ("faceposer_close", Faceposer_Close_f);
 	Cmd_AddCommand ("faceposer_save", Faceposer_Save_f);
 	Cmd_AddCommand ("faceposer_derive", Faceposer_Derive_f);
 	Cmd_AddCommand ("faceposer_rebake", Faceposer_Rebake_f);
+	Cmd_AddCommand ("faceposer_autoalign", Faceposer_Autoalign_f);
+	Cmd_AddCommand ("faceposer_text", Faceposer_Text_f);
+	Cmd_AddCommand ("faceposer_words", Faceposer_Words_f);
 	Cmd_AddCommand ("faceposer_undo", Faceposer_Undo_f);
 	Cmd_AddCommand ("faceposer_redo", Faceposer_Redo_f);
 	Cmd_AddCommand ("faceposer_play", Faceposer_Play_f);

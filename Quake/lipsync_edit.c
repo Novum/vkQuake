@@ -60,6 +60,18 @@ static void Text (char *dst, size_t size, const char *src)
 	snprintf (dst, size, "%s", src ? src : "");
 }
 
+/* Two words are the same apart from capitals. */
+static int SameLetters (const char *a, const char *b)
+{
+	for (; *a && *b; ++a, ++b)
+	{
+		const int x = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a, y = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+		if (x != y)
+			return 0;
+	}
+	return !*a && !*b;
+}
+
 static float Clamp01 (float v)
 {
 	return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
@@ -248,6 +260,31 @@ static int Parse (lipsync_doc_t *doc, const uint8_t *data, size_t size, char *er
 	if (doc->numderived)
 		memcpy (doc->derived, doc->spans[LSE_PHONES], sizeof (lse_span_t) * (size_t)doc->numderived);
 	return 1;
+}
+
+lipsync_doc_t *LSE_New (float rate, uint32_t frames, uint32_t sample_rate, const char *sound)
+{
+	if (!(rate > 0.0f) || !isfinite (rate))
+		return NULL;
+	lipsync_doc_t *doc = (lipsync_doc_t *)calloc (1, sizeof (lipsync_doc_t));
+	if (!doc)
+		return NULL;
+	doc->rate = rate;
+	doc->frames = frames;
+	doc->sample_rate = sample_rate;
+	Text (doc->sound, sizeof (doc->sound), sound);
+	for (int t = 0; t < LSE_TRACKS; ++t)
+		doc->spans[t] = (lse_span_t *)calloc (1, sizeof (lse_span_t));
+	doc->curves = (lse_curve_t *)calloc (1, sizeof (lse_curve_t));
+	doc->info = (lse_info_t *)calloc (1, sizeof (lse_info_t));
+	doc->extra = (lse_chunk_t *)calloc (1, sizeof (lse_chunk_t));
+	doc->derived = (lse_span_t *)calloc (1, sizeof (lse_span_t));
+	if (!doc->spans[0] || !doc->spans[1] || !doc->curves || !doc->info || !doc->extra || !doc->derived)
+	{
+		LSE_Free (doc);
+		return NULL;
+	}
+	return doc;
 }
 
 lipsync_doc_t *LSE_Read (const void *data, size_t size, char *error, size_t error_size)
@@ -661,6 +698,7 @@ int LSE_SpanInsert (lipsync_doc_t *doc, lse_track_t track, float t, float length
 	Text (spans[at].text, sizeof (spans[at].text), text);
 	spans[at].start = start;
 	spans[at].end = start + length;
+	spans[at].unaligned = track == LSE_WORDS; /* a word put in has no phonemes of its own yet */
 	++doc->numspans[track];
 	return at;
 }
@@ -679,7 +717,11 @@ int LSE_SpanSetText (lipsync_doc_t *doc, lse_track_t track, int index, const cha
 {
 	if (!Valid (doc, track, index) || !text || !text[0])
 		return 0;
-	Text (doc->spans[track][index].text, LSE_TEXT, text);
+	lse_span_t *s = &doc->spans[track][index];
+	/* a word said another way (not just spelled with other capitals) needs phonemes of its own */
+	if (track == LSE_WORDS && !SameLetters (s->text, text))
+		s->unaligned = 1;
+	Text (s->text, LSE_TEXT, text);
 	return 1;
 }
 
@@ -763,6 +805,7 @@ int LSE_SpanSplit (lipsync_doc_t *doc, lse_track_t track, int index, float t, co
 	Text (spans[index + 1].text, LSE_TEXT, text);
 	spans[index + 1].start = t;
 	spans[index + 1].end = s.end;
+	spans[index + 1].unaligned = s.unaligned; /* both halves are the word as it was */
 	++doc->numspans[track];
 	return index + 1;
 }
