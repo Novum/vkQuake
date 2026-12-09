@@ -1,17 +1,25 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Turns an editor node document into entities when a map starts.
+/* Turns an editor node document into entities when a map starts, and gives
+ * jointed bodies to the entities that ask for one.
  * Map geometry stays under worldspawn; point nodes become free entities.
  *
- * A node with an Interactable and a PhysicsJoint is grabbable: it is given a
- * loose Box3D body and the joint its PhysicsJoint asks for, once the Box3D
- * world exists (SV_NodeLoader_Bind, from SV_Box3D_Tick), and from then on it
+ * A node's components are the engine's node components on its entity, in the
+ * server's ECS (node_components.h), as a script's components are: game code
+ * sees and changes them there, and they are saved with the game. Nothing of
+ * the document is kept once the entities are made.
+ *
+ * Any entity with a NodeInteractable and a NodeJoint is grabbable: its
+ * NodeBody says what body it is given (described from its components when it
+ * first has both), and SV_NodeLoader_Bind makes the loose Box3D body and the
+ * joint its NodeJoint asks for, once the Box3D world exists; from then on it
  * is moved by its body as a prop_movable is (sv_box3d.c). The joint's kind
- * comes from the component; nothing here is a door or a hinge by class.
- * The components' conventions are in editor_node.h. */
+ * comes from the component; nothing here is a door or a hinge by class. */
 #include "quakedef.h"
 #include "editor_node.h"
+#include "node_components.h"
 #include "phys_box3d_torque.h"
 #include "sv_box3d.h"
+#include "sv_ecs.h"
 #include "sv_node_loader.h"
 
 /* What a grabbable node's body is made of when its components leave it
@@ -20,51 +28,28 @@
 #define NODE_DEFAULT_MASS	50.0f /* kilograms */
 #define NODE_DEFAULT_DAMPING 1.0f /* per second: it does not spin on of itself */
 
-typedef struct
-{
-	int					edict;
-	editor_joint_type_t type;
-	vec3_t				origin, angles;
-	vec3_t				mins, maxs; /* the body's box about origin */
-	vec3_t				pivot;		/* in the world */
-	vec3_t				axis;		/* in the world, unit length */
-	float				lower, upper; /* degrees for a revolute joint, units for a prismatic one */
-	qboolean			limited;
-	float				mass, damping;
-	physb3_body_t		body; /* -1 until bound */
-	qboolean			failed;
-} sv_node_body_t;
+/* The structures are the components' words. */
+_Static_assert (sizeof (node_transform_t) == 7 * 4, "NodeTransform is vvf");
+_Static_assert (sizeof (node_interactable_t) == 3 * 4, "NodeInteractable is ssf");
+_Static_assert (sizeof (node_joint_t) == 12 * 4, "NodeJoint is fvvfffff");
+_Static_assert (sizeof (node_model_t) == 7 * 4, "NodeModel is svv");
+_Static_assert (sizeof (node_geometry_t) == 1 * 4, "NodeGeometry is s");
+_Static_assert (sizeof (node_body_t) == 14 * 4, "NodeBody is ffvvvv");
 
-static void Set3 (vec3_t v, float x, float y, float z)
+static void Set3 (float *v, float x, float y, float z)
 {
 	v[0] = x, v[1] = y, v[2] = z;
 }
 
-static editor_document_t loaded_doc;
-static sv_node_body_t	*node_bodies;
-static int				 node_body_count, node_body_room;
-
-static void SV_NodeLoader_ClearBodies (void)
+/* A node component of an entity, by its NODE_COMP_ number, or NULL. */
+static void *SV_NodeLoader_Of (uint32_t slot, int which)
 {
-	free (node_bodies);
-	node_bodies = NULL;
-	node_body_count = node_body_room = 0;
+	ecs_component_t id;
+	return SV_ECS_NodeComponent (which, &id) ? ECS_SlotComponent (sv.qcvm.ecs_world, slot, id) : NULL;
 }
-
-static sv_node_body_t *SV_NodeLoader_NewBody (void)
+static void *SV_NodeLoader_Give (uint32_t slot, int which)
 {
-	if (node_body_count == node_body_room)
-	{
-		const int		room = node_body_room ? node_body_room * 2 : 16;
-		sv_node_body_t *grown = realloc (node_bodies, (size_t)room * sizeof (*grown));
-		if (!grown) return NULL;
-		node_bodies = grown;
-		node_body_room = room;
-	}
-	sv_node_body_t *b = &node_bodies[node_body_count++];
-	memset (b, 0, sizeof (*b));
-	b->body = -1;
-	return b;
+	return SV_ECS_Give (slot, node_component_defs[which].name);
 }
 
 /* Whether a box has size on every axis. */
@@ -101,25 +86,11 @@ static qmodel_t *SV_NodeLoader_Brush (const char *ref)
 	return NULL;
 }
 
-/* Reads what a node's PhysicsJoint says, with sensible values for what it
- * leaves at zero. See editor_node.h for what each means. */
-static void SV_NodeLoader_Describe (sv_node_body_t *b, const editor_comp_physics_joint_t *joint)
-{
-	b->type = joint->type;
-	VectorCopy (joint->axis, b->axis);
-	if (VectorNormalize (b->axis) < 1e-6f) Set3 (b->axis, 0, 0, 1);
-	VectorAdd (b->origin, joint->anchor, b->pivot);
-	/* limits keep the unit they are given in: degrees to a hinge, units to a slider */
-	b->limited = joint->enable_limit && joint->limits[0] != joint->limits[1];
-	b->lower = q_min (joint->limits[0], joint->limits[1]);
-	b->upper = q_max (joint->limits[0], joint->limits[1]);
-	b->mass = joint->mass > 0 ? joint->mass : NODE_DEFAULT_MASS;
-	b->damping = joint->damping > 0 ? joint->damping : NODE_DEFAULT_DAMPING;
-}
-
-/* The body's box about the node's origin: the Model's bounds, the bounds of
- * the model it names, the Geometry's brush model, or the default. */
-static void SV_NodeLoader_Box (sv_node_body_t *b, const editor_comp_model_t *model, int model_index, const editor_comp_geometry_t *geometry)
+/* The body's box about the entity's origin: the NodeModel's bounds, the
+ * bounds of the model it names (or, without one, of the model the entity
+ * shows, if that is not a brush model), the NodeGeometry's brush model, the
+ * entity's own box, or the default. */
+static void SV_NodeLoader_Box (node_body_t *b, const edict_t *ent, const node_model_t *model, const node_geometry_t *geometry)
 {
 	if (model && SV_NodeLoader_BoxOK (model->mins, model->maxs))
 	{
@@ -127,19 +98,23 @@ static void SV_NodeLoader_Box (sv_node_body_t *b, const editor_comp_model_t *mod
 		VectorCopy (model->maxs, b->maxs);
 		return;
 	}
-	if (model_index > 0 && SV_NodeLoader_BoxOK (sv.models[model_index]->mins, sv.models[model_index]->maxs))
+	int index = model ? SV_NodeLoader_ModelIndex (PR_GetString (model->path)) : 0;
+	if (!index && ent->v.modelindex > 0 && ent->v.modelindex < MAX_MODELS && sv.models[(int)ent->v.modelindex] &&
+		sv.models[(int)ent->v.modelindex]->type != mod_brush)
+		index = (int)ent->v.modelindex;
+	if (index > 0 && SV_NodeLoader_BoxOK (sv.models[index]->mins, sv.models[index]->maxs))
 	{
-		VectorCopy (sv.models[model_index]->mins, b->mins);
-		VectorCopy (sv.models[model_index]->maxs, b->maxs);
+		VectorCopy (sv.models[index]->mins, b->mins);
+		VectorCopy (sv.models[index]->maxs, b->maxs);
 		return;
 	}
-	const qmodel_t *brush = geometry ? SV_NodeLoader_Brush (geometry->ref) : NULL;
+	const qmodel_t *brush = geometry ? SV_NodeLoader_Brush (PR_GetString (geometry->ref)) : NULL;
 	if (brush)
 	{
 		/* A brush model's bounds are in the world. */
 		vec3_t mins, maxs;
-		VectorSubtract (brush->mins, b->origin, mins);
-		VectorSubtract (brush->maxs, b->origin, maxs);
+		VectorSubtract (brush->mins, ent->v.origin, mins);
+		VectorSubtract (brush->maxs, ent->v.origin, maxs);
 		if (SV_NodeLoader_BoxOK (mins, maxs))
 		{
 			VectorCopy (mins, b->mins);
@@ -147,23 +122,125 @@ static void SV_NodeLoader_Box (sv_node_body_t *b, const editor_comp_model_t *mod
 			return;
 		}
 	}
+	if (SV_NodeLoader_BoxOK (ent->v.mins, ent->v.maxs))
+	{
+		VectorCopy (ent->v.mins, b->mins);
+		VectorCopy (ent->v.maxs, b->maxs);
+		return;
+	}
 	Set3 (b->mins, -NODE_DEFAULT_HALF, -NODE_DEFAULT_HALF, -NODE_DEFAULT_HALF);
 	Set3 (b->maxs, NODE_DEFAULT_HALF, NODE_DEFAULT_HALF, NODE_DEFAULT_HALF);
 }
 
+/* Gives an entity with a NodeInteractable and a NodeJoint its NodeBody: the
+ * pivot and axis in the world, from where the entity is now, and the box of
+ * its body. Until the body is made, and if Box3D is off, it stands where it
+ * is, solid as that box (if game code had not made it solid already). */
+static node_body_t *SV_NodeLoader_Describe (edict_t *ent, uint32_t slot)
+{
+	const node_joint_t *joint = SV_NodeLoader_Of (slot, NODE_COMP_JOINT);
+	node_body_t		   *b = joint ? SV_NodeLoader_Give (slot, NODE_COMP_BODY) : NULL;
+	if (!b) return NULL;
+	memset (b, 0, sizeof (*b));
+	b->state = NODE_BODY_WAITING;
+	VectorCopy (joint->axis, b->axis);
+	if (VectorNormalize (b->axis) < 1e-6f) Set3 (b->axis, 0, 0, 1);
+	VectorAdd (ent->v.origin, joint->anchor, b->pivot);
+	SV_NodeLoader_Box (b, ent, SV_NodeLoader_Of (slot, NODE_COMP_MODEL), SV_NodeLoader_Of (slot, NODE_COMP_GEOMETRY));
+	if (ent->v.solid == SOLID_NOT)
+	{
+		ent->v.movetype = MOVETYPE_NONE;
+		ent->v.solid = SOLID_BBOX;
+		VectorCopy (b->mins, ent->v.mins);
+		VectorCopy (b->maxs, ent->v.maxs);
+		VectorSubtract (b->maxs, b->mins, ent->v.size);
+		SV_LinkEdict (ent, false);
+	}
+	return b;
+}
+
+static void SV_NodeLoader_GiveString (node_string_t *to, const char *text)
+{
+	*to = SV_ECS_NewString (text);
+}
+
+/* The node's own components on its entity. */
+static void SV_NodeLoader_GiveComponents (edict_t *ent, const editor_node_t *node)
+{
+	const uint32_t slot = (uint32_t)NUM_FOR_EDICT (ent);
+	for (size_t i = 0; i < node->num_components; ++i)
+	{
+		const void *data = node->components[i].data;
+		switch (node->components[i].type)
+		{
+		case EDITOR_COMP_TRANSFORM:
+		{
+			const editor_comp_transform_t *from = data;
+			node_transform_t			  *to = SV_NodeLoader_Give (slot, NODE_COMP_TRANSFORM);
+			if (!to) break;
+			VectorCopy (from->origin, to->origin);
+			VectorCopy (from->angles, to->angles);
+			to->scale = from->scale;
+			break;
+		}
+		case EDITOR_COMP_INTERACTABLE:
+		{
+			const editor_comp_interactable_t *from = data;
+			node_interactable_t				 *to = SV_NodeLoader_Give (slot, NODE_COMP_INTERACTABLE);
+			if (!to) break;
+			SV_NodeLoader_GiveString (&to->kind, from->type);
+			SV_NodeLoader_GiveString (&to->prompt, from->prompt);
+			to->strength = from->strength;
+			break;
+		}
+		case EDITOR_COMP_PHYSICS_JOINT:
+		{
+			const editor_comp_physics_joint_t *from = data;
+			node_joint_t					  *to = SV_NodeLoader_Give (slot, NODE_COMP_JOINT);
+			if (!to) break;
+			to->joint = from->type == EDITOR_JOINT_PRISMATIC ? NODE_JOINT_PRISMATIC : from->type == EDITOR_JOINT_FIXED ? NODE_JOINT_FIXED : NODE_JOINT_REVOLUTE;
+			VectorCopy (from->axis, to->axis);
+			VectorCopy (from->anchor, to->anchor);
+			to->lower = from->limits[0];
+			to->upper = from->limits[1];
+			to->limited = from->enable_limit ? 1 : 0;
+			to->mass = from->mass;
+			to->damping = from->damping;
+			break;
+		}
+		case EDITOR_COMP_MODEL:
+		{
+			const editor_comp_model_t *from = data;
+			node_model_t			  *to = SV_NodeLoader_Give (slot, NODE_COMP_MODEL);
+			if (!to) break;
+			SV_NodeLoader_GiveString (&to->path, from->path);
+			VectorCopy (from->mins, to->mins);
+			VectorCopy (from->maxs, to->maxs);
+			break;
+		}
+		case EDITOR_COMP_GEOMETRY:
+		{
+			node_geometry_t *to = SV_NodeLoader_Give (slot, NODE_COMP_GEOMETRY);
+			if (to) SV_NodeLoader_GiveString (&to->ref, ((const editor_comp_geometry_t *)data)->ref);
+			break;
+		}
+		default: break;
+		}
+	}
+}
+
 void SV_NodeLoader_Load (const char *json, size_t length)
 {
-	EditorNode_Free (&loaded_doc);
-	SV_NodeLoader_ClearBodies ();
-	if (!EditorNode_Parse (&loaded_doc, json, length))
+	editor_document_t doc;
+	if (!EditorNode_Parse (&doc, json, length))
 	{
 		Con_Printf ("NodeLoader: parse failed\n");
 		return;
 	}
-	Con_Printf ("NodeLoader: %zu nodes\n", loaded_doc.num_nodes);
-	for (size_t i = 0; i < loaded_doc.num_nodes; ++i)
+	Con_Printf ("NodeLoader: %zu nodes\n", doc.num_nodes);
+	for (size_t i = 0; i < doc.num_nodes; ++i)
 	{
-		editor_node_t *node = &loaded_doc.nodes[i];
+		editor_node_t *node = &doc.nodes[i];
 		/* Spawn a point entity for any node that has Transform or Interactable. */
 		if (!EditorNode_GetComponent (node, EDITOR_COMP_TRANSFORM) && !EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE)) continue;
 		edict_t *ent = ED_Alloc ();
@@ -175,58 +252,49 @@ void SV_NodeLoader_Load (const char *json, size_t length)
 			VectorCopy (xf->origin, ent->v.origin);
 			VectorCopy (xf->angles, ent->v.angles);
 		}
-		const editor_comp_physics_joint_t *joint = EditorNode_GetComponent (node, EDITOR_COMP_PHYSICS_JOINT);
-		const editor_comp_model_t		  *model = EditorNode_GetComponent (node, EDITOR_COMP_MODEL);
-		const editor_comp_geometry_t	  *geometry = EditorNode_GetComponent (node, EDITOR_COMP_GEOMETRY);
 		/* A model to show, if there is one to be had. */
-		const int model_index = model ? SV_NodeLoader_ModelIndex (model->path) : 0;
+		const editor_comp_model_t *model = EditorNode_GetComponent (node, EDITOR_COMP_MODEL);
+		const int				   model_index = model ? SV_NodeLoader_ModelIndex (model->path) : 0;
 		if (model_index > 0)
 		{
 			ent->v.model = PR_SetEngineString (sv.model_precache[model_index]);
 			ent->v.modelindex = model_index;
 		}
-		if (EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE) && joint)
-		{
-			/* Grabbable: a body is made for it in SV_NodeLoader_Bind. Until
-			 * then, and if Box3D is off, it stands where it is, solid as its
-			 * box. */
-			sv_node_body_t *b = SV_NodeLoader_NewBody ();
-			if (b)
-			{
-				b->edict = NUM_FOR_EDICT (ent);
-				VectorCopy (ent->v.origin, b->origin);
-				VectorCopy (ent->v.angles, b->angles);
-				SV_NodeLoader_Describe (b, joint);
-				SV_NodeLoader_Box (b, model, model_index, geometry);
-				ent->v.movetype = MOVETYPE_NONE;
-				ent->v.solid = SOLID_BBOX;
-				VectorCopy (b->mins, ent->v.mins);
-				VectorCopy (b->maxs, ent->v.maxs);
-				VectorSubtract (b->maxs, b->mins, ent->v.size);
-			}
-		}
+		SV_NodeLoader_GiveComponents (ent, node);
+		/* Grabbable: its body is described now, so that it is solid from the
+		 * start, and made in SV_NodeLoader_Bind. */
+		const uint32_t slot = (uint32_t)NUM_FOR_EDICT (ent);
+		if (SV_NodeLoader_Of (slot, NODE_COMP_INTERACTABLE) && SV_NodeLoader_Of (slot, NODE_COMP_JOINT))
+			SV_NodeLoader_Describe (ent, slot);
 		SV_LinkEdict (ent, false);
 	}
+	EditorNode_Free (&doc);
 }
 
-/* Makes one node's body and joint. False if it cannot be, and is not to be
+/* Makes one entity's body and joint. False if it cannot be, and is not to be
  * tried again. */
-static qboolean SV_NodeLoader_Make (physb3_t *world, sv_node_body_t *b, edict_t *ent)
+static qboolean SV_NodeLoader_Make (physb3_t *world, node_body_t *b, const node_joint_t *joint, edict_t *ent)
 {
-	if (b->type != EDITOR_JOINT_REVOLUTE && b->type != EDITOR_JOINT_PRISMATIC && b->type != EDITOR_JOINT_FIXED)
+	const int type = (int)joint->joint;
+	if (type != NODE_JOINT_REVOLUTE && type != NODE_JOINT_PRISMATIC && type != NODE_JOINT_FIXED)
 	{
-		Con_DPrintf ("NodeLoader: entity %d: joint type %d is not known\n", b->edict, (int)b->type);
+		Con_DPrintf ("NodeLoader: entity %d: joint type %g is not known\n", NUM_FOR_EDICT (ent), joint->joint);
 		return false;
 	}
-	const physb3_body_t body = PhysB3_AddLooseBox (world, b->mins, b->maxs, b->origin, b->angles, b->mass, b->damping);
+	/* limits keep the unit they are given in: degrees to a hinge, units to a slider */
+	const qboolean limited = joint->limited != 0 && joint->lower != joint->upper;
+	const float	   lower = q_min (joint->lower, joint->upper), upper = q_max (joint->lower, joint->upper);
+	const float	   mass = joint->mass > 0 ? joint->mass : NODE_DEFAULT_MASS;
+	const float	   damping = joint->damping > 0 ? joint->damping : NODE_DEFAULT_DAMPING;
+	const physb3_body_t body = PhysB3_AddLooseBox (world, b->mins, b->maxs, ent->v.origin, ent->v.angles, mass, damping);
 	if (body < 0) return false;
 	qboolean made;
-	switch (b->type)
+	switch (type)
 	{
-	case EDITOR_JOINT_REVOLUTE: made = PhysB3_CreateHinge (world, body, b->pivot, b->axis, b->lower, b->upper, b->limited); break;
-	case EDITOR_JOINT_PRISMATIC:
-		made = PhysB3_CreateSlider (world, body, b->pivot, b->axis, b->lower, b->upper, b->limited);
-		if (made) PhysB3_SetLinearDamping (world, body, b->damping); /* the joint's damping: a slider's is linear */
+	case NODE_JOINT_REVOLUTE: made = PhysB3_CreateHinge (world, body, b->pivot, b->axis, lower, upper, limited); break;
+	case NODE_JOINT_PRISMATIC:
+		made = PhysB3_CreateSlider (world, body, b->pivot, b->axis, lower, upper, limited);
+		if (made) PhysB3_SetLinearDamping (world, body, damping); /* the joint's damping: a slider's is linear */
 		break;
 	default: made = PhysB3_CreateWeld (world, body, b->pivot); break;
 	}
@@ -235,60 +303,51 @@ static qboolean SV_NodeLoader_Make (physb3_t *world, sv_node_body_t *b, edict_t 
 		PhysB3_Remove (world, body);
 		return false;
 	}
-	b->body = body;
 	SV_Box3D_Adopt (ent, body);
-	return SV_Box3D_BodyOf (ent) == body;
+	if (SV_Box3D_BodyOf (ent) != body) return false;
+	b->body = (float)body;
+	b->state = NODE_BODY_BOUND;
+	return true;
 }
 
 void SV_NodeLoader_Bind (void)
 {
-	if (!node_body_count) return;
+	if (!sv.qcvm.ecs_world) return;
+	const uint64_t required = SV_ECS_Mask (node_component_defs[NODE_COMP_INTERACTABLE].name) | SV_ECS_Mask (node_component_defs[NODE_COMP_JOINT].name);
+	if (!(SV_ECS_Mask (node_component_defs[NODE_COMP_INTERACTABLE].name) && SV_ECS_Mask (node_component_defs[NODE_COMP_JOINT].name))) return;
 	physb3_t *world = NULL;
-	for (int i = 0; i < node_body_count; ++i)
+	for (uint32_t slot = 1; (slot = ECS_NextMatchUntil (sv.qcvm.ecs_world, slot, (uint32_t)qcvm->num_edicts, required, 0)) != ECS_INVALID_INDEX; ++slot)
 	{
-		sv_node_body_t *b = &node_bodies[i];
-		if (b->failed || b->edict <= 0 || b->edict >= qcvm->num_edicts) continue;
-		edict_t *ent = EDICT_NUM (b->edict);
-		if (ent->free || strcmp (PR_GetString (ent->v.classname), "node_entity"))
-		{
-			b->failed = true; /* the game took it away */
-			continue;
-		}
-		/* Still moved by its body: nothing to do. Otherwise (Box3D was
-		 * turned off and on, the body was lost) it is made again where the
-		 * entity is now. */
-		if (b->body >= 0 && SV_Box3D_BodyOf (ent) == b->body) continue;
-		b->body = -1;
+		edict_t *ent = EDICT_NUM (slot);
+		if (ent->free) continue;
+		node_body_t *b = SV_NodeLoader_Of (slot, NODE_COMP_BODY);
+		if (!b && !(b = SV_NodeLoader_Describe (ent, slot))) continue;
+		if (b->state == NODE_BODY_FAILED) continue;
+		/* Still moved by its body: nothing to do. Otherwise (it is new, a
+		 * saved game was loaded, Box3D was turned off and on, the body was
+		 * lost) it is made where the entity is now. */
+		if (b->state == NODE_BODY_BOUND && SV_Box3D_BodyOf (ent) == (physb3_body_t)b->body) continue;
+		b->state = NODE_BODY_WAITING;
 		if (!world && !(world = SV_Box3D_World ())) return;
-		VectorCopy (ent->v.origin, b->origin);
-		VectorCopy (ent->v.angles, b->angles);
-		if (!SV_NodeLoader_Make (world, b, ent))
-		{
-			b->failed = true;
-			b->body = -1;
-		}
+		if (!SV_NodeLoader_Make (world, b, SV_NodeLoader_Of (slot, NODE_COMP_JOINT), ent)) b->state = NODE_BODY_FAILED;
 	}
 }
 
 qboolean SV_NodeLoader_Joint (const edict_t *ent, editor_joint_type_t *type, vec3_t pivot, vec3_t axis)
 {
-	if (!ent || ent->free) return false;
-	const int e = NUM_FOR_EDICT ((edict_t *)ent);
-	for (int i = 0; i < node_body_count; ++i)
-	{
-		const sv_node_body_t *b = &node_bodies[i];
-		if (b->edict != e || b->body < 0) continue;
-		if (SV_Box3D_BodyOf (ent) != b->body) return false;
-		*type = b->type;
-		VectorCopy (b->pivot, pivot);
-		VectorCopy (b->axis, axis);
-		return true;
-	}
-	return false;
+	if (!ent || ent->free || !sv.qcvm.ecs_world) return false;
+	const uint32_t		slot = (uint32_t)NUM_FOR_EDICT ((edict_t *)ent);
+	const node_body_t  *b = SV_NodeLoader_Of (slot, NODE_COMP_BODY);
+	const node_joint_t *joint = SV_NodeLoader_Of (slot, NODE_COMP_JOINT);
+	if (!b || !joint || !SV_NodeLoader_Of (slot, NODE_COMP_INTERACTABLE) || b->state != NODE_BODY_BOUND) return false;
+	if (SV_Box3D_BodyOf (ent) != (physb3_body_t)b->body) return false;
+	*type = (int)joint->joint == NODE_JOINT_PRISMATIC ? EDITOR_JOINT_PRISMATIC : (int)joint->joint == NODE_JOINT_FIXED ? EDITOR_JOINT_FIXED : EDITOR_JOINT_REVOLUTE;
+	VectorCopy (b->pivot, pivot);
+	VectorCopy (b->axis, axis);
+	return true;
 }
 
 void SV_NodeLoader_Clear (void)
 {
-	EditorNode_Free (&loaded_doc);
-	SV_NodeLoader_ClearBodies ();
+	/* Nothing is kept between maps: what a node is, is on its entity. */
 }

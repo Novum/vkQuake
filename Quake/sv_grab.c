@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Player grab of jointed bodies (doors, levers, valves, sliders, props): any
- * node entity with an Interactable and a PhysicsJoint that sv_node_loader.c
- * bound to a Box3D body. Held with the use key, the look moving across it
+ * entity with the node components NodeInteractable and NodeJoint in the
+ * server's ECS (node_components.h), from a map's node document or given them
+ * by game code, once sv_node_loader.c has bound it to a Box3D body. Held with the use key, the look moving across it
  * works it as its joint allows: a revolute joint is turned about its axis, a
  * prismatic one pulled along its axis, a fixed one does not give. What each
  * joint takes is sv_grab_joint.c's, which has no engine dependency. */
@@ -10,6 +11,8 @@
 #include "phys_box3d.h"
 #include "phys_box3d_torque.h"
 #include "sv_box3d.h"
+#include "sv_ecs.h"
+#include "node_components.h"
 #include "sv_node_loader.h"
 
 cvar_t sv_grab_strength = {"sv_grab_strength", "200", CVAR_ARCHIVE};
@@ -82,8 +85,9 @@ static float SV_Grab_Compute (const vec3_t viewangles, const vec2_t mouse_delta,
 	return sv_grab.amount != 0 ? strain : 0;
 }
 
-/* The nearest node entity bound to a jointed body that the eye looks at,
- * within reach. Its body, joint and the point looked at are kept. */
+/* The nearest entity with a NodeInteractable and a NodeJoint, bound to its
+ * body, that the eye looks at, within reach: an ECS query, then a ray cast
+ * against each body. Its body, joint and the point looked at are kept. */
 static qboolean SV_Grab_FindTarget (physb3_t *world, const vec3_t vieworg, const vec3_t viewangles)
 {
 	vec3_t forward, right, up, end;
@@ -91,10 +95,15 @@ static qboolean SV_Grab_FindTarget (physb3_t *world, const vec3_t vieworg, const
 	VectorMA (vieworg, SV_GRAB_REACH, forward, end);
 	const float point[3] = {0, 0, 0};
 	float		best = 2;
-	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)
+	const uint64_t interactable = SV_ECS_Mask (node_component_defs[NODE_COMP_INTERACTABLE].name);
+	const uint64_t joint = SV_ECS_Mask (node_component_defs[NODE_COMP_JOINT].name), bound = SV_ECS_Mask (node_component_defs[NODE_COMP_BODY].name);
+	const uint64_t required = interactable | joint | bound;
+	for (uint32_t slot = (uint32_t)svs.maxclients + 1;
+		 qcvm->ecs_world && interactable && joint && bound && (slot = ECS_NextMatchUntil (qcvm->ecs_world, slot, (uint32_t)qcvm->num_edicts, required, 0)) != ECS_INVALID_INDEX; ++slot)
 	{
-		edict_t *ent = EDICT_NUM (e);
-		if (ent->free || strcmp (PR_GetString (ent->v.classname), "node_entity")) continue;
+		const int e = (int)slot;
+		edict_t	 *ent = EDICT_NUM (e);
+		if (ent->free) continue;
 		const physb3_body_t body = SV_Box3D_BodyOf (ent);
 		vec3_t				pivot, axis;
 		editor_joint_type_t type;
@@ -155,8 +164,45 @@ void SV_Grab_Apply (physb3_t *world)
 	else PhysB3_ApplyForce (world, sv_grab.body, v);
 }
 
+/* grab_probe x y z pitch yaw: what a player whose eye is there, looking that
+ * way, would take hold of, without taking hold of it. Bodies still to be made
+ * are made first. */
+static void SV_Grab_Probe_f (void)
+{
+	if (!sv.active)
+	{
+		Con_Printf ("grab_probe: no server is running\n");
+		return;
+	}
+	qcvm_t *was = qcvm;
+	if (was) PR_SwitchQCVM (NULL);
+	PR_SwitchQCVM (&sv.qcvm);
+	physb3_t *world = SV_Box3D_World ();
+	if (!world || Cmd_Argc () != 6)
+	{
+		Con_Printf (world ? "Usage: grab_probe x y z pitch yaw\n" : "grab_probe: Box3D is off\n");
+		PR_SwitchQCVM (NULL);
+		if (was) PR_SwitchQCVM (was);
+		return;
+	}
+	const vec3_t	eye = {atof (Cmd_Argv (1)), atof (Cmd_Argv (2)), atof (Cmd_Argv (3))};
+	const vec3_t	look = {atof (Cmd_Argv (4)), atof (Cmd_Argv (5)), 0};
+	SV_NodeLoader_Bind (); /* as the next tick would: a server waiting for its players after a load runs none */
+	const sv_grab_t held = sv_grab;
+	sv_grab.active = false;
+	if (SV_Grab_FindTarget (world, eye, look))
+		Con_Printf ("grab_probe: entity %d joint %s\n", sv_grab.entity,
+			sv_grab.joint == EDITOR_JOINT_PRISMATIC ? "prismatic" : sv_grab.joint == EDITOR_JOINT_FIXED ? "fixed" : "revolute");
+	else
+		Con_Printf ("grab_probe: nothing\n");
+	sv_grab = held;
+	PR_SwitchQCVM (NULL);
+	if (was) PR_SwitchQCVM (was);
+}
+
 void SV_Grab_Init (void)
 {
+	Cmd_AddCommand ("grab_probe", SV_Grab_Probe_f);
 	Cvar_RegisterVariable (&sv_grab_strength);
 	Cvar_RegisterVariable (&sv_grab_mouse);
 	SV_Grab_Clear ();
