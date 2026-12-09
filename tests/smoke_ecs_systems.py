@@ -132,8 +132,11 @@ def start(args, work, game, count=1024, sample_extra=''):
 
 def load(server, count):
     server.wait_for(r'Quake Initialized')
-    time.sleep(0.3)
-    server.command(f'max_edicts {count + 1000}', r'max_edicts')
+    # The console is read once the host runs frames; setting a variable prints nothing to wait for.
+    time.sleep(3)
+    server.process.stdin.write(f'max_edicts {count + 1000}\n'.encode())
+    server.process.stdin.flush()
+    time.sleep(1)
     server.command(f'map ecs{count}', r'ECS stress: scripted local visuals active \(%d markers\)' % count)
     return server
 
@@ -334,8 +337,10 @@ def misuse(args, work):
         server = Server(args.binary, work, game)
         try:
             server.wait_for(r'Quake Initialized')
-            time.sleep(0.3)
-            server.command('max_edicts 2024', r'max_edicts')
+            time.sleep(3)
+            server.process.stdin.write(b'max_edicts 2024\n')
+            server.process.stdin.flush()
+            time.sleep(1)
             start_mark = server.mark()
             server.process.stdin.write(b'map ecs1024\n')
             server.process.stdin.flush()
