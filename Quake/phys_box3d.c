@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Rigid bodies by Box3D, in Quake's units and angles. See phys_box3d.h. */
 #include "phys_box3d_internal.h"
+#include "phys_box3d_torque.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -36,6 +37,8 @@ typedef struct
 	bool			used;
 	float			went_up; /* a mover's: how fast it went up in the step before, in metres a second */
 	physb3_holed_t *holed;	 /* a model's with holes */
+	b3BodyId		anchor;	 /* a hinged body's: the still body its hinge holds it to */
+	bool			anchored;
 } physb3_slot_t;
 
 struct physb3_s
@@ -411,6 +414,8 @@ void PhysB3_Remove (physb3_t *w, physb3_body_t body)
 	physb3_slot_t *slot = Slot (w, body);
 	if (!slot) return;
 	b3DestroyBody (slot->id);
+	if (slot->anchored) b3DestroyBody (slot->anchor);
+	slot->anchored = false;
 	PhysB3_FreeHoled (slot->holed);
 	slot->holed = NULL;
 	slot->used = false;
@@ -629,6 +634,100 @@ void PhysB3_Push (physb3_t *w, physb3_body_t body, const float point[3], const f
 	physb3_slot_t *slot = Slot (w, body);
 	if (!slot || slot->kind != PHYSB3_LOOSE) return;
 	b3Body_ApplyLinearImpulse (slot->id, ToMetres (impulse), ToMetres (point), true);
+}
+
+/* Torque is in newton metres, as Box3D has it: a force in newtons times a
+ * lever in metres. Nothing to scale; a caller with a lever in units divides
+ * by PHYSB3_UNITS_PER_METRE first. */
+bool PhysB3_ApplyTorque (physb3_t *w, physb3_body_t body, const float torque[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE || !torque) return false;
+	b3Body_ApplyTorque (slot->id, (b3Vec3){torque[0], torque[1], torque[2]}, true);
+	return true;
+}
+
+physb3_body_t PhysB3_AddLooseBox (physb3_t *w, const float mins[3], const float maxs[3], const float origin[3], const float angles[3], float mass,
+	float angular_damping)
+{
+	if (!w || !mins || !maxs || !origin) return -1;
+	float volume = 1;
+	for (int k = 0; k < 3; ++k)
+	{
+		if (!(maxs[k] > mins[k])) return -1;
+		volume *= (maxs[k] - mins[k]) * TO_M;
+	}
+	if (!(mass > 0)) return -1;
+	const physb3_body_t slot = NewSlot (w);
+	if (slot < 0) return -1;
+	const float		   zero[3] = {0, 0, 0};
+	b3BodyDef		   body_def = b3DefaultBodyDef ();
+	body_def.type = b3_dynamicBody;
+	body_def.position = ToMetres (origin);
+	body_def.rotation = Turn (angles ? angles : zero);
+	body_def.angularDamping = angular_damping > 0 ? angular_damping : 0;
+	const b3BodyId	body = b3CreateBody (w->world, &body_def);
+	const b3BoxHull box = b3MakeOffsetBoxHull ((maxs[0] - mins[0]) * 0.5f * TO_M, (maxs[1] - mins[1]) * 0.5f * TO_M, (maxs[2] - mins[2]) * 0.5f * TO_M,
+		(b3Vec3){(maxs[0] + mins[0]) * 0.5f * TO_M, (maxs[1] + mins[1]) * 0.5f * TO_M, (maxs[2] + mins[2]) * 0.5f * TO_M});
+	b3ShapeDef def = b3DefaultShapeDef ();
+	def.density = mass / volume; /* kilograms a cubic metre, so that the box weighs `mass` */
+	def.baseMaterial.friction = 0.6f;
+	b3CreateHullShape (body, &def, &box.base);
+	b3Body_ApplyMassFromShapes (body);
+	w->slots[slot] = (physb3_slot_t){body, PHYSB3_LOOSE, true};
+	return slot;
+}
+
+/* A frame whose z is `z`, as a revolute joint turns about its frame's z. */
+static b3Quat AlongZ (b3Vec3 z)
+{
+	const b3Vec3	any = fabsf (z.z) < 0.9f ? (b3Vec3){0, 0, 1} : (b3Vec3){1, 0, 0};
+	const b3Vec3	x = b3Normalize (b3Cross (any, z)), y = b3Cross (z, x);
+	const b3Matrix3 m = {x, y, z};
+	return b3NormalizeQuat (b3MakeQuatFromMatrix (&m));
+}
+
+bool PhysB3_CreateHinge (physb3_t *w, physb3_body_t body, const float pivot[3], const float axis[3], float lower_deg, float upper_deg, bool enable_limit)
+{
+	physb3_slot_t *slot = Slot (w, body);
+	if (!slot || slot->kind != PHYSB3_LOOSE || slot->anchored || !pivot || !axis) return false;
+	const b3Vec3 a = {axis[0], axis[1], axis[2]};
+	if (!(b3Length (a) > 1e-6f)) return false;
+	/* What it is held to: a still body with no shape, at the pivot. */
+	b3BodyDef anchor_def = b3DefaultBodyDef ();
+	anchor_def.type = b3_staticBody;
+	anchor_def.position = ToMetres (pivot);
+	const b3BodyId	  anchor = b3CreateBody (w->world, &anchor_def);
+	const b3Transform frame = {ToMetres (pivot), AlongZ (b3Normalize (a))};
+	const b3Transform at = b3Body_GetTransform (slot->id);
+	b3RevoluteJointDef def = b3DefaultRevoluteJointDef ();
+	def.base.bodyIdA = anchor;
+	def.base.bodyIdB = slot->id;
+	def.base.localFrameA = b3InvMulTransforms ((b3Transform){anchor_def.position, b3Quat_identity}, frame);
+	def.base.localFrameB = b3InvMulTransforms (at, frame);
+	if (enable_limit)
+	{
+		float lower = fminf (lower_deg, upper_deg) * DEG, upper = fmaxf (lower_deg, upper_deg) * DEG;
+		lower = fmaxf (lower, -0.99f * B3_PI);
+		upper = fminf (upper, 0.99f * B3_PI);
+		def.enableLimit = upper > lower;
+		def.lowerAngle = lower;
+		def.upperAngle = upper;
+	}
+	b3CreateRevoluteJoint (w->world, &def);
+	b3Body_SetAwake (slot->id, true);
+	slot->anchor = anchor;
+	slot->anchored = true;
+	return true;
+}
+
+void PhysB3_AngularVelocity (const physb3_t *w, physb3_body_t body, float velocity[3])
+{
+	physb3_slot_t *slot = Slot (w, body);
+	const b3Vec3   v = slot ? b3Body_GetAngularVelocity (slot->id) : (b3Vec3){0, 0, 0};
+	velocity[0] = v.x;
+	velocity[1] = v.y;
+	velocity[2] = v.z;
 }
 
 void PhysB3_Enable (physb3_t *w, physb3_body_t body, bool enabled)
