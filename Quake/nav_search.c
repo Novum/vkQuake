@@ -93,7 +93,9 @@ struct nav_search_s
 	uint8_t *visited;
 	uint32_t local_capacity, heap_count, expanded;
 	uint32_t *corridor;
-	uint32_t corridor_count, corridor_capacity;
+	uint32_t *corridor_adjacency; /* [i]: the adjacency into corridor[i], NAV_NONE for the first */
+	uint32_t corridor_count, corridor_capacity, corridor_adjacency_capacity;
+	bool out_of_memory;			  /* the last local search failed for want of memory, not of a way */
 	/* Global search, indexed by node: the start, then each directed Portal. */
 	directed_t *directed;
 	double *node_distance;
@@ -114,7 +116,7 @@ void NavSearch_Destroy (nav_search_t *s)
 {
 	if (!s) return;
 	free (s->distance); free (s->primary); free (s->previous); free (s->previous_adjacency);
-	free (s->heap_position); free (s->heap); free (s->visited); free (s->corridor);
+	free (s->heap_position); free (s->heap); free (s->visited); free (s->corridor); free (s->corridor_adjacency);
 	free (s->directed); free (s->node_distance); free (s->node_previous); free (s->node_visited); free (s->funnel);
 	free (s);
 }
@@ -391,6 +393,7 @@ static bool SearchReference (nav_search_t *s, const local_t *l, uint32_t count, 
 static bool Local (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *policy, uint32_t start_polygon, const float start[3], uint32_t goal_polygon,
 	const float goal[3], bool reference, double *cost)
 {
+	s->out_of_memory = false;
 	const nav_polygon_t *from = &g->polygons[start_polygon];
 	const nav_area_t *area = &g->areas[from->area];
 	if (g->polygons[goal_polygon].area != from->area || !NavPolicy_CanTraverse (g, policy, NAV_AREA, &area->masks)) return false;
@@ -402,12 +405,15 @@ static bool Local (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *po
 	s->corridor_count = 0;
 	if (start_polygon == goal_polygon)
 	{
-		if (!Grow ((void **)&s->corridor, &s->corridor_capacity, 1, sizeof (*s->corridor))) return false;
+		if (!Grow ((void **)&s->corridor, &s->corridor_capacity, 1, sizeof (*s->corridor)) ||
+			!Grow ((void **)&s->corridor_adjacency, &s->corridor_adjacency_capacity, 1, sizeof (*s->corridor_adjacency)))
+			return !(s->out_of_memory = true);
+		s->corridor_adjacency[0] = NAV_NONE;
 		s->corridor[s->corridor_count++] = start_polygon;
 		*cost = l.base_cost + NavPolicy_Penalty (policy, &from->masks) + (double)Distance (start, goal) * PolygonMultiplier (&l, start_polygon);
 		return true;
 	}
-	if (!ReserveLocal (s, area->polygon_count)) return false;
+	if (!ReserveLocal (s, area->polygon_count)) return !(s->out_of_memory = true);
 	/* The cheapest rate any polygon the policy accepts can offer, whether it
 	 * is enabled just now or not: an estimate that stays true as doors open. */
 	l.least_multiplier = INFINITY;
@@ -428,11 +434,14 @@ static bool Local (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *po
 		if (s->previous[p - l.first] == NAV_NONE || length > area->polygon_count) return false;
 		++length;
 	}
-	if (!Grow ((void **)&s->corridor, &s->corridor_capacity, length, sizeof (*s->corridor))) return false;
+	if (!Grow ((void **)&s->corridor, &s->corridor_capacity, length, sizeof (*s->corridor)) ||
+		!Grow ((void **)&s->corridor_adjacency, &s->corridor_adjacency_capacity, length, sizeof (*s->corridor_adjacency)))
+		return !(s->out_of_memory = true);
 	uint32_t at = length;
 	for (uint32_t p = goal_polygon;; p = s->previous[p - l.first])
 	{
 		s->corridor[--at] = p;
+		s->corridor_adjacency[at] = p == start_polygon ? NAV_NONE : s->previous_adjacency[p - l.first];
 		if (p == start_polygon) break;
 	}
 	s->corridor_count = length;
@@ -634,7 +643,6 @@ static bool AppendSegment (nav_search_t *s, const nav_graph_t *g, nav_path_t *pa
 	segment->target_first = path->target_count;
 	memcpy (&path->polygons[path->polygon_count], s->corridor, (size_t)count * sizeof (*s->corridor));
 	path->polygon_count += count;
-	const uint32_t first = g->areas[segment->area].polygon_first;
 	for (int side = 0; side < 2; ++side)
 	{
 		memcpy (s->funnel[0][side], start, sizeof (float[3]));
@@ -643,7 +651,7 @@ static bool AppendSegment (nav_search_t *s, const nav_graph_t *g, nav_path_t *pa
 	for (uint32_t i = 1; i < count; ++i)
 	{
 		const nav_polygon_t *from = &g->polygons[s->corridor[i - 1]], *to = &g->polygons[s->corridor[i]];
-		const nav_adjacency_t *adjacency = &g->adjacencies[s->previous_adjacency[s->corridor[i] - first]];
+		const nav_adjacency_t *adjacency = &g->adjacencies[s->corridor_adjacency[i]];
 		/* Which end of the shared edge is on the left, walking across it. */
 		const bool swap = Side (from->centroid, to->centroid, adjacency->span[0]) < Side (from->centroid, to->centroid, adjacency->span[1]);
 		nav_crossing_t *crossing = &path->crossings[path->crossing_count++];
@@ -655,6 +663,388 @@ static bool AppendSegment (nav_search_t *s, const nav_graph_t *g, nav_path_t *pa
 	if (!Funnel (path, (const float (*)[2][3])s->funnel, count + 1)) return false;
 	segment->target_count = path->target_count - segment->target_first;
 	return true;
+}
+
+/*
+================================================================================
+
+	PORTAL-PAIR CACHE
+
+	Areafinder's: per Area, the way across it from the side of one Portal to
+	the side of another, for one policy. An entry is its cost and corridor, or
+	that there is none, and holds while the Area's revision does.
+
+================================================================================
+*/
+
+/* Policies the cache tells apart at once; the one used longest ago makes way. */
+#define NAV_CACHE_POLICIES 16
+
+typedef struct
+{
+	uint64_t policy;   /* which of the cache's policies */
+	uint32_t from, to; /* Portal sides: Portal * 2 + 1 when taken in reverse */
+	uint64_t last_use;
+	bool reachable;
+	double cost;
+	uint32_t *corridor, *adjacency; /* the corridor, and the adjacency into each of its polygons */
+	uint32_t count, capacity;
+} cache_entry_t;
+
+typedef struct
+{
+	cache_entry_t *entries; /* the first `count` are in use */
+	uint32_t *slots;		/* open addressing by key: entry indices, NAV_NONE where empty */
+	uint32_t count, slot_mask;
+	uint32_t revision; /* the Area's, when the entries were found */
+	uint64_t clock;
+} cache_area_t;
+
+typedef struct
+{
+	nav_policy_t policy; /* as compared: everything the graph does not use zeroed */
+	uint64_t hash, id, last_use;
+	bool used;
+} cache_policy_t;
+
+struct nav_cache_s
+{
+	uint32_t capacity;
+	const nav_graph_t *graph;
+	uint64_t generation;
+	cache_area_t *areas;
+	uint32_t area_count;
+	cache_policy_t policies[NAV_CACHE_POLICIES];
+	uint64_t next_policy, policy_clock;
+	nav_cache_stats_t stats;
+};
+
+nav_cache_t *NavCache_Create (uint32_t capacity)
+{
+	nav_cache_t *cache = calloc (1, sizeof (nav_cache_t));
+	if (cache) cache->capacity = capacity > (1u << 24) ? 1u << 24 : capacity;
+	return cache;
+}
+
+static void FreeAreas (nav_cache_t *cache)
+{
+	for (uint32_t a = 0; a < cache->area_count; ++a)
+	{
+		cache_area_t *area = &cache->areas[a];
+		for (uint32_t e = 0; area->entries && e < cache->capacity; ++e)
+		{
+			free (area->entries[e].corridor);
+			free (area->entries[e].adjacency);
+		}
+		free (area->entries);
+		free (area->slots);
+	}
+	free (cache->areas);
+	cache->areas = NULL;
+	cache->area_count = 0;
+}
+
+void NavCache_Destroy (nav_cache_t *cache)
+{
+	if (!cache) return;
+	FreeAreas (cache);
+	free (cache);
+}
+
+static void ForgetArea (cache_area_t *area)
+{
+	area->count = 0;
+	area->clock = 0;
+	if (area->slots) memset (area->slots, 0xff, ((size_t)area->slot_mask + 1) * sizeof (*area->slots));
+}
+
+void NavCache_Clear (nav_cache_t *cache)
+{
+	if (!cache) return;
+	for (uint32_t a = 0; a < cache->area_count; ++a)
+		ForgetArea (&cache->areas[a]);
+	memset (cache->policies, 0, sizeof (cache->policies));
+	cache->graph = NULL;
+	cache->generation = 0;
+}
+
+void NavCache_Stats (const nav_cache_t *cache, nav_cache_stats_t *stats)
+{
+	if (!stats) return;
+	if (cache) *stats = cache->stats;
+	else memset (stats, 0, sizeof (*stats));
+}
+
+uint32_t NavCache_Count (const nav_cache_t *cache, const nav_graph_t *g, uint32_t area)
+{
+	if (!cache || !g || cache->graph != g || cache->generation != g->generation || area >= cache->area_count || area >= g->area_count) return 0;
+	return cache->areas[area].revision == g->areas[area].revision ? cache->areas[area].count : 0;
+}
+
+/* Makes the cache the graph's, forgetting another graph or an earlier
+ * build of this one. False for want of memory. */
+static bool BindCache (nav_cache_t *cache, const nav_graph_t *g)
+{
+	if (cache->graph == g && cache->generation == g->generation && cache->area_count == g->area_count) return true;
+	if (cache->graph) ++cache->stats.forgotten;
+	FreeAreas (cache);
+	memset (cache->policies, 0, sizeof (cache->policies));
+	cache->graph = NULL;
+	if (g->area_count)
+	{
+		cache->areas = calloc (g->area_count, sizeof (*cache->areas));
+		if (!cache->areas) return false;
+	}
+	cache->area_count = g->area_count;
+	for (uint32_t a = 0; a < g->area_count; ++a)
+		cache->areas[a].revision = g->areas[a].revision;
+	cache->graph = g;
+	cache->generation = g->generation;
+	return true;
+}
+
+/* FNV-1a over the policy as compared. */
+static uint64_t HashBytes (const void *data, size_t size)
+{
+	const uint8_t *bytes = data;
+	uint64_t hash = 14695981039346656037ull;
+	for (size_t i = 0; i < size; ++i)
+		hash = (hash ^ bytes[i]) * 1099511628211ull;
+	return hash;
+}
+
+/* The policy with nothing in it the graph cannot see, and no padding: two
+ * policies that behave the same on the graph compare equal. */
+static void CanonicalPolicy (const nav_graph_t *g, const nav_policy_t *in, nav_policy_t *out)
+{
+	memset (out, 0, sizeof (*out));
+	for (uint32_t w = 0; w < g->word_count; ++w)
+	{
+		out->capabilities[w] = in->capabilities[w];
+		for (int kind = 0; kind < 3; ++kind)
+		{
+			out->predicate[kind].required_all[w] = in->predicate[kind].required_all[w];
+			out->predicate[kind].required_any[w] = in->predicate[kind].required_any[w];
+			out->predicate[kind].forbidden_any[w] = in->predicate[kind].forbidden_any[w];
+		}
+	}
+	out->rule_count = in->rule_count > NAV_MAX_RULES ? NAV_MAX_RULES : in->rule_count;
+	for (uint32_t i = 0; i < out->rule_count; ++i)
+	{
+		out->rules[i].slot = in->rules[i].slot;
+		out->rules[i].multiplier = in->rules[i].multiplier;
+		out->rules[i].penalty = in->rules[i].penalty;
+	}
+}
+
+/* The cache's number for a policy, new ones numbered from 1. A policy that
+ * makes way takes its number with it, and its entries go as they age. */
+static uint64_t PolicyId (nav_cache_t *cache, const nav_graph_t *g, const nav_policy_t *policy)
+{
+	nav_policy_t canonical;
+	CanonicalPolicy (g, policy, &canonical);
+	const uint64_t hash = HashBytes (&canonical, sizeof (canonical));
+	cache_policy_t *oldest = &cache->policies[0];
+	for (int i = 0; i < NAV_CACHE_POLICIES; ++i)
+	{
+		cache_policy_t *known = &cache->policies[i];
+		if (known->used && known->hash == hash && !memcmp (&known->policy, &canonical, sizeof (canonical)))
+		{
+			known->last_use = ++cache->policy_clock;
+			return known->id;
+		}
+		if (!known->used ? oldest->used : (oldest->used && known->last_use < oldest->last_use)) oldest = known;
+	}
+	oldest->policy = canonical;
+	oldest->hash = hash;
+	oldest->id = ++cache->next_policy;
+	oldest->last_use = ++cache->policy_clock;
+	oldest->used = true;
+	return oldest->id;
+}
+
+static uint32_t KeySlot (const cache_area_t *area, uint64_t policy, uint32_t from, uint32_t to)
+{
+	uint64_t key = policy * 0x9e3779b97f4a7c15ull ^ ((uint64_t)from << 32 | to);
+	key ^= key >> 31;
+	key *= 0xbf58476d1ce4e5b9ull;
+	key ^= key >> 29;
+	return (uint32_t)key & area->slot_mask;
+}
+
+static bool SameKey (const cache_entry_t *e, uint64_t policy, uint32_t from, uint32_t to)
+{
+	return e->policy == policy && e->from == from && e->to == to;
+}
+
+/* The slot that holds the key's entry, or the empty slot it would go in. */
+static uint32_t FindSlot (const cache_area_t *area, uint64_t policy, uint32_t from, uint32_t to)
+{
+	uint32_t slot = KeySlot (area, policy, from, to);
+	while (area->slots[slot] != NAV_NONE && !SameKey (&area->entries[area->slots[slot]], policy, from, to))
+		slot = (slot + 1) & area->slot_mask;
+	return slot;
+}
+
+/* Empties a slot, moving later entries of its run back so that every one
+ * stays reachable from where its key starts looking. */
+static void RemoveSlot (cache_area_t *area, uint32_t slot)
+{
+	uint32_t hole = slot, next = slot;
+	for (;;)
+	{
+		next = (next + 1) & area->slot_mask;
+		const uint32_t entry = area->slots[next];
+		if (entry == NAV_NONE) break;
+		const cache_entry_t *e = &area->entries[entry];
+		const uint32_t home = KeySlot (area, e->policy, e->from, e->to);
+		/* Whether home lies cyclically in (hole, next]: then it stays. */
+		const bool stays = hole <= next ? (hole < home && home <= next) : (hole < home || home <= next);
+		if (stays) continue;
+		area->slots[hole] = entry;
+		hole = next;
+	}
+	area->slots[hole] = NAV_NONE;
+}
+
+static bool CacheArea (nav_cache_t *cache, uint32_t index, cache_area_t **out)
+{
+	cache_area_t *area = &cache->areas[index];
+	const uint32_t revision = cache->graph->areas[index].revision;
+	if (area->revision != revision)
+	{
+		if (area->count) ++cache->stats.forgotten;
+		ForgetArea (area);
+		area->revision = revision;
+	}
+	if (!area->entries)
+	{
+		uint32_t slots = 2;
+		while (slots < cache->capacity * 2u) slots *= 2;
+		area->entries = calloc (cache->capacity, sizeof (*area->entries));
+		area->slots = malloc ((size_t)slots * sizeof (*area->slots));
+		if (!area->entries || !area->slots)
+		{
+			free (area->entries);
+			free (area->slots);
+			area->entries = NULL;
+			area->slots = NULL;
+			return false;
+		}
+		area->slot_mask = slots - 1;
+		ForgetArea (area);
+	}
+	*out = area;
+	return true;
+}
+
+static const cache_entry_t *CacheGet (nav_cache_t *cache, uint32_t area_index, uint64_t policy, uint32_t from, uint32_t to)
+{
+	cache_area_t *area;
+	if (!cache->capacity || !CacheArea (cache, area_index, &area)) return NULL;
+	const uint32_t entry = area->slots[FindSlot (area, policy, from, to)];
+	if (entry == NAV_NONE) return NULL;
+	area->entries[entry].last_use = ++area->clock;
+	return &area->entries[entry];
+}
+
+/* Keeps what the last local search found, or that it found nothing. */
+static void CacheStore (nav_cache_t *cache, const nav_search_t *s, uint32_t area_index, uint64_t policy, uint32_t from, uint32_t to, bool reachable,
+	double cost)
+{
+	cache_area_t *area;
+	if (!cache->capacity || !CacheArea (cache, area_index, &area)) return;
+	uint32_t slot = FindSlot (area, policy, from, to), entry = area->slots[slot];
+	if (entry == NAV_NONE)
+	{
+		if (area->count < cache->capacity) entry = area->count++;
+		else
+		{
+			/* The one used longest ago; uses are counted, so no two tie. */
+			entry = 0;
+			for (uint32_t e = 1; e < area->count; ++e)
+				if (area->entries[e].last_use < area->entries[entry].last_use) entry = e;
+			const cache_entry_t *old = &area->entries[entry];
+			RemoveSlot (area, FindSlot (area, old->policy, old->from, old->to));
+			++cache->stats.evictions;
+			slot = FindSlot (area, policy, from, to);
+		}
+		area->slots[slot] = entry;
+	}
+	cache_entry_t *e = &area->entries[entry];
+	e->policy = policy;
+	e->from = from;
+	e->to = to;
+	e->last_use = ++area->clock;
+	e->reachable = reachable;
+	e->cost = cost;
+	e->count = 0;
+	if (reachable)
+	{
+		const uint32_t count = s->corridor_count;
+		if (count > e->capacity)
+		{
+			void *corridor = realloc (e->corridor, (size_t)count * sizeof (*e->corridor));
+			if (corridor) e->corridor = corridor;
+			void *adjacency = realloc (e->adjacency, (size_t)count * sizeof (*e->adjacency));
+			if (adjacency) e->adjacency = adjacency;
+			if (!corridor || !adjacency)
+			{
+				/* Not kept after all. */
+				RemoveSlot (area, FindSlot (area, policy, from, to));
+				if (entry != area->count - 1)
+				{
+					/* Fill the gap with the last entry. */
+					cache_entry_t *last = &area->entries[area->count - 1];
+					area->slots[FindSlot (area, last->policy, last->from, last->to)] = entry;
+					const cache_entry_t moved = *last;
+					*last = *e;
+					*e = moved;
+				}
+				--area->count;
+				return;
+			}
+			e->capacity = count;
+		}
+		memcpy (e->corridor, s->corridor, (size_t)count * sizeof (*e->corridor));
+		memcpy (e->adjacency, s->corridor_adjacency, (size_t)count * sizeof (*e->adjacency));
+		e->count = count;
+	}
+	++cache->stats.stores;
+}
+
+/* What a local search finds, kept or found again: the way from the side of
+ * Portal `from` (NAV_NONE for the start) to the side of Portal `to` (NAV_NONE
+ * for the goal), leaving the corridor in s->corridor. Only ways between two
+ * Portal sides are kept. */
+static bool Way (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *policy, nav_cache_t *cache, uint64_t policy_id, uint32_t from,
+	uint32_t to, uint32_t start_polygon, const float start[3], uint32_t goal_polygon, const float goal[3], double *cost)
+{
+	const bool keep = cache && from != NAV_NONE && to != NAV_NONE;
+	const uint32_t area = g->polygons[start_polygon].area;
+	if (keep)
+	{
+		const cache_entry_t *e = CacheGet (cache, area, policy_id, from, to);
+		if (e)
+		{
+			++cache->stats.hits;
+			s->expanded = 0;
+			s->corridor_count = 0;
+			if (!e->reachable) return false;
+			if (!Grow ((void **)&s->corridor, &s->corridor_capacity, e->count, sizeof (*s->corridor)) ||
+				!Grow ((void **)&s->corridor_adjacency, &s->corridor_adjacency_capacity, e->count, sizeof (*s->corridor_adjacency)))
+				return !(s->out_of_memory = true);
+			memcpy (s->corridor, e->corridor, (size_t)e->count * sizeof (*s->corridor));
+			memcpy (s->corridor_adjacency, e->adjacency, (size_t)e->count * sizeof (*s->corridor_adjacency));
+			s->corridor_count = e->count;
+			*cost = e->cost;
+			return true;
+		}
+		++cache->stats.misses;
+	}
+	const bool found = Local (s, g, policy, start_polygon, start, goal_polygon, goal, false, cost);
+	if (keep && !s->out_of_memory) CacheStore (cache, s, area, policy_id, from, to, found, found ? *cost : INFINITY);
+	return found;
 }
 
 /*
@@ -700,8 +1090,25 @@ static void NodeLocation (const nav_search_t *s, uint32_t node, uint32_t start_p
 	}
 }
 
+/* The side of its Portal a node stands on, as the cache keys it, or NAV_NONE for the start. */
+static uint32_t NodeSide (const nav_search_t *s, uint32_t node)
+{
+	return node ? s->directed[node - 1].portal * 2 + (s->directed[node - 1].reverse ? 1 : 0) : NAV_NONE;
+}
+
+static uint32_t DirectedSide (const directed_t *d)
+{
+	return d->portal * 2 + (d->reverse ? 1 : 0);
+}
+
 nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *policy, const nav_location_t *start, const nav_location_t *goal,
 	nav_path_t *path)
+{
+	return NavSearch_FindPathCached (s, g, policy, NULL, start, goal, path);
+}
+
+nav_status_t NavSearch_FindPathCached (nav_search_t *s, const nav_graph_t *g, const nav_policy_t *policy, nav_cache_t *cache, const nav_location_t *start,
+	const nav_location_t *goal, nav_path_t *path)
 {
 	if (path)
 	{
@@ -712,6 +1119,10 @@ nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const na
 	if (!s || !g || !g->finished || !policy || !start || !goal || !path) return NAV_PATH_FAILED;
 	const uint32_t start_polygon = Locate (g, policy, start), goal_polygon = Locate (g, policy, goal);
 	if (start_polygon == NAV_NONE || goal_polygon == NAV_NONE) return path->status = NAV_PATH_LOCATION_NOT_FOUND;
+	/* A cache that cannot be made the graph's is done without. */
+	uint64_t policy_id = 0;
+	if (cache && !BindCache (cache, g)) cache = NULL;
+	if (cache) policy_id = PolicyId (cache, g, policy);
 	/* The Portals the policy may take, each in the directions it allows. */
 	if (g->portal_count > (UINT32_MAX - 1) / 2 || !Grow ((void **)&s->directed, &s->directed_capacity, g->portal_count * 2, sizeof (*s->directed)))
 		return NAV_PATH_FAILED;
@@ -767,7 +1178,7 @@ nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const na
 		NodeLocation (s, current, start_polygon, start->position, &polygon, &position);
 		const uint32_t area = g->polygons[polygon].area;
 		double local;
-		if (area == goal->area && Local (s, g, policy, polygon, position, goal_polygon, goal->position, false, &local))
+		if (area == goal->area && Way (s, g, policy, cache, policy_id, NodeSide (s, current), NAV_NONE, polygon, position, goal_polygon, goal->position, &local))
 		{
 			const double candidate = s->node_distance[current] + local;
 			if (candidate < best || (candidate == best && current < best_node))
@@ -780,7 +1191,9 @@ nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const na
 		{
 			const directed_t *portal = &s->directed[d];
 			if (portal->entry_area != area || s->node_visited[d + 1]) continue;
-			if (!Local (s, g, policy, polygon, position, portal->entry_polygon, portal->entry, false, &local)) continue;
+			if (!Way (s, g, policy, cache, policy_id, NodeSide (s, current), DirectedSide (portal), polygon, position, portal->entry_polygon, portal->entry,
+					&local))
+				continue;
 			const double candidate = s->node_distance[current] + local + portal->cost;
 			if (!isfinite (candidate)) continue;
 			if (candidate < s->node_distance[d + 1] || (candidate == s->node_distance[d + 1] && current < s->node_previous[d + 1]))
@@ -801,7 +1214,7 @@ nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const na
 		node = before;
 	}
 	/* chain is node 0; node_previous now leads forward. Each local route is
-	 * found again: the same search gives the same route. */
+	 * found again, or kept: the same search gives the same route. */
 	for (uint32_t node = chain; node != NAV_NONE; node = s->node_previous[node])
 	{
 		uint32_t polygon;
@@ -811,7 +1224,8 @@ nav_status_t NavSearch_FindPath (nav_search_t *s, const nav_graph_t *g, const na
 		const directed_t *portal = next == NAV_NONE ? NULL : &s->directed[next - 1];
 		const float *end = portal ? portal->entry : goal->position;
 		double local;
-		if (!Local (s, g, policy, polygon, position, portal ? portal->entry_polygon : goal_polygon, end, false, &local) ||
+		if (!Way (s, g, policy, cache, policy_id, NodeSide (s, node), portal ? DirectedSide (portal) : NAV_NONE, polygon, position,
+				portal ? portal->entry_polygon : goal_polygon, end, &local) ||
 			!AppendSegment (s, g, path, position, end, local))
 			return path->status = NAV_PATH_FAILED;
 		path->cost += local;

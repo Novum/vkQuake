@@ -47,6 +47,11 @@ static bool Reserve (void **items, uint32_t count, uint32_t *capacity, uint32_t 
 	return true;
 }
 
+/* Counts the graphs finished, for their generations. A graph is finished on
+ * the thread that builds it; two finished at once on two threads may share a
+ * number, which a cache tells apart by their addresses. */
+static uint64_t generations;
+
 static void SetMasks (const nav_graph_t *g, nav_masks_t *out, const nav_masks_t *in)
 {
 	memset (out, 0, sizeof (*out));
@@ -248,7 +253,54 @@ bool NavGraph_Finish (nav_graph_t *g, const nav_tolerances_t *tolerances)
 		g->polygons[p].adjacency_count = at - g->polygons[p].adjacency_first;
 	}
 	g->finished = true;
+	g->generation = ++generations;
 	return true;
+}
+
+static void Touch (nav_graph_t *g, uint32_t area)
+{
+	++g->areas[area].revision;
+}
+
+bool NavGraph_SetPolygonEnabled (nav_graph_t *g, uint32_t polygon, bool enabled)
+{
+	if (!g || !g->finished || polygon >= g->polygon_count) return false;
+	if (g->polygons[polygon].enabled != enabled)
+	{
+		g->polygons[polygon].enabled = enabled;
+		Touch (g, g->polygons[polygon].area);
+	}
+	return true;
+}
+
+bool NavGraph_SetAdjacencyEnabled (nav_graph_t *g, uint32_t adjacency, bool enabled)
+{
+	if (!g || !g->finished || adjacency >= g->adjacency_count) return false;
+	if (g->adjacencies[adjacency].enabled != enabled)
+	{
+		g->adjacencies[adjacency].enabled = enabled;
+		Touch (g, g->polygons[g->adjacencies[adjacency].from].area);
+	}
+	return true;
+}
+
+bool NavGraph_SetPortalEnabled (nav_graph_t *g, uint32_t portal, bool enabled)
+{
+	if (!g || !g->finished || portal >= g->portal_count) return false;
+	g->portals[portal].enabled = enabled;
+	return true;
+}
+
+void NavGraph_Changed (nav_graph_t *g, uint32_t area)
+{
+	if (!g) return;
+	if (area != NAV_NONE)
+	{
+		if (area < g->area_count) Touch (g, area);
+		return;
+	}
+	for (uint32_t a = 0; a < g->area_count; ++a)
+		Touch (g, a);
 }
 
 bool NavGraph_PointInPolygon (const nav_graph_t *g, uint32_t index, const float point[3])

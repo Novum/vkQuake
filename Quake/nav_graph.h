@@ -34,6 +34,9 @@ typedef struct
 	nav_masks_t masks;
 	float mins[3], maxs[3];
 	bool joined_by_hand; /* NavGraph_Connect was used: its geometry is not searched for shared edges */
+	/* Counts the changes made to the Area since the graph was finished: what
+	 * the Portal-pair cache (nav_search.h) checks its entries against. */
+	uint32_t revision;
 } nav_area_t;
 
 typedef struct
@@ -88,6 +91,10 @@ typedef struct
 	uint32_t largest_area;	   /* most polygons in one Area */
 	nav_tolerances_t tolerances;
 	bool finished;
+	/* Different for every graph NavGraph_Finish makes, even one finished
+	 * again at the same address after a rebuild: a cache made for one graph
+	 * knows it is shown another. 0 until finished. */
+	uint64_t generation;
 } nav_graph_t;
 
 /* Tolerances for worlds in Quake units. */
@@ -114,6 +121,20 @@ uint32_t NavGraph_AddPortal (nav_graph_t *graph, uint32_t source_polygon, const 
  * hand), orders the adjacency, and makes the graph searchable. tolerances may
  * be NULL for the defaults. */
 bool NavGraph_Finish (nav_graph_t *graph, const nav_tolerances_t *tolerances);
+
+/* Changes to a finished graph: a door shut, a floor fallen. Each counts as a
+ * change to the Area it lies in (an adjacency's is its polygons'), so that
+ * Portal-pair caches forget what they knew of that Area and nothing else. A
+ * Portal lies between Areas and costs nothing inside either, so opening or
+ * shutting one forgets nothing. Setting a flag to what it already is is no
+ * change. False for an index out of range or an unfinished graph. */
+bool NavGraph_SetPolygonEnabled (nav_graph_t *graph, uint32_t polygon, bool enabled);
+bool NavGraph_SetAdjacencyEnabled (nav_graph_t *graph, uint32_t adjacency, bool enabled);
+bool NavGraph_SetPortalEnabled (nav_graph_t *graph, uint32_t portal, bool enabled);
+/* For changes made by writing the graph's arrays directly (an Area's or a
+ * polygon's masks, a flag): counts one change to the Area, or to every Area
+ * for NAV_NONE. Without it a cache keeps paths the change made wrong. */
+void NavGraph_Changed (nav_graph_t *graph, uint32_t area);
 
 /* The polygon of an Area that holds a point, lowest index first, or NAV_NONE.
  * Disabled polygons are not considered. */

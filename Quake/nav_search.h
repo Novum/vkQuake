@@ -111,6 +111,46 @@ void NavSearch_Destroy (nav_search_t *search);
 nav_status_t NavSearch_FindPath (nav_search_t *search, const nav_graph_t *graph, const nav_policy_t *policy, const nav_location_t *start,
 	const nav_location_t *goal, nav_path_t *path);
 
+/* Areafinder's Portal-pair cache. The search between Areas needs, for each
+ * Portal it comes through, the way across the Area to each Portal it may
+ * leave by; without a cache every search finds them all again. A cache
+ * keeps them: per Area, keyed by the Portal side come in by, the Portal side
+ * gone out by and the policy, the exact cost and the corridor, or that there
+ * is no way. Ways from a start or to a goal are not kept: those points are
+ * the request's own.
+ *
+ * An entry holds while its Area is unchanged. A change counted by
+ * NavGraph_SetPolygonEnabled, NavGraph_SetAdjacencyEnabled or
+ * NavGraph_Changed forgets that Area's entries and no other's; a graph
+ * finished anew (a rebuild) forgets everything. Policies are told apart by
+ * what they hold, not where they are, so a policy changed in place is a new
+ * one, and one changed back finds its entries again.
+ *
+ * Each Area keeps at most `capacity` entries, and when full forgets the one
+ * used longest ago. A cache of capacity 0 keeps nothing. With or without a
+ * cache, a search returns the same path, to the bit. One cache serves one
+ * graph at a time and one thread. */
+#define NAV_CACHE_CAPACITY 256
+typedef struct nav_cache_s nav_cache_t;
+
+typedef struct
+{
+	uint64_t hits, misses, stores, evictions;
+	uint64_t forgotten; /* Areas whose entries a change made it forget, and whole graphs */
+} nav_cache_stats_t;
+
+nav_cache_t *NavCache_Create (uint32_t capacity);
+void NavCache_Destroy (nav_cache_t *cache);
+void NavCache_Clear (nav_cache_t *cache);
+void NavCache_Stats (const nav_cache_t *cache, nav_cache_stats_t *stats);
+/* Entries kept for an Area of the graph just now: 0 for a graph the cache
+ * does not serve. */
+uint32_t NavCache_Count (const nav_cache_t *cache, const nav_graph_t *graph, uint32_t area);
+
+/* NavSearch_FindPath with a cache, which may be NULL for none. */
+nav_status_t NavSearch_FindPathCached (nav_search_t *search, const nav_graph_t *graph, const nav_policy_t *policy, nav_cache_t *cache,
+	const nav_location_t *start, const nav_location_t *goal, nav_path_t *path);
+
 /* The search inside one Area alone, between two of its polygons. With
  * `reference` it is the plain exhaustive search the fast one must agree with.
  * False when there is no route. */
