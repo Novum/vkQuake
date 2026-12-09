@@ -241,6 +241,23 @@ static void TestCrate (void)
 	CHECK (fabsf (origin[2] - (1 + 56 + 16)) < 1, "a crate dropped on a player's box is at z %g, not on its top at %g", origin[2], 1.0f + 56 + 16);
 	PhysB3_Remove (world, walker);
 
+	/* A crate slid into a player who is standing still stops against them.
+	 * With nothing to slow it, it must not go through. */
+	PhysB3_Put (world, box, on_floor, zero, NULL);
+	const float stand[3] = {64, 0, 1};
+	physb3_body_t still = PhysB3_AddBox (world, mover_min, mover_max, stand, false);
+	CHECK (still >= 0, "no still player");
+	const float slide[3] = {400, 0, 0};
+	PhysB3_Put (world, box, on_floor, zero, slide);
+	for (int tick = 0; tick < 72; ++tick)
+	{
+		PhysB3_MoveTo (world, still, stand, zero, 1.0f / 72);
+		PhysB3_Step (world, 1.0f / 72);
+	}
+	PhysB3_Place (world, box, origin, angles, velocity);
+	CHECK (origin[0] > 20 && origin[0] < 40, "a crate slid into a still player is at x %g, not against them", origin[0]);
+	PhysB3_Remove (world, still);
+
 	/* The floor as large as the map, in parts. */
 	const float map_min[3] = {-4096, -4096, -4096}, map_max[3] = {4096, 4096, 64};
 	physb3_body_t whole = PhysB3_AddModel (world, PHYSB3_STILL, floor, map_min, map_max, zero, zero, 0, &shapes);

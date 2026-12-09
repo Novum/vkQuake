@@ -96,10 +96,44 @@ static void TestDoor (void)
 	PhysB3_Free (w);
 }
 
+/* A door with no angular damping keeps the speed it was given. A player
+ * standing in the swing is a wall: the door stops on them instead of
+ * passing through. */
+static void TestStillPlayer (void)
+{
+	physb3_t		   *w = PhysB3_Create (800);
+	const physb3_body_t door = PhysB3_AddLooseBox (w, door_mins, door_maxs, door_at, NULL, 40, 0);
+	CHECK (door >= 0 && PhysB3_CreateHinge (w, door, door_at, up, -120, 120, true), "an undamped door is hinged");
+	const float			pmin[3] = {-16, -16, -48}, pmax[3] = {16, 16, 48};
+	const float			stand[3] = {door_at[0] + 24, door_at[1] + 40, door_at[2]};
+	const float			level[3] = {0, 0, 0};
+	const physb3_body_t player = PhysB3_AddBox (w, pmin, pmax, stand, false);
+	CHECK (player >= 0, "no still player");
+	const float torque[3] = {0, 0, 120};
+	for (int i = 0; i < 15; ++i)
+	{
+		PhysB3_ApplyTorque (w, door, torque);
+		PhysB3_MoveTo (w, player, stand, level, 1.0f / 60);
+		PhysB3_Step (w, 1.0f / 60);
+	}
+	float at[3], yaw = 0;
+	for (int i = 0; i < 180; ++i)
+	{
+		PhysB3_MoveTo (w, player, stand, level, 1.0f / 60);
+		PhysB3_Step (w, 1.0f / 60);
+		yaw = Yaw (w, door, at);
+	}
+	/* The player's face is about 25 degrees into the swing. Through them,
+	 * and the door runs on to its limit. */
+	CHECK (yaw > 8 && yaw < 45, "an undamped door and a still player: the door is at %.1f degrees", yaw);
+	PhysB3_Free (w);
+}
+
 int main (void)
 {
 	TestRefused ();
 	TestDoor ();
+	TestStillPlayer ();
 	if (failures) printf ("%d failures\n", failures);
 	else printf ("hinged bodies: all good\n");
 	return failures ? 1 : 0;

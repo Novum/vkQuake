@@ -63,9 +63,11 @@ typedef struct physb3_holes_s
 physb3_body_t PhysB3_AddModelWithHoles (physb3_t *world, physb3_kind_t kind, const boxw_t *pieces, const physb3_holes_t *holes, const float mins[3],
 	const float maxs[3], const float origin[3], const float angles[3], float density, int *shapes);
 /* A box that moves where it is put and is not turned: a player or a monster.
- * One that does not push `sideways` pushes what is loose only up and down:
- * a crate lands on it and it stands on a crate, but one it walks into is
- * left for whoever moves it to push, as hard as it will. */
+ * One that does not push `sideways` pushes what is loose only up and down
+ * while it is moving: a crate lands on it and it stands on a crate, but one
+ * it walks into is left for whoever moves it to push, as hard as it will.
+ * Standing still, it is a wall beside it too, so a door does not swing
+ * through a player who is not walking. */
 physb3_body_t PhysB3_AddBox (physb3_t *world, const float mins[3], const float maxs[3], const float origin[3], bool sideways);
 /* A box that never moves, from `mins` to `maxs` in the world: a floor, for a test. */
 physb3_body_t PhysB3_AddStill (physb3_t *world, const float mins[3], const float maxs[3]);

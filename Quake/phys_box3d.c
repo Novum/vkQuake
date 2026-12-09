@@ -189,15 +189,30 @@ static bool PhysB3_Holds (b3ShapeId shape, const physb3_hole_t *hole, b3ShapeId 
 }
 
 /* What a box that pushes only up and down meets beside it is not pushed by
- * it: it is held off only from above and below, and whoever moves the box
- * pushes what is beside it as it will. What meets a piece with holes goes
- * through it where it holds nothing. */
+ * it while that box is moving: it is held off only from above and below, and
+ * whoever moves the box pushes what is beside it as it will. A box that is
+ * standing still is a wall beside it too, so a door with nothing to slow it
+ * does not swing through a player who is not walking. What meets a piece with
+ * holes goes through it where it holds nothing. */
+static bool PhysB3_MovingSideways (b3BodyId body)
+{
+	const b3Vec3 v = b3Body_GetLinearVelocity (body);
+	/* 0.25 m/s is 8 units a second: slower than a walk, and none for a box
+	 * left where it is. */
+	return v.x * v.x + v.y * v.y > 0.25f * 0.25f;
+}
+
 static bool PhysB3_PreSolve (b3ShapeId a, b3ShapeId b, b3Pos point, b3Vec3 normal, void *context)
 {
 	(void)point;
 	(void)context;
 	const void *on_a = b3Shape_GetUserData (a), *on_b = b3Shape_GetUserData (b);
-	if ((on_a == &sideways_free || on_b == &sideways_free) && fabsf (normal.z) < 0.7f) return false;
+	if (fabsf (normal.z) < 0.7f)
+	{
+		const bool a_side = on_a == &sideways_free, b_side = on_b == &sideways_free;
+		if ((a_side && PhysB3_MovingSideways (b3Shape_GetBody (a))) || (b_side && PhysB3_MovingSideways (b3Shape_GetBody (b))))
+			return false;
+	}
 	if (on_a && on_a != &sideways_free && !PhysB3_Holds (a, on_a, b)) return false;
 	if (on_b && on_b != &sideways_free && !PhysB3_Holds (b, on_b, a)) return false;
 	return true;
