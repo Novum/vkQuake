@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "quakedef.h"
 #include "sv_ecs.h"
+#include "node_components.h"
 #include <ctype.h>
 
 typedef struct
@@ -10,16 +11,19 @@ typedef struct
 	uint64_t		world; /* the world id belongs to */
 } sv_ecs_native_t;
 
-/* A component game code declared. Its layout is a letter for each field:
- * f for a float, v for a vector, e for an entity. A component without
+/* A component game code declared, or one the engine declares the same way
+ * (node_components.h). Its layout is a letter for each field: f for a float,
+ * v for a vector, e for an entity, s for a string. A component without
  * fields is a tag. */
 typedef struct
 {
 	char			name[SV_ECS_NAME_MAX];
 	char			layout[SV_ECS_FIELDS_MAX + 1];
-	uint32_t		words; /* 32-bit words of data: one for a float or an entity, three for a vector */
+	char			fields[SV_ECS_FIELDS_MAX][SV_ECS_NAME_MAX]; /* the fields' names, if they were given */
+	uint32_t		words; /* 32-bit words of data: one for a float, an entity or a string, three for a vector */
 	ecs_component_t id;	   /* in the world they were last registered in */
 	qboolean		carried; /* a player who has it has it still in the next level */
+	qboolean		engine;	 /* one of node_components.h: the engine declares it whether game code does or not */
 } sv_ecs_component_t;
 
 typedef struct
@@ -45,7 +49,7 @@ static struct
 	int				num_systems;
 	double			tick_time;
 	uint64_t		ticks;
-	sv_ecs_component_t components[SV_ECS_MAX_COMPONENTS];
+	sv_ecs_component_t components[SV_ECS_MAX_COMPONENTS + NODE_COMP_COUNT];
 	int				   num_components;
 	uint64_t		   components_world; /* the world the components' ids are for */
 	/* Lines of a saved game, kept until the world they belong in is ready. */
@@ -72,6 +76,15 @@ static qboolean SV_ECS_ValidName (const char *name)
 		if (!(isalnum ((unsigned char)name[length]) || name[length] == '_'))
 			return false;
 	return length < SV_ECS_NAME_MAX;
+}
+
+/* One of the engine's node components (node_components.h), by its name, or NULL. */
+static const node_component_def_t *SV_ECS_EngineDef (const char *name)
+{
+	for (int i = 0; i < NODE_COMP_COUNT; ++i)
+		if (!strcmp (node_component_defs[i].name, name))
+			return &node_component_defs[i];
+	return NULL;
 }
 
 static uint32_t SV_ECS_LayoutWords (const char *layout)
@@ -110,6 +123,101 @@ static sv_ecs_component_t *SV_ECS_FindComponent (const char *name)
 	return NULL;
 }
 
+/* The fields' names, divided by spaces: one identifier for each letter of the layout, none twice. An empty list
+ * leaves the fields without names. */
+static qboolean SV_ECS_NameFields (sv_ecs_component_t *component, const char *list)
+{
+	char names[SV_ECS_FIELDS_MAX][SV_ECS_NAME_MAX];
+	int	 count = 0;
+	memset (names, 0, sizeof (names));
+	for (const char *p = list ? list : "";;)
+	{
+		while (*p == ' ')
+			++p;
+		if (!*p)
+			break;
+		const char *end = p;
+		while (*end && *end != ' ')
+			++end;
+		if ((size_t)(end - p) >= SV_ECS_NAME_MAX || count == SV_ECS_FIELDS_MAX)
+			return false;
+		memcpy (names[count], p, (size_t)(end - p));
+		if (!SV_ECS_ValidName (names[count]))
+			return false;
+		for (int i = 0; i < count; ++i)
+			if (!strcmp (names[i], names[count]))
+				return false;
+		++count;
+		p = end;
+	}
+	if (count && count != (int)strlen (component->layout))
+		return false;
+	memcpy (component->fields, names, sizeof (names));
+	return true;
+}
+
+static int SV_ECS_GameComponents (void)
+{
+	int count = 0;
+	for (int i = 0; i < sv_ecs.num_components; ++i)
+		count += !sv_ecs.components[i].engine;
+	return count;
+}
+
+/* Declares a component, or finds the one of that name declared already with the same layout. Game code may declare
+ * one of the engine's node components itself, as QuiverScript does for a script that names one, but only as the
+ * engine has it. NULL, with why filled in, for what cannot be. */
+static sv_ecs_component_t *SV_ECS_Declare (const char *name, const char *layout, const char *fields, qboolean engine, char *why, size_t why_size)
+{
+	if (!SV_ECS_ValidName (name))
+	{ q_snprintf (why, why_size, "\"%s\" is not an identifier of fewer than 32 characters", name); return NULL; }
+	if (strlen (layout) > SV_ECS_FIELDS_MAX || strspn (layout, "fves") != strlen (layout))
+	{ q_snprintf (why, why_size, "the layout of %s must be up to 32 of the letters f, v, e and s", name); return NULL; }
+	for (int i = 0; i < sv_ecs.num_natives; ++i)
+		if (!strcmp (sv_ecs.natives[i].name, name))
+		{ q_snprintf (why, why_size, "%s is one of the engine's own components", name); return NULL; }
+	const node_component_def_t *def = SV_ECS_EngineDef (name);
+	if (def && strcmp (def->layout, layout))
+	{ q_snprintf (why, why_size, "%s is the engine's, with the fields \"%s\" (%s)", name, def->fields, def->layout); return NULL; }
+	sv_ecs_component_t *component = SV_ECS_FindComponent (name);
+	if (component)
+	{
+		/* Declared again, as a second file of game code might: the same thing or an error. */
+		if (strcmp (component->layout, layout))
+		{ q_snprintf (why, why_size, "%s is already declared with other fields", name); return NULL; }
+		if (def)
+		{
+			component->engine = true;
+			SV_ECS_NameFields (component, def->fields);
+		}
+		else if (fields && *fields && !component->fields[0][0] && !SV_ECS_NameFields (component, fields))
+		{ q_snprintf (why, why_size, "the fields of %s must be named once each, a name for each letter of its layout", name); return NULL; }
+		return component;
+	}
+	if (!engine && SV_ECS_GameComponents () >= SV_ECS_MAX_COMPONENTS)
+	{ q_snprintf (why, why_size, "too many components to add %s", name); return NULL; }
+	SV_ECS_Sync ();
+	component = &sv_ecs.components[sv_ecs.num_components];
+	memset (component, 0, sizeof (*component));
+	q_strlcpy (component->name, name, sizeof (component->name));
+	q_strlcpy (component->layout, layout, sizeof (component->layout));
+	if (!SV_ECS_NameFields (component, def ? def->fields : fields))
+	{ q_snprintf (why, why_size, "the fields of %s must be named once each, a name for each letter of its layout", name); return NULL; }
+	component->engine = def != NULL;
+	component->words = SV_ECS_LayoutWords (layout);
+	if (SV_ECS_World ())
+	{
+		component->id = ECS_Register (sv.qcvm.ecs_world, component->words ? component->words * 4 : 1);
+		if (component->id == ECS_INVALID_COMPONENT)
+		{ q_snprintf (why, why_size, "no room for %s", name); return NULL; }
+	}
+	++sv_ecs.num_components;
+	/* A system that was waiting for this name can now be run. */
+	for (int i = 0; i < sv_ecs.num_systems; ++i)
+		sv_ecs.systems[i].resolved = false;
+	return component;
+}
+
 qboolean SV_ECS_ScriptComponent (const char *name, const char *layout, ecs_component_t *id)
 {
 	const sv_ecs_component_t *component = SV_ECS_FindComponent (name);
@@ -117,6 +225,31 @@ qboolean SV_ECS_ScriptComponent (const char *name, const char *layout, ecs_compo
 	SV_ECS_Sync ();
 	*id = component->id;
 	return true;
+}
+
+qboolean SV_ECS_NodeComponent (int which, ecs_component_t *id)
+{
+	return which >= 0 && which < NODE_COMP_COUNT && SV_ECS_ScriptComponent (node_component_defs[which].name, node_component_defs[which].layout, id);
+}
+
+qboolean SV_ECS_Describe (const char *name, const char **layout, const char *fields[SV_ECS_FIELDS_MAX])
+{
+	const sv_ecs_component_t *component = SV_ECS_FindComponent (name);
+	if (!component)
+		return false;
+	*layout = component->layout;
+	for (int i = 0; i < SV_ECS_FIELDS_MAX; ++i)
+		fields[i] = component->fields[i];
+	return true;
+}
+
+uint32_t *SV_ECS_Give (uint32_t slot, const char *name)
+{
+	const sv_ecs_component_t *component = SV_ECS_FindComponent (name);
+	if (!component || !SV_ECS_World () || !slot || slot >= (uint32_t)sv.qcvm.num_edicts)
+		return NULL;
+	SV_ECS_Sync ();
+	return ECS_Add (sv.qcvm.ecs_world, ECS_At (sv.qcvm.ecs_world, slot), component->id);
 }
 
 void SV_ECS_PublishNative (const char *name, ecs_component_t id)
@@ -153,6 +286,12 @@ static uint64_t SV_ECS_ComponentMask (const char *name)
 		if (sv_ecs.natives[i].world == world && !strcmp (sv_ecs.natives[i].name, name))
 			return ECS_MASK (sv_ecs.natives[i].id);
 	return 0;
+}
+
+uint64_t SV_ECS_Mask (const char *name)
+{
+	SV_ECS_Sync ();
+	return SV_ECS_ComponentMask (name);
 }
 
 /* Find what a system's names mean now. A system is not run while any of the
@@ -345,43 +484,17 @@ void PF_ecs_system (void)
 		PR_RunError ("ecs_system: cannot register \"%s\": %s", name, why);
 }
 
-/* float ecs_component (string name, string layout) */
+/* float ecs_component (string name, string layout [, string fields]) */
 void PF_ecs_component (void)
 {
 	if (qcvm != &sv.qcvm)
 		PR_RunError ("ecs_component: only the server's game code has components");
-	const char *name = G_STRING (OFS_PARM0), *layout = G_STRING (OFS_PARM1);
-	if (!SV_ECS_ValidName (name))
-		PR_RunError ("ecs_component: \"%s\" is not an identifier of fewer than 32 characters", name);
-	if (strlen (layout) > SV_ECS_FIELDS_MAX || strspn (layout, "fve") != strlen (layout))
-		PR_RunError ("ecs_component: the layout of %s must be up to 32 of the letters f, v and e", name);
-	for (int i = 0; i < sv_ecs.num_natives; ++i)
-		if (!strcmp (sv_ecs.natives[i].name, name))
-			PR_RunError ("ecs_component: %s is one of the engine's own components", name);
-	sv_ecs_component_t *component = SV_ECS_FindComponent (name);
-	if (component)
-	{
-		/* Declared again, as a second file of game code might: the same thing or an error. */
-		if (strcmp (component->layout, layout))
-			PR_RunError ("ecs_component: %s is already declared with other fields", name);
-		G_FLOAT (OFS_RETURN) = (float)(component - sv_ecs.components);
-		return;
-	}
-	if (sv_ecs.num_components == SV_ECS_MAX_COMPONENTS)
-		PR_RunError ("ecs_component: too many components to add %s", name);
-	SV_ECS_Sync ();
-	component = &sv_ecs.components[sv_ecs.num_components];
-	memset (component, 0, sizeof (*component));
-	q_strlcpy (component->name, name, sizeof (component->name));
-	q_strlcpy (component->layout, layout, sizeof (component->layout));
-	component->words = SV_ECS_LayoutWords (layout);
-	component->id = ECS_Register (qcvm->ecs_world, component->words ? component->words * 4 : 1);
-	if (component->id == ECS_INVALID_COMPONENT)
-		PR_RunError ("ecs_component: no room for %s", name);
-	G_FLOAT (OFS_RETURN) = (float)sv_ecs.num_components++;
-	/* A system that was waiting for this name can now be run. */
-	for (int i = 0; i < sv_ecs.num_systems; ++i)
-		sv_ecs.systems[i].resolved = false;
+	char					  why[256];
+	const char				 *name = G_STRING (OFS_PARM0), *layout = G_STRING (OFS_PARM1);
+	const sv_ecs_component_t *component = SV_ECS_Declare (name, layout, qcvm->argc > 2 ? G_STRING (OFS_PARM2) : "", false, why, sizeof (why));
+	if (!component)
+		PR_RunError ("ecs_component: %s", why);
+	G_FLOAT (OFS_RETURN) = (float)(component - sv_ecs.components);
 }
 
 /* The component a builtin was given by its number. */
@@ -456,10 +569,54 @@ void PF_ecs_set_v (void)
 	memcpy (SV_ECS_Words ("ecs_set_v", 3), &G_FLOAT (OFS_PARM3), 3 * sizeof (float));
 }
 
+/* A string field's text, which a string number the game code no longer has is not. */
+static const char *SV_ECS_String (uint32_t word)
+{
+	const int number = (int)word;
+	if (number >= 0 ? number >= sv.qcvm.stringssize : (number < -sv.qcvm.numknownstrings || !sv.qcvm.knownstrings[-1 - number]))
+		return "";
+	/* The server's, whether its VM is current or not: a console command runs with none. */
+	return number >= 0 ? sv.qcvm.strings + number : sv.qcvm.knownstrings[-1 - number];
+}
+/* A string of the server's game code with this text, as an entity's string field read from a file has: it lasts as
+ * long as the level does. */
+int SV_ECS_NewString (const char *text)
+{
+	if (!text || !*text)
+		return 0;
+	qcvm_t *was = qcvm;
+	if (was != &sv.qcvm)
+	{
+		if (was) PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (&sv.qcvm);
+	}
+	char	 *copy;
+	const int number = PR_AllocString ((int)strlen (text) + 1, &copy);
+	strcpy (copy, text);
+	if (was != &sv.qcvm)
+	{
+		PR_SwitchQCVM (NULL);
+		if (was) PR_SwitchQCVM (was);
+	}
+	return number;
+}
+/* A string in quotes after what is in the line already. A saved line is read back a token at a time, so the text
+ * keeps no double quotes or line breaks (they become single quotes and spaces), and only its first 255 characters. */
+#define SV_ECS_STRING_SAVED 255
+static size_t SV_ECS_PrintString (const char *text, char *line, size_t size, size_t used)
+{
+	char kept[SV_ECS_STRING_SAVED + 1];
+	size_t n = 0;
+	for (; text[n] && n < SV_ECS_STRING_SAVED; ++n)
+		kept[n] = text[n] == '"' ? '\'' : (text[n] == '\n' || text[n] == '\r') ? ' ' : text[n];
+	kept[n] = 0;
+	return used + (size_t)q_snprintf (line + used, used < size ? size - used : 0, " \"%s\"", kept);
+}
+
 /* A component's words as text after what is in the line already: floats in enough digits to read back the same, and
  * entities by number, or as the world where the entities they name are not coming along. Returns how much of the line
  * is used. */
-#define SV_ECS_LINE_MAX (SV_ECS_NAME_MAX + SV_ECS_FIELDS_MAX + 3 * SV_ECS_FIELDS_MAX * 20 + 64)
+#define SV_ECS_LINE_MAX (SV_ECS_NAME_MAX + SV_ECS_FIELDS_MAX + SV_ECS_FIELDS_MAX * (SV_ECS_STRING_SAVED + 4) + 3 * SV_ECS_FIELDS_MAX * 20 + 64)
 static size_t SV_ECS_PrintWords (const sv_ecs_component_t *component, const uint32_t *words, char *line, size_t size, size_t used, qboolean entities)
 {
 	for (const char *field = component->layout; *field; ++field)
@@ -469,6 +626,8 @@ static size_t SV_ECS_PrintWords (const sv_ecs_component_t *component, const uint
 			memcpy (&value, words, sizeof (value));
 			if (*field == 'e')
 				used += (size_t)q_snprintf (line + used, size - used, " %u", entities ? *words / (uint32_t)sv.qcvm.edict_size : 0u);
+			else if (*field == 's')
+				used = SV_ECS_PrintString (SV_ECS_String (*words), line, size, used);
 			else
 				used += (size_t)q_snprintf (line + used, size - used, " %.9g", value);
 		}
@@ -486,6 +645,8 @@ static void SV_ECS_ParseWords (const sv_ecs_component_t *component, uint32_t *wo
 				const unsigned long number = text && entities ? strtoul (com_token, NULL, 10) : 0;
 				*words = number < (unsigned long)sv.qcvm.num_edicts ? (uint32_t)number * (uint32_t)sv.qcvm.edict_size : 0;
 			}
+			else if (*field == 's')
+				*words = (uint32_t)SV_ECS_NewString (text ? com_token : "");
 			else
 			{
 				const float value = text ? (float)atof (com_token) : 0;
@@ -643,6 +804,15 @@ void SV_ECS_ProgsLoaded (void)
 	const char	*why;
 	if (legacy && !sv_ecs.num_systems)
 		SV_ECS_AddSystem ("quiver_ripple_tick", (func_t)(legacy - qcvm->functions), "RippleMarker", "", &why);
+	/* The node components, after game code's own so that theirs keep the numbers they had before there were these:
+	 * the same entries as game code's, which it may have declared already (QuiverScript does when a script names
+	 * one), saved and restored as theirs are. */
+	for (int i = 0; i < NODE_COMP_COUNT; ++i)
+	{
+		char why_not[256];
+		if (!SV_ECS_Declare (node_component_defs[i].name, node_component_defs[i].layout, node_component_defs[i].fields, true, why_not, sizeof (why_not)))
+			Host_Error ("ECS: %s", why_not);
+	}
 }
 
 static void SV_ECS_Systems_f (void)
@@ -676,7 +846,7 @@ static void SV_ECS_Systems_f (void)
 static void SV_ECS_PrintComponent (const sv_ecs_component_t *component, uint32_t slot)
 {
 	const uint32_t *words = ECS_SlotComponent (sv.qcvm.ecs_world, slot, component->id);
-	char			line[SV_ECS_FIELDS_MAX * 64] = "";
+	char			line[SV_ECS_FIELDS_MAX * 210] = "";
 	size_t			used = 0;
 	if (!words)
 		return;
@@ -684,7 +854,9 @@ static void SV_ECS_PrintComponent (const sv_ecs_component_t *component, uint32_t
 	{
 		float value[3] = {0, 0, 0};
 		memcpy (value, words, (*field == 'v' ? 3 : 1) * sizeof (float));
-		if (*field == 'v')
+		if (*field == 's')
+			used += (size_t)q_snprintf (line + used, sizeof (line) - used, " \"%.200s\"", SV_ECS_String (*words));
+		else if (*field == 'v')
 			used += (size_t)q_snprintf (line + used, sizeof (line) - used, " '%g %g %g'", value[0], value[1], value[2]);
 		else if (*field == 'e')
 			used += (size_t)q_snprintf (line + used, sizeof (line) - used, " entity %u", *words / (uint32_t)sv.qcvm.edict_size);
@@ -717,12 +889,19 @@ static void SV_ECS_Components_f (void)
 		Con_Printf ("ECS entity %u: %d components\n", slot, count);
 		return;
 	}
-	Con_Printf ("ECS components: %d declared by game code, %d of the engine's\n", sv_ecs.num_components, sv_ecs.num_natives);
+	Con_Printf ("ECS components: %d declared by game code, %d node components, %d of the engine's\n", SV_ECS_GameComponents (),
+		sv_ecs.num_components - SV_ECS_GameComponents (), sv_ecs.num_natives);
 	for (int i = 0; i < sv_ecs.num_components; ++i)
 	{
 		const sv_ecs_component_t *component = &sv_ecs.components[i];
-		Con_Printf ("ECS component %s: fields=\"%s\" words=%u entities=%u\n", component->name, component->layout, component->words,
-			current ? ECS_Count (sv.qcvm.ecs_world, ECS_MASK (component->id)) : 0);
+		char					  names[SV_ECS_FIELDS_MAX * SV_ECS_NAME_MAX] = "";
+		for (int j = 0; j < SV_ECS_FIELDS_MAX && component->fields[j][0]; ++j)
+		{
+			q_strlcat (names, j ? " " : "", sizeof (names));
+			q_strlcat (names, component->fields[j], sizeof (names));
+		}
+		Con_Printf ("ECS component %s: fields=\"%s\" words=%u entities=%u%s names=\"%s\"\n", component->name, component->layout, component->words,
+			current ? ECS_Count (sv.qcvm.ecs_world, ECS_MASK (component->id)) : 0, component->engine ? " node" : "", names);
 	}
 	for (int i = 0; i < sv_ecs.num_natives; ++i)
 		if (sv_ecs.natives[i].world == SV_ECS_World ())

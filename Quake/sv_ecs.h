@@ -11,7 +11,7 @@
 #define SV_ECS_MAX_SYSTEMS	 64
 #define SV_ECS_MAX_NATIVE	 16
 #define SV_ECS_QUERY_MAX	 8 /* components a system may ask for, and as many it may refuse */
-#define SV_ECS_MAX_COMPONENTS 32 /* components game code may declare */
+#define SV_ECS_MAX_COMPONENTS 32 /* components game code may declare, besides the engine's node components */
 #define SV_ECS_FIELDS_MAX	 32 /* fields in one of them */
 
 void SV_ECS_Init (void);
@@ -40,6 +40,21 @@ double SV_ECS_LastTickTime (void);
  * order: one for a float or an entity, three for a vector. */
 qboolean SV_ECS_ScriptComponent (const char *name, const char *layout, ecs_component_t *id);
 
+/* The engine's node components (node_components.h) are declared as game code's are, after game code has said what
+ * it has, and are kept, saved and listed with them; game code may declare them too, with the same layout, to have
+ * their numbers. which is a NODE_COMP_ number; id is the component's number in the server's world. */
+qboolean SV_ECS_NodeComponent (int which, ecs_component_t *id);
+/* A declared component (game code's or a node component), by its name: its layout and its fields' names (empty
+ * strings when game code did not name them). False for no such component. */
+qboolean SV_ECS_Describe (const char *name, const char **layout, const char *fields[SV_ECS_FIELDS_MAX]);
+/* Gives an entity, by its number, a declared component, if it has not got it, with its fields zero. Its words, or
+ * NULL for no such component or an entity not in use. */
+uint32_t *SV_ECS_Give (uint32_t slot, const char *name);
+/* The bit of a component, declared or the engine's own, in the server's world now; zero for none of that name. */
+uint64_t SV_ECS_Mask (const char *name);
+/* A string with this text for a string field, as one read from a file is: it lasts as long as the level. */
+int SV_ECS_NewString (const char *text);
+
 /* Components game code has declared keep their data in the ECS world, which
  * a load builds anew. A saved game carries the data as lines of text: write
  * is given each line, with its newline; a load clears what an earlier one
@@ -64,7 +79,7 @@ void PF_persist_component (void);
 void PF_ecs_add (void);
 void PF_ecs_remove (void);
 void PF_ecs_has (void);
-void PF_ecs_get (void);	  /* one word: a float or an entity */
+void PF_ecs_get (void);	  /* one word: a float, an entity or a string */
 void PF_ecs_set (void);
 void PF_ecs_get_v (void); /* three words: a vector */
 void PF_ecs_set_v (void);
