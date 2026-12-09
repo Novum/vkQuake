@@ -1,0 +1,15 @@
+{
+"version": 2,
+"nodes": [
+{"id": 1, "name": "hinged door", "parent": 0, "components": [
+  {"type": "Transform", "origin": [256, 128, 48], "angles": [0, 0, 0], "scale": 1},
+  {"type": "Interactable", "kind": "grab", "prompt": "Open", "strength": 1},
+  {"type": "PhysicsJoint", "joint": "revolute", "axis": [0, 0, 1], "anchor": [0, 0, 0],
+   "limits": [-100, 0], "enableLimit": true, "mass": 40, "damping": 1},
+  {"type": "Model", "path": "progs/door.mdl", "mins": [0, -4, -48], "maxs": [56, 4, 48]}
+]},
+{"id": 2, "name": "door frame", "parent": 1, "components": [
+  {"type": "Geometry", "ref": "worldspawn"}
+]}
+]
+}
