@@ -17,6 +17,8 @@
 #define MKDIR(p) mkdir((p), 0755)
 #endif
 
+#include "../Quake/node_components.h"
+
 #define PATH_CAP 4096
 #define TOKEN_CAP 4096
 
@@ -93,11 +95,14 @@ static int is_ident(const char *s) {if(!isalpha((unsigned char)*s)&&*s!='_')retu
 typedef struct { const char *name,*with[QUERY_CAP],*without[QUERY_CAP]; int nwith,nwithout; } system_t;
 static system_t systems[SYSTEM_CAP]; static int system_count;
 /* A component: its name, and for each field a name and whether it is a
- * float (f), a vector (v) or an entity (e). */
+ * float (f), a vector (v), an entity (e) or a string (s). One of the
+ * engine's node components (node_components.h) is known without being
+ * declared, and is in the list once the script names it. */
 #define COMPONENT_CAP 32
 #define FIELD_CAP 32
-typedef struct { const char *name,*fields[FIELD_CAP]; char layout[FIELD_CAP+1]; int nfields,kept; } component_t;
-static component_t components[COMPONENT_CAP]; static int component_count;
+typedef struct { const char *name,*fields[FIELD_CAP]; char layout[FIELD_CAP+1]; int nfields,kept,engine; } component_t;
+static component_t components[COMPONENT_CAP+NODE_COMP_COUNT]; static int component_count;
+static char engine_names[NODE_COMP_COUNT][FIELD_CAP*32];
 static const component_t *find_component(const char *name) {
     for(int k=0;k<component_count;k++) if(!strcmp(components[k].name,name)) return &components[k];
     return NULL;
@@ -116,15 +121,34 @@ static int find_field(const component_t *c,const char *name,int *word,char *kind
 }
 /* component NAME { float a; vector b; entity c; }  becomes a global that
  * holds the component's number once the engine has been told of it. */
+static int engine_count(void) {int n=0;for(int k=0;k<component_count;k++)n+=components[k].engine;return n;}
+/* The engine's node components a script names, anywhere, known before the
+ * script's own are read: each is a global declared before the script's code,
+ * given its number as the game code is loaded. */
+static void add_engine_components(tokens_t *t,FILE *out) {
+    for(int d=0;d<NODE_COMP_COUNT;d++) {
+        const node_component_def_t *def=&node_component_defs[d];int used=0;
+        for(size_t i=0;i<t->count&&!used;i++) used=!strcmp(t->items[i].text,def->name);
+        if(!used) continue;
+        component_t c={0};c.name=def->name;c.engine=1;
+        snprintf(engine_names[d],sizeof(engine_names[d]),"%s",def->fields);
+        snprintf(c.layout,sizeof(c.layout),"%s",def->layout);
+        for(char *p=strtok(engine_names[d]," ");p&&c.nfields<FIELD_CAP;p=strtok(NULL," ")) c.fields[c.nfields++]=p;
+        components[component_count++]=c;
+        fprintf(out,"float %s;\n",c.name);
+    }
+}
 static int emit_component(tokens_t *t,size_t *index,FILE *out,int kept) {
     size_t i=*index;int line=t->items[i].line;component_t c={0};c.kept=kept;
-    if(component_count==COMPONENT_CAP) {error_at(line,"too many components");return 0;}
+    if(component_count-engine_count()==COMPONENT_CAP) {error_at(line,"too many components");return 0;}
     if(i+2>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,"{")) {error_at(line,"expected: component Name { fields }");return 0;}
     c.name=t->items[i+1].text;i+=3;
-    if(find_component(c.name)) {error_at(line,"two components have the same name");return 0;}
+    const component_t *known=find_component(c.name);
+    if(known&&known->engine) {error_at(line,"that is one of the engine's node components: use it without declaring it");return 0;}
+    if(known) {error_at(line,"two components have the same name");return 0;}
     while(i<t->count&&strcmp(t->items[i].text,"}")) {
-        const char *type=t->items[i].text;char kind=!strcmp(type,"float")||!strcmp(type,"bool")?'f':!strcmp(type,"vector")?'v':!strcmp(type,"entity")?'e':0;
-        if(!kind) {error_at(t->items[i].line,"a component's fields are float, bool, vector or entity");return 0;}
+        const char *type=t->items[i].text;char kind=!strcmp(type,"float")||!strcmp(type,"bool")?'f':!strcmp(type,"vector")?'v':!strcmp(type,"entity")?'e':!strcmp(type,"string")?'s':0;
+        if(!kind) {error_at(t->items[i].line,"a component's fields are float, bool, vector, entity or string");return 0;}
         if(i+2>=t->count||!is_ident(t->items[i+1].text)||strcmp(t->items[i+2].text,";")) {error_at(t->items[i].line,"expected: type name; in a component");return 0;}
         if(c.nfields==FIELD_CAP) {error_at(t->items[i].line,"a component may have at most 32 fields");return 0;}
         int word;char other;
@@ -264,8 +288,11 @@ static void emit_registration(FILE *out) {
     /* Each variable is what it was when the last level was left, or what it was declared as. */
     for(int k=0;k<persist_count;k++) fprintf(out,"%s = persist_get_%c ( \"%s\" , %s ) ; ",persists[k].name,persists[k].kind,persists[k].name,persists[k].name);
     /* Components first: a system may ask for one. */
-    for(int k=0;k<component_count;k++) {
-        fprintf(out,"%s = ecs_component ( \"%s\" , \"%s\" ) ; ",components[k].name,components[k].name,components[k].layout);
+    for(int pass=0;pass<2;pass++) for(int k=0;k<component_count;k++) {
+        if(components[k].engine!=pass) continue;
+        fprintf(out,"%s = ecs_component ( \"%s\" , \"%s\" , \"",components[k].name,components[k].name,components[k].layout);
+        for(int f=0;f<components[k].nfields;f++) fprintf(out,"%s%s",f?" ":"",components[k].fields[f]);
+        fprintf(out,"\" ) ; ");
         if(components[k].kept) fprintf(out,"persist_component ( %s ) ; ",components[k].name);
     }
     for(int k=0;k<system_count;k++) {
@@ -283,12 +310,13 @@ static int emit(tokens_t *t,FILE *out) {
     int closing=0,paren=0; /* an assignment to a component's field being written, and the parentheses open inside it */
     fprintf(out,"/* Generated by QuiverScript; semantic checks are performed by FTEQCC. */\nfloat(float x) sin = #60;\nfloat(float x) sqrt = #62;\n"
         "void(string name, void(entity e, float t) fn, string with, string without) ecs_system = #0;\n"
-        "float(string name, string layout) ecs_component = #0;\n"
+        "float(string name, string layout, string fields) ecs_component = #0;\n"
         "void(entity e, float component) ecs_add = #0;\nvoid(entity e, float component) ecs_remove = #0;\nfloat(entity e, float component) ecs_has = #0;\n"
         "float(entity e, float component, float word) ecs_get_f = #0;\nentity(entity e, float component, float word) ecs_get_e = #0;\n"
         "vector(entity e, float component, float word) ecs_get_v = #0;\n"
         "void(entity e, float component, float word, float value) ecs_set_f = #0;\nvoid(entity e, float component, float word, entity value) ecs_set_e = #0;\n"
         "void(entity e, float component, float word, vector value) ecs_set_v = #0;\n"
+        "string(entity e, float component, float word) ecs_get_s = #0;\nvoid(entity e, float component, float word, string value) ecs_set_s = #0;\n"
         "float(entity player, entity with, string file, string node) dialogue_start = #0;\nfloat(entity player) dialogue_active = #0;\n"
         "void(entity player) dialogue_end = #0;\nfloat(string name) story_get = #0;\nvoid(string name, float value) story_set = #0;\n"
         "float(string name, float otherwise) persist_get_f = #0;\nvector(string name, vector otherwise) persist_get_v = #0;\n"
@@ -304,6 +332,7 @@ static int emit(tokens_t *t,FILE *out) {
         "float(entity e, string name) animgraph_get = #0;\nstring(entity e, string machine) animgraph_state = #0;\n"
         "vector(entity e) animgraph_rootmotion = #0;\n");
     if (!source_name || strpbrk(source_name, "()\r\n")) { error_at(1,"source filename contains unsupported characters"); return 0; }
+    add_engine_components(t,out);
     fprintf(out,"#pragma file(%s)\n#pragma line(1)\n",source_name);
     while(i<t->count) {
         const char *s=t->items[i].text;int line=t->items[i].line;

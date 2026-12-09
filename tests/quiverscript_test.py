@@ -29,6 +29,12 @@ with tempfile.TemporaryDirectory(prefix='quiverscript-test-') as tmp:
     assert 'void ( entity target , float tick_time ) ripple = {' in generated
     assert 'void ( ) quiver_ecs_register = { ecs_system ( "ripple" , ripple , "RippleMarker" , "" ) ; };' in generated
     assert 'setorigin' in generated and 'sqrt' in generated and 'sin' in generated
+    # The node components' example, beside the ripple: a script that names the engine's components without declaring them.
+    result = build(fixture.parent / 'node_components.qs')
+    assert result.returncode == 0, result.stdout
+    generated = (game / 'quiverscript/generated.qc').read_text()
+    assert 'NodeJoint = ecs_component ( "NodeJoint" , "fvvfffff" , "joint axis anchor lower upper limited mass damping" ) ;' in generated
+    assert 'ecs_system ( "creak" , creak , "NodeInteractable NodeJoint NodeBody NodeTransform" , "" ) ;' in generated
 
     def transpile(text):
         source = root / 'case.qs'
@@ -118,17 +124,19 @@ system spin(entity e, float t) with Spin without Tag {
             'if ( ecs_get_e ( e , Spin , 4 ) == e ) { ecs_set_v ( other , Spin , 1 , ecs_get_v ( other , Spin , 1 ) * ( 2 ) ) ; }',
             'vector v = ecs_get_v ( e , Spin , 1 ) ;',
             # Components are declared to the engine before the systems that ask for them.
-            'void ( ) quiver_ecs_register = { Spin = ecs_component ( "Spin" , "fvef" ) ; Tag = ecs_component ( "Tag" , "" ) ; '
+            # with the names of their fields, by which a map's node document gives an entity one.
+            'void ( ) quiver_ecs_register = { Spin = ecs_component ( "Spin" , "fvef" , "turns axis partner on" ) ; Tag = ecs_component ( "Tag" , "" , "" ) ; '
             'ecs_system ( "spin" , spin , "Spin" , "Tag" ) ; };',
     ):
         assert expected in body, (expected, body)
     # A script with only components still registers them.
     code, output, qc = transpile('component Lone { float x; }\n')
-    assert code == 0 and 'quiver_ecs_register = { Lone = ecs_component ( "Lone" , "f" ) ; };' in qc
+    assert code == 0 and 'quiver_ecs_register = { Lone = ecs_component ( "Lone" , "f" , "x" ) ; };' in qc
     for text, message, line in (
             ('component { float x; }', 'expected: component Name { fields }', 1),
             ('component A;', 'expected: component Name { fields }', 1),
-            ('component A { string s; }', 'fields are float, bool, vector or entity', 1),
+            ('component A { int s; }', 'fields are float, bool, vector, entity or string', 1),
+            ('component NodeJoint { float joint; }', "one of the engine's node components", 1),
             ('component A {\n float x\n}', 'expected: type name; in a component', 2),
             ('component A { float x, y; }', 'expected: type name; in a component', 1),
             ('component A { float x; float x; }', 'same name', 1),
@@ -153,6 +161,31 @@ system spin(entity e, float t) with Spin without Tag {
     assert code == 0 and qc.count('ecs_component (') == 32, output
     code, output, qc = transpile(''.join(f'component C{i} {{ }}\n' for i in range(33)))
     assert code != 0 and 'too many components' in output and 'case.qs:33:' in output, output
+    # A string field is a word holding the string, as an entity's string field does.
+    code, output, qc = transpile('component Sign { string text; float lit; }\nvoid f(entity e) { e->Sign.text = "open"; e.netname = e->Sign.text; }')
+    body = ' '.join(qc.split()) if qc else ''
+    assert code == 0 and 'Sign = ecs_component ( "Sign" , "sf" , "text lit" ) ;' in body and \
+        'ecs_set_s ( e , Sign , 0 , "open" ) ; e . netname = ecs_get_s ( e , Sign , 0 ) ;' in body, output + body
+    # The engine's node components are known by name without being declared: a global for each one the script
+    # names, declared to the engine after the script's own, with the fields the engine has.
+    code, output, qc = transpile('component Mine { float x; }\n'
+                                 'system s(entity e) with NodeInteractable, NodeJoint without Mine { e.health = e->NodeJoint.axis_z; '
+                                 'e.netname = e->NodeInteractable.prompt; if (ecs_has(e, NodeBody)) { e->NodeJoint.mass = 2; } }')
+    body = ' '.join(qc.split()) if qc else ''
+    head = qc.split('#pragma line(1)', 1)[0] if qc else ''
+    assert code == 0 and 'float NodeInteractable;' in head and 'float NodeJoint;' in head and 'float NodeBody;' in head and \
+        'NodeModel' not in qc, output + head
+    for expected in ('e . health = ecs_get_f ( e , NodeJoint , 3 ) ;', 'e . netname = ecs_get_s ( e , NodeInteractable , 1 ) ;',
+                     'ecs_set_f ( e , NodeJoint , 10 , 2 ) ;',
+                     'quiver_ecs_register = { Mine = ecs_component ( "Mine" , "f" , "x" ) ; '
+                     'NodeInteractable = ecs_component ( "NodeInteractable" , "ssf" , "kind prompt strength" ) ; '
+                     'NodeJoint = ecs_component ( "NodeJoint" , "fvvfffff" , "joint axis anchor lower upper limited mass damping" ) ; '
+                     'NodeBody = ecs_component ( "NodeBody" , "ffvvvv" , "body state pivot axis mins maxs" ) ; '
+                     'ecs_system ( "s" , s , "NodeInteractable NodeJoint" , "Mine" ) ; };'):
+        assert expected in body, (expected, body)
+    # They are not among the 32 a script may declare.
+    code, output, qc = transpile(''.join(f'component C{i} {{ }}\n' for i in range(32)) + 'system s(entity e) with NodeTransform, NodeModel { }\n')
+    assert code == 0 and qc.count('ecs_component (') == 34, output
     # Parentheses inside the value assigned do not end it early.
     code, output, qc = transpile('component A { float x; vector v; }\nvoid f(entity e) { e->A.x = (1 + (2 * e->A.x)) * 3; e->A.v_x = 4; }')
     assert code == 0 and 'ecs_set_f ( e , A , 0 , ( 1 + ( 2 * ecs_get_f ( e , A , 0 ) ) ) * 3 ) ; ecs_set_f ( e , A , 1 , 4 ) ;' in ' '.join(qc.split()), qc
@@ -219,7 +252,7 @@ void next() { day += 1; told = true; from = "there"; }
             'persist_put_f ( "told" , told ) ; };',
             'void ( ) quiver_ecs_register = { day = persist_get_f ( "day" , day ) ; from = persist_get_s ( "from" , from ) ; '
             'spot = persist_get_v ( "spot" , spot ) ; told = persist_get_f ( "told" , told ) ; '
-            'Purse = ecs_component ( "Purse" , "fe" ) ; persist_component ( Purse ) ; Hat = ecs_component ( "Hat" , "" ) ; };'):
+            'Purse = ecs_component ( "Purse" , "fe" , "coins friend" ) ; persist_component ( Purse ) ; Hat = ecs_component ( "Hat" , "" , "" ) ; };'):
         assert expected in body, (expected, body)
     assert 'void(float component) persist_component = #0;' in qc and 'string(string name, string otherwise) persist_get_s = #0;' in qc
     # Nothing is written for a script that keeps nothing.
