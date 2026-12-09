@@ -564,6 +564,7 @@ srcs = [
     'Quake/editor_node_markers.c',
     'Quake/sv_node_loader.c',
     'Quake/sv_node_loader_hook.c',
+    'Quake/sv_node_source.c',
     'Quake/editor_node_inspector.c',
     'Quake/ui_control.c',
     'Quake/ui_font.c',
@@ -1249,6 +1250,9 @@ editor_node_markers_test = executable('editor_node_markers_test', ['tests/editor
     'Quake/editor_node_inspector.c', 'Quake/editor_node.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Node markers in the editor\'s views', editor_node_markers_test)
+sv_node_source_test = executable('sv_node_source_test', ['tests/sv_node_source_test.c', 'Quake/sv_node_source.c'],
+    include_directories : 'Quake', override_options : ['b_ndebug=false'])
+test('Where a starting map\'s nodes come from', sv_node_source_test)
 phys_box3d_ragdoll_test = executable('phys_box3d_ragdoll_test', ['tests/phys_box3d_ragdoll_test.c', 'Quake/phys_box3d_ragdoll.c', 'Quake/phys_box3d.c',
     'Quake/box_world.c', 'Quake/phys_ragdoll.c', 'Quake/phys_body.c'],
     include_directories : 'Quake', dependencies : [box3d_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])

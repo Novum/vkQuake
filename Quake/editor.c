@@ -14,6 +14,7 @@
 #include "static_models_engine.h"
 #include "editor_node_ui.h"
 #include "editor_node_inspector.h"
+#include "sv_node_source.h"
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
@@ -1398,6 +1399,7 @@ static qboolean Editor_Save (const char *name, qboolean overwrite)
 static void Editor_Enter (void)
 {
 	editor.playtesting = false;
+	SvNodeSource_ClearOverride (); /* back in the editor, nothing keeps the playtest's nodes */
 	Key_ClearStates ();
 	key_dest = key_game;
 	key_lines[edit_line][1] = 0;
@@ -1593,6 +1595,14 @@ static const char *Editor_AppendGameDirectories (const char *names, char *storag
 	}
 	return NULL;
 }
+/* The editor's nodes as the playtest should see them: the document in memory,
+ * saved or not. NULL if there are none. Free the result. */
+static char *Editor_PlaytestNodes (size_t *size)
+{
+	char *data = NULL;
+	if (!EditorNodeUI_Document ()->num_nodes || !EditorNodeUI_GetText (&data, size)) return NULL;
+	return data;
+}
 static qboolean Editor_LaunchScriptPlaytest (void)
 {
 	char self[MAX_OSPATH], maps[MAX_OSPATH], destination[MAX_OSPATH], error[256] = "";
@@ -1603,6 +1613,17 @@ static qboolean Editor_LaunchScriptPlaytest (void)
 	Sys_mkdir (maps);
 	if (!Editor_CopyFile (editor.bsp_path, destination))
 	{ Editor_Status ("Could not copy the map into the script package"); return false; }
+	/* The playtest is another process, so the nodes go beside the map in its
+	 * package, where its server looks for them. */
+	size_t node_size = 0; char *nodes = Editor_PlaytestNodes (&node_size);
+	if (nodes)
+	{
+		char node_path[MAX_OSPATH];
+		if (q_snprintf (node_path, sizeof (node_path), "%s/%s.nodes.json", maps, editor.build_name) >= (int)sizeof (node_path) ||
+			!Editor_WriteChecked (node_path, nodes, node_size, false))
+			Con_Printf ("The playtest will not have the map's nodes: could not write them to its package\n");
+		free (nodes);
+	}
 	const char *args[MAX_NUM_ARGVS + 1]; size_t argc = 0; char original_games[1024];
 	args[argc++] = self; args[argc++] = "-basedir"; args[argc++] = com_basedir;
 	args[argc++] = "-userdir"; args[argc++] = host_parms->userdir;
@@ -1628,6 +1649,11 @@ static void Editor_LaunchPlaytest (void)
 	if (!Editor_PlaytestOutputExists ()) { Editor_Status ("Compiled BSP is missing or incomplete"); return; }
 	if (*editor.script_path) { Editor_LaunchScriptPlaytest (); return; }
 	char command[128]; q_snprintf (command, sizeof (command), "map %s\n", editor.build_name);
+	/* The server has no file for the temporary name: it takes the nodes from
+	 * memory (sv_node_source.h) when that map starts. */
+	size_t node_size = 0; char *nodes = Editor_PlaytestNodes (&node_size);
+	if (!SvNodeSource_SetOverride (editor.build_name, nodes, node_size)) Con_Printf ("The playtest will not have the map's nodes: out of memory\n");
+	free (nodes);
 	editor.playtesting = true;
 	EditorUI_SetActive (false); Cbuf_AddText (command); Editor_Status ("Starting playtest; press F9 to resume editing");
 }

@@ -16,8 +16,15 @@ and a PhysicsJoint) live in `maps/<mapname>.nodes.json`. The format is below.
 | `EditorUI_Draw`, `Editor3D_Draw` (`editor_ui.c`) | draw the node markers in the 2D and 3D views; the mouse handlers pick them |
 | `EditorUI_Draw` (`editor_ui.c`) | draws the node panel (the nodes, and the selected one's components) over the bottom left of the scene |
 
-A playtest (`editor_play`) builds the map under a temporary name, so it does
-not see the nodes: save the map and `map <name>` it to try them.
+A playtest (`editor_play`) builds the map under a temporary name
+(`__quiver_editor_…`) that has no `.nodes.json`. It sees the nodes in the
+editor's memory, saved or not: `Editor_LaunchPlaytest` hands them to
+`SvNodeSource_SetOverride` (`sv_node_source.c`), and `SV_NodeLoader_TryLoadMap`
+uses that text when the starting map's name is the temporary one. The override
+is kept for that name (so `restart` in the playtest sees it), and dropped when
+any other map starts or the editor is returned to. A normal `map <name>` reads
+its file as ever. A scripted playtest is another process, so its nodes are
+written beside its copy of the map in its package instead.
 
 ## In the editor
 
