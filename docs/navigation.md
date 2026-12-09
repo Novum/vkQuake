@@ -16,6 +16,9 @@ A path moves nothing. What follows it decides how.
 The `nav_*` modules have no engine dependencies. The server builds a map's
 floors with them and moves entities that game code marks as agents; see
 [In the game](#in-the-game) and the [showcase level](#the-showcase-level).
+A map made in the editor's sectors also has its rooms and the openings
+between them made into Areas and Portals; see
+[Rooms from the map editor](#rooms-from-the-map-editor-quakenav_sectorsh).
 
 ## The graph (`Quake/nav_graph.h`)
 
@@ -36,6 +39,14 @@ the same paths.
   is a teleporter.
 - Polygons, adjacencies and Portals each have an `enabled` flag: a door closes
   by clearing one.
+- A finished graph is changed through `NavGraph_SetPolygonEnabled`,
+  `NavGraph_SetAdjacencyEnabled` and `NavGraph_SetPortalEnabled`. Each Area
+  counts the changes made in it (`revision`), which is what a
+  [Portal-pair cache](#the-portal-pair-cache) checks its entries against. A
+  change written straight into the arrays (a flag, an Area's or a polygon's
+  masks) is counted with `NavGraph_Changed`; without it a cache keeps ways
+  the change made wrong. Every finished graph has a `generation` of its own,
+  so a graph rebuilt in the same place is still a new one.
 
 Areas, polygons and Portals carry two masks of up to 256 bits each: semantics
 (what the element is) and required capabilities (what crossing it takes).
@@ -84,10 +95,44 @@ A `nav_search_t` and a `nav_path_t` own their memory and reuse it: after the
 first few calls a search allocates nothing.
 
 What is not ported from Areafinder: asynchronous requests and their scheduler,
-copy-on-write snapshots, the cache of costs between pairs of Portals, 128-bit
-stable identities, Area frames and Portal transforms, and the alternative
-search strategies. The Portal-pair cache is the one that matters for speed:
-without it every node settled between Areas searches inside its Area again.
+copy-on-write snapshots, 128-bit stable identities, Area frames and Portal
+transforms, and the alternative search strategies.
+
+## The Portal-pair cache
+
+Without it every node settled between Areas searches inside its Area again,
+for every Portal it may leave by, on every request. Areafinder keeps those
+searches, and so does `NavSearch_FindPathCached` given a `nav_cache_t`
+(`NavSearch_FindPath` is the same with none):
+
+- **What is kept.** Per Area, keyed by the Portal side come in by, the
+  Portal side gone out by and the policy: the exact cost of the way across
+  and its corridor, or that there is none. A way from a start or to a goal
+  is not kept: those points are the request's own. Building the path at the
+  end reads the same entries, so a kept corridor is steered along without
+  being searched for again.
+- **When it is forgotten.** An entry holds while its Area's revision does: a
+  polygon or adjacency enabled or disabled, or `NavGraph_Changed`, forgets
+  that Area's entries and no other's. A Portal costs nothing inside either
+  Area it joins, so opening or shutting one forgets nothing; the search
+  between Areas simply does or does not take it. A graph finished anew (a
+  rebuild, even at the same address) forgets everything.
+- **Policies** are told apart by what they hold, not where they are: the
+  capabilities, predicates and rules the graph can see, compared whole (a
+  hash finds the candidate, a byte comparison decides). A policy changed in
+  place is a new one; changed back, it finds its old entries. The cache
+  knows 16 policies at once, and the one used longest ago makes way.
+- **Size.** Each Area keeps at most `capacity` entries
+  (`NAV_CACHE_CAPACITY`, 256, is Areafinder's default) and when full forgets
+  the one used longest ago. A capacity of 0 keeps nothing.
+
+With a cache, a small one or none, a search returns the same path to the
+bit: `tests/nav_cache_test.c` holds the three to that on random worlds of
+Areas, Portals, teleporters and policies while doors and floors change
+between requests, and holds their costs to a search between Areas built on
+the plain exhaustive local search. A cache serves one graph at a time and
+one thread, like a `nav_search_t`. `NavCache_Stats` counts hits, misses,
+entries kept and evicted, and what was forgotten.
 
 ## Generated floors (`Quake/nav_tile.h`)
 
@@ -153,6 +198,34 @@ half of that edge out from the corner.
 
 `NavWorld_Stamp` and `NavWorld_Update` block floors under obstacles and remake
 the graph.
+
+## Rooms from the map editor (`Quake/nav_sectors.h`)
+
+The editor's sector documents (`QSECTOR 1`, `Quake/editor_sector.h`) are
+Areafinder's model already: rooms drawn by an author, and the openings
+between them linked face to face. `NavSectors_Build` adds them to an
+unfinished graph:
+
+- **Rooms are Areas.** Each world sector with a floor is one Area, in sector
+  order. A prop is no room.
+- **Floors are polygons.** A face of a room whose outside faces down (the
+  upward part of its unit normal, seen from inside, at least
+  `walkable_slope`, 0.7) is a floor. A convex face of up to 16 corners is one
+  polygon; any other is the editor's triangles of it. `NavGraph_Finish` then
+  joins the floors of a room that share an edge, so a room merged from two
+  keeps both floors, joined.
+- **Openings are Portals.** The faces of two rooms linked to each other, in
+  one plane and touching, are one opening, however many pieces cutting it
+  made. An opening in a wall at least `agent_height` tall becomes a two-way
+  Portal of no cost along each level edge at its foot, between the floor of
+  each room that meets that edge, and is as wide as both floors there. A
+  sill may stand up to `agent_step` above a floor, so a step up into a
+  passage is a way; a window is not. An opening in a floor or a ceiling is a
+  drop or a climb, not a walk, and gets no Portal; a room all opening
+  underfoot has no floor and no Area.
+
+The stats say how many rooms, Areas, floors, polygons, openings and Portals
+there were, and how many openings stayed closed.
 
 ## Agents among each other
 
@@ -235,6 +308,16 @@ comes from `sv_nav_radius` (16), `sv_nav_height` (56) and `sv_nav_step` (18),
 read when the floors are built. `nav_stats` prints what was built, how many
 agents there are in each state, and what the last tick cost; `nav_build`
 builds the floors again.
+
+When the floors are built, the server also reads the map's source,
+`maps/<name>.map`. When the editor made it, it is a sector document, and its
+rooms and openings become a graph of their own beside the floors, with the
+doorway height and step of `sv_nav_height` and `sv_nav_step`. A map made
+otherwise has no rooms and loses nothing. `nav_route x y z [x y z]` finds the
+way through the rooms from the player's feet, or from the first point, to the
+last, through a Portal-pair cache kept for the map, and prints each room, the
+Portal it leaves by and what the cache saved; `nav_stats` counts the rooms
+too.
 
 ## The showcase level
 
@@ -357,4 +440,16 @@ which the crowd is 1.5 to 2.1 ms. Without the crowd the level took about
   would be gone after there, and never reached.
 - **The hall floor under a hollow shape is floor too**: an island no route
   leads to. An agent put there reports no route.
-- Sectors and their portals from the map editor are not yet Areas and Portals.
+- **Agents walk the floors, not the rooms.** The rooms made of the editor's
+  sectors are found through by `nav_route` and by code that calls
+  `NavSearch_FindPathCached` on them; `NavWorld_Step` does not yet take an
+  agent through the rooms first and its floors after.
+- **A room's floor is its sector's floor faces as drawn.** Props are not cut
+  out of it, and stairs drawn inside one sector are risers between floors
+  that are not joined. The generated floors know both.
+- **No way up or down between rooms.** An opening in a floor or ceiling has
+  no Portal, so stacked rooms are joined only by a doorway in a wall.
+- **An opening's height is that of all its pieces together**: a window and a
+  doorway cut side by side in one wall, touching, count as one opening as tall
+  as the taller. The window's sill still stands above the floor and makes no
+  Portal.

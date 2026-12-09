@@ -602,6 +602,7 @@ srcs = [
     'Quake/nav_build.c',
     'Quake/nav_world.c',
     'Quake/nav_crowd.c',
+    'Quake/nav_sectors.c',
     'Quake/blood_sim.c',
     'Quake/volume_sim.c',
     'Quake/volume_clouds.c',
@@ -1196,6 +1197,14 @@ test('Navigation world, steps and stamps', nav_world_test)
 nav_crowd_test = executable('nav_crowd_test', ['tests/nav_crowd_test.c', 'Quake/nav_crowd.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Navigation agents making room for each other', nav_crowd_test)
+nav_cache_test = executable('nav_cache_test', ['tests/nav_cache_test.c', 'Quake/nav_graph.c', 'Quake/nav_search.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation Portal-pair cache', nav_cache_test)
+nav_sectors_test = executable('nav_sectors_test',
+    ['tests/nav_sectors_test.c', 'Quake/nav_sectors.c', 'Quake/nav_graph.c', 'Quake/nav_search.c', 'Quake/editor_sector_portal.c',
+     'Quake/editor_sector.c', 'Quake/editor_map.c'],
+    include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
+test('Navigation from the editor\'s rooms', nav_sectors_test)
 blood_sim_test = executable('blood_sim_test', ['tests/blood_sim_test.c', 'Quake/blood_sim.c'],
     include_directories : 'Quake', dependencies : cc.find_library('m', required : false), override_options : ['b_ndebug=false'])
 test('Blood as drops', blood_sim_test)

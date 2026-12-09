@@ -4,6 +4,8 @@
 #include "sv_nav.h"
 #include "nav_world.h"
 #include "nav_crowd.h"
+#include "nav_search.h"
+#include "nav_sectors.h"
 #include "static_models.h"
 
 /* An agent the size of the player, in the units the floors are built in. */
@@ -52,6 +54,14 @@ static struct
 	nav_move_t	   *moves;
 	sv_nav_agent_t *listed;
 	uint32_t		capacity;
+	/* The rooms of a map made in the editor's sectors, and the openings
+	 * between them: Areas and Portals over the floors (nav_sectors.h). */
+	nav_graph_t		   rooms;
+	nav_sector_stats_t rooms_stats;
+	qboolean		   have_rooms;
+	nav_search_t	  *search;
+	nav_cache_t		  *cache;
+	nav_path_t		   path;
 } sv_nav;
 
 static double SV_Nav_Now (void)
@@ -66,6 +76,10 @@ void SV_Nav_Reset (void)
 	free (sv_nav.bodies);
 	free (sv_nav.moves);
 	free (sv_nav.listed);
+	NavGraph_Free (&sv_nav.rooms);
+	NavSearch_Destroy (sv_nav.search);
+	NavCache_Destroy (sv_nav.cache);
+	NavPath_Free (&sv_nav.path);
 	memset (&sv_nav, 0, sizeof (sv_nav));
 }
 
@@ -120,6 +134,42 @@ static const float *SV_Nav_FaceVertex (const qmodel_t *model, const msurface_t *
 {
 	const int edge = model->surfedges[face->firstedge + corner];
 	return model->vertexes[edge >= 0 ? model->edges[edge].v[0] : model->edges[-edge].v[1]].position;
+}
+
+/* The rooms of the map, when its source in maps/ is a sector document:
+ * the editor saves one beside the map it builds. A map made otherwise has
+ * none, and loses nothing by it. */
+static void SV_Nav_BuildRooms (void)
+{
+	char path[MAX_OSPATH];
+	if (q_snprintf (path, sizeof (path), "maps/%s.map", sv.name) >= (int)sizeof (path)) return;
+	byte *text = COM_LoadFile (path, NULL);
+	if (!text) return;
+	const size_t length = (size_t)com_filesize;
+	if (EditorSector_IsFormat ((const char *)text, length))
+	{
+		editor_sector_map_t map = {0};
+		char				error[256] = "";
+		const double		start = SV_Nav_Now ();
+		NavGraph_Init (&sv_nav.rooms, 1);
+		nav_sector_config_t config = NavSectors_DefaultConfig ();
+		config.agent_height = sv_nav_height.value;
+		config.agent_step = sv_nav_step.value;
+		if (!EditorSector_Parse (&map, (const char *)text, length, error, sizeof (error)))
+			Con_Printf ("Navigation: could not read the rooms of %s: %s\n", path, error);
+		else if (!NavSectors_Build (&sv_nav.rooms, &map, &config, NULL, &sv_nav.rooms_stats) || !NavGraph_Finish (&sv_nav.rooms, NULL))
+			Con_Printf ("Navigation: could not make the rooms of %s\n", path);
+		else
+		{
+			sv_nav.have_rooms = true;
+			const nav_sector_stats_t *stats = &sv_nav.rooms_stats;
+			Con_Printf ("Navigation: %u rooms made %u Areas of %u polygons, and %u openings %u Portals (%u closed), in %.1f ms\n", stats->rooms, stats->areas,
+				stats->polygons, stats->openings, stats->portals, stats->closed, SV_Nav_Now () - start);
+		}
+		EditorSector_Free (&map);
+		if (!sv_nav.have_rooms) NavGraph_Free (&sv_nav.rooms);
+	}
+	Mem_Free (text);
 }
 
 /* The floors of the map the server is running: the world's faces and the
@@ -194,6 +244,7 @@ static qboolean SV_Nav_Build (void)
 	NavWorld_Stats (sv_nav.world, &stats);
 	Con_Printf ("Navigation: %u triangles (%u of faces, %u of static models) made %u polygons on %u tiles in %.1f ms\n", stats.triangles, faces,
 		stats.triangles - faces, stats.polygons, stats.tiles_with_floors, stats.build_ms + stats.graph_ms);
+	SV_Nav_BuildRooms ();
 	return true;
 }
 
@@ -406,6 +457,102 @@ static void SV_Nav_Stats_f (void)
 		sv_nav.ticks ? sv_nav.total_ms / (double)sv_nav.ticks : 0, (unsigned long long)sv_nav.ticks);
 	Con_Printf ("Navigation: the crowd changed the step of %u agents last tick, in %.3f ms of that; the deepest any stood in another was %.2f\n", sv_nav.aside,
 		sv_nav.crowd_ms, sv_nav.overlap);
+	if (sv_nav.have_rooms)
+	{
+		const nav_sector_stats_t *rooms = &sv_nav.rooms_stats;
+		nav_cache_stats_t		  cache;
+		NavCache_Stats (sv_nav.cache, &cache);
+		Con_Printf ("Navigation: %u rooms, %u Areas, %u polygons, %u Portals through %u of %u openings; Portal-pair cache %llu hits, %llu misses\n",
+			rooms->rooms, rooms->areas, rooms->polygons, rooms->portals, rooms->openings - rooms->closed, rooms->openings, (unsigned long long)cache.hits,
+			(unsigned long long)cache.misses);
+	}
+}
+
+/* The room a point stands in, and the polygon of its floor under it. */
+static uint32_t SV_Nav_Room (const float point[3])
+{
+	for (uint32_t area = 0; area < sv_nav.rooms.area_count; ++area)
+		if (NavGraph_PolygonAt (&sv_nav.rooms, area, point) != NAV_NONE) return area;
+	return NAV_NONE;
+}
+
+/* nav_route x y z [x y z]: the way through the rooms from the player's feet,
+ * or from the first point, to the last; points stand on floors. */
+static void SV_Nav_Route_f (void)
+{
+	if (!sv.active || !sv.qcvm.worldmodel)
+	{
+		Con_Printf ("Navigation: no server is running\n");
+		return;
+	}
+	if (Cmd_Argc () != 4 && Cmd_Argc () != 7)
+	{
+		Con_Printf ("nav_route x y z [x y z]: the way through the rooms from you, or from the first point, to the last\n");
+		return;
+	}
+	if (sv_nav.model != sv.qcvm.worldmodel) SV_Nav_Reset ();
+	if (!sv_nav.world && !sv_nav.failed) SV_Nav_Build ();
+	if (!sv_nav.have_rooms)
+	{
+		Con_Printf ("Navigation: %s has no rooms: its source is not a sector document\n", sv.name);
+		return;
+	}
+	nav_location_t from, to;
+	const int goal = Cmd_Argc () == 7 ? 4 : 1;
+	for (int k = 0; k < 3; ++k)
+		to.position[k] = (float)atof (Cmd_Argv (goal + k));
+	if (goal == 4)
+		for (int k = 0; k < 3; ++k)
+			from.position[k] = (float)atof (Cmd_Argv (1 + k));
+	else
+	{
+		const edict_t *player = svs.clients && svs.clients[0].active ? svs.clients[0].edict : NULL;
+		if (!player)
+		{
+			Con_Printf ("Navigation: no player to go from\n");
+			return;
+		}
+		from.position[0] = player->v.origin[0];
+		from.position[1] = player->v.origin[1];
+		from.position[2] = player->v.origin[2] + player->v.mins[2];
+	}
+	from.area = SV_Nav_Room (from.position);
+	to.area = SV_Nav_Room (to.position);
+	if (from.area == NAV_NONE || to.area == NAV_NONE)
+	{
+		Con_Printf ("Navigation: the %s stands on no room's floor\n", from.area == NAV_NONE ? "start" : "goal");
+		return;
+	}
+	if (!sv_nav.search) sv_nav.search = NavSearch_Create ();
+	if (!sv_nav.cache) sv_nav.cache = NavCache_Create (NAV_CACHE_CAPACITY);
+	nav_policy_t policy;
+	NavPolicy_Init (&policy);
+	const double		start = SV_Nav_Now ();
+	const nav_status_t	status = sv_nav.search ? NavSearch_FindPathCached (sv_nav.search, &sv_nav.rooms, &policy, sv_nav.cache, &from, &to, &sv_nav.path)
+											   : NAV_PATH_FAILED;
+	const double		took = SV_Nav_Now () - start;
+	static const char *const statuses[] = {"found", "the start or goal is on no floor", "no way inside the room", "no way between the rooms", "failed"};
+	if (status != NAV_PATH_FOUND)
+	{
+		Con_Printf ("Navigation: no route: %s\n", statuses[status]);
+		return;
+	}
+	Con_Printf ("Navigation: through %u rooms at a cost of %.1f, %u places to steer for, in %.3f ms\n", sv_nav.path.segment_count, sv_nav.path.cost,
+		sv_nav.path.target_count, took);
+	for (uint32_t i = 0; i < sv_nav.path.segment_count; ++i)
+	{
+		const nav_segment_t *segment = &sv_nav.path.segments[i];
+		Con_Printf ("  Area %u: %u polygons, cost %.1f", segment->area, segment->polygon_count, segment->cost);
+		if (i < sv_nav.path.transition_count)
+		{
+			const nav_transition_t *t = &sv_nav.path.transitions[i];
+			Con_Printf (", then Portal %u at (%.0f %.0f %.0f)", t->portal, t->entry[0], t->entry[1], t->entry[2]);
+		}
+		Con_Printf ("\n");
+	}
+	nav_cache_stats_t cache;
+	NavCache_Stats (sv_nav.cache, &cache);
+	Con_Printf ("Navigation: the Portal-pair cache has had %llu hits and %llu misses\n", (unsigned long long)cache.hits, (unsigned long long)cache.misses);
 }
 
 static void SV_Nav_Build_f (void)
@@ -425,4 +572,5 @@ void SV_Nav_Init (void)
 	Cvar_RegisterVariable (&sv_nav_step);
 	Cmd_AddCommand ("nav_stats", SV_Nav_Stats_f);
 	Cmd_AddCommand ("nav_build", SV_Nav_Build_f);
+	Cmd_AddCommand ("nav_route", SV_Nav_Route_f);
 }
