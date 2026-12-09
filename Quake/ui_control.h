@@ -68,6 +68,8 @@ ui_context_t *UI_Create(const ui_theme_t *theme, const ui_renderer_t *renderer, 
  * outermost dispatch returns, after which the context pointer is invalid. */
 void UI_Destroy(ui_context_t *context);
 ui_control_t *UI_Root(ui_context_t *context);
+/* The context a control belongs to; NULL for NULL or a removed control. */
+ui_context_t *UI_GetContext(const ui_control_t *control);
 ui_control_t *UI_Add(ui_control_t *parent, ui_kind_t kind, const char *text);
 /* Removes the complete subtree. Safe from an event/action callback. */
 void UI_Remove(ui_control_t *control);

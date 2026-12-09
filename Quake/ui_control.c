@@ -216,6 +216,7 @@ void UI_Destroy(ui_context_t *c)
     collect(c);free_tree(c->root);free(c);
 }
 ui_control_t *UI_Root(ui_context_t *c){return c?c->root:NULL;}
+ui_context_t *UI_GetContext(const ui_control_t *n){return n&&!n->dead?n->context:NULL;}
 ui_control_t *UI_Add(ui_control_t *p,ui_kind_t kind,const char *text)
 {
     if(!p||p->dead||p->context->destroy_requested||kind<=UI_ROOT||kind>=UI_KIND_COUNT)return NULL;
@@ -406,8 +407,9 @@ static void measure(ui_control_t *n,unsigned depth)
         if(n->kind!=UI_LABEL){w+=2*n->padding;h+=2*n->padding;}
         if(n->kind==UI_CHECKBOX)w+=line+n->spacing;
         /* A field is not made wider by what is typed in it: a row of fields would grow past its parent. What does not
-         * fit is moved along so that the caret is in sight. */
-        if(n->kind==UI_LINE_EDIT)w=96;
+         * fit is moved along so that the caret is in sight. A field given a minimum width is measured at that, so a row of
+         * them can share a narrow parent. */
+        if(n->kind==UI_LINE_EDIT)w=n->min_width>0?0:96;
     }
     else if(n->kind==UI_MENU_ITEM){
         /* A column for the check mark, the label, then the detail text. */
