@@ -12,6 +12,8 @@
 #include "editor_material_assets.h"
 #include "texture_names.h"
 #include "static_models_engine.h"
+#include "editor_node_ui.h"
+#include "editor_node_inspector.h"
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
@@ -1324,6 +1326,44 @@ static void Editor_NoteRecent (const char *name, qboolean keep)
 	for (int i = 0; i < count; ++i) { if (i) q_strlcat (joined, ";", sizeof (joined)); q_strlcat (joined, names[i], sizeof (joined)); }
 	Cvar_SetQuick (&editor_recent, joined);
 }
+/* The node document (maps/<name>.nodes.json) goes with the map: it is read
+ * when the map is opened and written when the map is saved. A file that
+ * cannot be read is left alone, and not written over. */
+static qboolean editor_nodes_unreadable;
+#define EDITOR_MAX_NODES_FILE (4 * 1024 * 1024)
+static void Editor_NodesOpen (const char *name)
+{
+	EditorNodeUI_Clear ();
+	editor_nodes_unreadable = false;
+	char path[MAX_OSPATH];
+	if (!name || !*name || !Editor_MapPath (name, "nodes.json", path)) return;
+	FILE *file = Sys_fopen (path, "rb");
+	if (!file) return;
+	char *data = NULL; long length = 0; qboolean ok = false;
+	if (fseek (file, 0, SEEK_END) == 0 && (length = ftell (file)) >= 0 && length <= EDITOR_MAX_NODES_FILE && fseek (file, 0, SEEK_SET) == 0 && (data = malloc ((size_t)length + 1)))
+		ok = fread (data, 1, (size_t)length, file) == (size_t)length;
+	fclose (file);
+	ok = ok && length > 0 && EditorNodeUI_SetText (data, (size_t)length);
+	free (data);
+	if (!ok) { editor_nodes_unreadable = true; Con_Printf ("Could not read %s as a node document; it will not be overwritten\n", path); }
+	else Con_DPrintf ("Read %zu nodes from %s\n", EditorNodeUI_Document ()->num_nodes, path);
+}
+/* Writes the nodes of the map `name`, if there are any or they changed.
+ * Returns whether a file was written. */
+static qboolean Editor_NodesSave (const char *name)
+{
+	if (editor_nodes_unreadable) { Con_Printf ("maps/%s.nodes.json could not be read, so it was not overwritten\n", name); return false; }
+	if (!EditorNodeUI_Document ()->num_nodes && !EditorNodeUI_Dirty ()) return false;
+	char path[MAX_OSPATH], temp[MAX_OSPATH], *data = NULL; size_t size = 0;
+	if (!Editor_MapPath (name, "nodes.json", path) || q_snprintf (temp, sizeof (temp), "%s.quiver-tmp", path) >= (int)sizeof (temp)) return false;
+	if (!EditorNodeUI_GetText (&data, &size)) return false;
+	Sys_remove (temp);
+	qboolean ok = Editor_WriteChecked (temp, data, size, true) && Sys_rename (temp, path) == 0;
+	if (!ok) Sys_remove (temp);
+	free (data);
+	if (ok) EditorNodeUI_MarkSaved ();
+	return ok;
+}
 static qboolean Editor_Save (const char *name, qboolean overwrite)
 {
 	if (!Editor_ValidName (name)) { Editor_Status ("Choose a map name using letters, numbers, _ or -"); return false; }
@@ -1352,7 +1392,8 @@ static qboolean Editor_Save (const char *name, qboolean overwrite)
 	}
 	free (data);
 	if (!ok) { Editor_Status ("Save failed: destination exists or cannot be written; original preserved"); return false; }
-	q_strlcpy (editor.name, name, sizeof (editor.name)); editor.dirty = false; Editor_NoteRecent (name, true); Editor_Status ("Map saved"); return true;
+	q_strlcpy (editor.name, name, sizeof (editor.name)); editor.dirty = false; Editor_NoteRecent (name, true);
+	Editor_Status (Editor_NodesSave (name) ? "Map and nodes saved" : "Map saved"); return true;
 }
 static void Editor_Enter (void)
 {
@@ -1383,6 +1424,7 @@ static void Editor_ResetDocument (editor_map_t *next, const char *name, qboolean
 	}
 	EditorUI_Focus (focus);
 	q_strlcpy (editor.name, name ? name : "", sizeof (editor.name));
+	Editor_NodesOpen (editor.name);
 	Editor_Enter ();
 }
 static void Editor_ResetSectorDocument (editor_sector_map_t *next, const char *name, qboolean dirty)
@@ -1403,6 +1445,7 @@ static void Editor_ResetSectorDocument (editor_sector_map_t *next, const char *n
 	}
 	EditorUI_Focus (focus);
 	q_strlcpy (editor.name, name ? name : "", sizeof (editor.name));
+	Editor_NodesOpen (editor.name);
 	Editor_Enter ();
 }
 static qboolean Editor_NewBrushDocument (void)
@@ -2056,7 +2099,7 @@ static void Editor_Action (void *ctx, editor_ui_action_t action)
 }
 static const char *Editor_StatusText (void *ctx) { (void)ctx; return editor.status; }
 /* Documents, for the File menu and its dialogs. */
-static qboolean Editor_DocumentDirty (void *ctx) { (void)ctx; return editor.has_map && editor.dirty; }
+static qboolean Editor_DocumentDirty (void *ctx) { (void)ctx; return editor.has_map && (editor.dirty || EditorNodeUI_Dirty ()); }
 static const char *Editor_DocumentName (void *ctx) { (void)ctx; return editor.name; }
 static int Editor_NameOrder (const void *a, const void *b) { return q_strcasecmp ((const char *)a, (const char *)b); }
 static size_t Editor_MapNames (void *ctx, const char **names, size_t capacity)
@@ -2100,20 +2143,20 @@ static qboolean Editor_DocumentSaveAs (void *ctx, const char *name, qboolean ove
 { (void)ctx; return editor.has_map && Editor_Save (name, overwrite); }
 static void Editor_New_f (void)
 {
-	if (editor.dirty && (Cmd_Argc () < 2 || strcmp (Cmd_Argv (1), "force")))
+	if ((editor.dirty || EditorNodeUI_Dirty ()) && (Cmd_Argc () < 2 || strcmp (Cmd_Argv (1), "force")))
 	{ Editor_Status ("Unsaved changes; save first or use editor_new force"); return; }
 	if (!Editor_NewDocument ()) Editor_Status ("Could not create new map");
 }
 static void Editor_NewBrush_f (void)
 {
-	if (editor.dirty && (Cmd_Argc () < 2 || strcmp (Cmd_Argv (1), "force")))
+	if ((editor.dirty || EditorNodeUI_Dirty ()) && (Cmd_Argc () < 2 || strcmp (Cmd_Argv (1), "force")))
 	{ Editor_Status ("Unsaved changes; save first or use editor_new_brush force"); return; }
 	if (!Editor_NewBrushDocument ()) Editor_Status ("Could not create brush map");
 }
 static void Editor_Open_f (void)
 {
 	if (Cmd_Argc () < 2) { Editor_Status ("Usage: editor_open <name> [force]"); return; }
-	if (editor.dirty && (Cmd_Argc () < 3 || strcmp (Cmd_Argv (2), "force")))
+	if ((editor.dirty || EditorNodeUI_Dirty ()) && (Cmd_Argc () < 3 || strcmp (Cmd_Argv (2), "force")))
 	{ Editor_Status ("Unsaved changes; save first or use editor_open <name> force"); return; }
 	Editor_Open (Cmd_Argv (1));
 }
@@ -2121,6 +2164,47 @@ static void Editor_Save_f (void)
 {
 	if (!editor.has_map) { Editor_Status ("No map is open"); return; }
 	Editor_Save (Cmd_Argc () >= 2 ? Cmd_Argv (1) : editor.name, false);
+}
+static void Editor_Nodes_f (void)
+{
+	char lines[EDITOR_NODE_LINES][EDITOR_NODE_LINE_SIZE];
+	const size_t count = EditorNodeInspector_Lines (lines, EDITOR_NODE_LINES);
+	if (!count) { Con_Printf ("No nodes: editor_node_new <name> [x y z] places one\n"); return; }
+	for (size_t i = 0; i < count; ++i) Con_Printf ("%s\n", lines[i]);
+}
+static void Editor_NodeNew_f (void)
+{
+	if (!editor.has_map) { Editor_Status ("No map is open"); return; }
+	if (Cmd_Argc () < 2) { Editor_Status ("Usage: editor_node_new <name> [x y z] [parent id or name]"); return; }
+	float origin[3] = {0, 0, 0};
+	if (Cmd_Argc () >= 5) for (int i = 0; i < 3; ++i) origin[i] = (float)atof (Cmd_Argv (2 + i));
+	editor_node_id_t parent = EDITOR_NODE_NONE, keep = EditorNodeInspector_Selected ();
+	if (Cmd_Argc () >= 6)
+	{
+		if (!EditorNodeInspector_SelectByText (Cmd_Argv (5))) { Editor_Status ("No such parent node"); return; }
+		parent = EditorNodeInspector_Selected (); EditorNodeInspector_Select (keep);
+	}
+	const editor_node_id_t id = EditorNodeUI_PlacePoint (Cmd_Argv (1), origin, parent);
+	Editor_Status (id ? "Node placed; editor_node_interactable and editor_node_joint add components" : "Could not place the node");
+}
+static void Editor_NodeSelect_f (void)
+{
+	if (Cmd_Argc () < 2) { Editor_Status ("Usage: editor_node_select <id or name>"); return; }
+	Editor_Status (EditorNodeInspector_SelectByText (Cmd_Argv (1)) ? "Node selected" : "No such node");
+}
+static void Editor_NodeInteractable_f (void)
+{
+	Editor_Status (EditorNodeInspector_AddInteractable () ? "Interactable added to the selected node" : "Select a node without an Interactable (editor_node_select)");
+}
+static void Editor_NodeJoint_f (void)
+{
+	Editor_Status (EditorNodeInspector_AddJoint () ? "PhysicsJoint added to the selected node" : "Select a node without a PhysicsJoint (editor_node_select)");
+}
+/* The nodes are also saved with the map; this saves them alone. */
+static void Editor_NodesSave_f (void)
+{
+	if (!editor.has_map || !*editor.name) { Editor_Status ("Save the map first: editor_save <name>"); return; }
+	Editor_Status (Editor_NodesSave (editor.name) ? "Nodes saved" : "No nodes to save, or they could not be written");
 }
 static void Editor_CleanupLinks_f (void)
 {
@@ -2709,12 +2793,16 @@ void Editor_Init (void)
 {
 	if (editor.initialized) return;
 	editor.initialized = true;
+	EditorNodeUI_Init ();
 	Cvar_RegisterVariable (&editor_qbsp); Cvar_RegisterVariable (&editor_texture);
 	Cvar_RegisterVariable (&editor_playtest_times);
 	Cvar_RegisterVariable (&editor_ui_scale); Cvar_RegisterVariable (&editor_recent);
 	Cmd_AddCommand ("editor_new", Editor_New_f); Cmd_AddCommand ("editor_new_brush", Editor_NewBrush_f); Cmd_AddCommand ("editor_open", Editor_Open_f);
 	Cmd_AddCommand ("editor_save", Editor_Save_f); Cmd_AddCommand ("editor_play", Editor_Play_f); Cmd_AddCommand ("editor_return", Editor_Return_f);
 	Cmd_AddCommand ("editor_cleanup_links", Editor_CleanupLinks_f);
+	Cmd_AddCommand ("editor_nodes", Editor_Nodes_f); Cmd_AddCommand ("editor_node_new", Editor_NodeNew_f); Cmd_AddCommand ("editor_node_select", Editor_NodeSelect_f);
+	Cmd_AddCommand ("editor_node_interactable", Editor_NodeInteractable_f); Cmd_AddCommand ("editor_node_joint", Editor_NodeJoint_f);
+	Cmd_AddCommand ("editor_nodes_save", Editor_NodesSave_f);
 	Cmd_AddCommand ("editor_prop_velocity", Editor_PropVelocity_f);
 	Cmd_AddCommand ("editor_light_intensity", Editor_LightIntensity_f);
 	Cmd_AddCommand ("editor_property", Editor_Property_f);
@@ -2886,6 +2974,7 @@ void Editor_Shutdown (void)
 	if (editor.process) { Editor_ProcessCancel (editor.process); Editor_ProcessDestroy (editor.process); editor.process = NULL; }
 	if (editor.play_process) { Editor_ProcessCancel (editor.play_process); Editor_ProcessDestroy (editor.play_process); editor.play_process = NULL; }
 	EditorUI_SetActive (false); EditorUI_SetAdapter (NULL);
+	EditorNodeUI_Shutdown ();
 	Editor_DropBuildExtras ();
 	free (editor_material_lookup.indices); memset (&editor_material_lookup, 0, sizeof (editor_material_lookup));
 	Editor_FreeGeometry ();
