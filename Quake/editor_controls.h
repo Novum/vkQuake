@@ -3,14 +3,17 @@
 #ifndef QUIVER_EDITOR_CONTROLS_H
 #define QUIVER_EDITOR_CONTROLS_H
 
-/* The editor shell: a menu bar across the top, a tool strip down the left, a
- * status bar along the bottom and the inspector on the right, with the scene
- * viewport in what is left. Sizes are in interface units. A window narrower
- * than dock_min_width has no tool strip, and floats the inspector over the
- * scene while something is selected instead of docking it. */
+/* The editor shell: a menu bar across the top with a toolbar under it (the
+ * tools and Play), the Hierarchy of nodes down the left, a status bar along
+ * the bottom and the Inspector on the right (the node's component cards, and
+ * a tab with the map's own properties), with the scene viewport in what is
+ * left. Sizes are in interface units; tool_width is the Hierarchy's. A
+ * window narrower than dock_min_width has no toolbar or Hierarchy, and
+ * floats the map's inspector over the scene while something is selected
+ * instead of docking it. A zero size leaves that part out. */
 typedef struct
 {
-	float menu_height, status_height, tool_width, inspector_width, dock_min_width;
+	float menu_height, status_height, tool_width, inspector_width, dock_min_width, toolbar_height;
 } editor_chrome_t;
 /* NULL restores the defaults. Takes effect at the next update. */
 void EditorControls_SetChrome (const editor_chrome_t *sizes);
@@ -25,6 +28,8 @@ void EditorControls_CancelInput (void);
 void EditorControls_Update (int x, int y);
 qboolean EditorControls_ToggleInspector (void);
 qboolean EditorControls_InspectorOpen (void);
+/* Whether the Hierarchy is shown: the scene then has no node overlay of its own. */
+qboolean EditorControls_NodePanelsShown (void);
 qboolean EditorControls_MouseButton (int button, qboolean down, int x, int y);
 qboolean EditorControls_Scroll (int x, int y, float delta);
 qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shift);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Node markers for the editor's views. See editor_node_markers.h. */
 #include "editor_node_markers.h"
+#include <stdio.h>
 
 #include <math.h>
 #include <string.h>
@@ -20,6 +21,14 @@ size_t EditorNodeMarkers_Build (const editor_document_t *doc, editor_node_id_t s
 		m->selected = selected != EDITOR_NODE_NONE && node->id == selected;
 		memcpy (m->origin, xf->origin, sizeof (m->origin));
 		memcpy (m->pivot, xf->origin, sizeof (m->pivot));
+		memcpy (m->angles, xf->angles, sizeof (m->angles));
+		const editor_comp_model_t *model = EditorNode_GetComponent (node, EDITOR_COMP_MODEL);
+		if (model)
+		{
+			snprintf (m->model, sizeof (m->model), "%s", model->path);
+			m->has_box = model->mins[0] < model->maxs[0] && model->mins[1] < model->maxs[1] && model->mins[2] < model->maxs[2];
+			for (int k = 0; k < 3; ++k) { m->mins[k] = xf->origin[k] + model->mins[k]; m->maxs[k] = xf->origin[k] + model->maxs[k]; }
+		}
 		const editor_comp_physics_joint_t *joint = EditorNode_GetComponent (node, EDITOR_COMP_PHYSICS_JOINT);
 		m->grabbable = joint && EditorNode_GetComponent (node, EDITOR_COMP_INTERACTABLE);
 		if (joint && (joint->type == EDITOR_JOINT_REVOLUTE || joint->type == EDITOR_JOINT_PRISMATIC))

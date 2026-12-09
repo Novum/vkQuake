@@ -466,7 +466,7 @@ static void TestActionRegistry (void)
 		{"tool.edge", "J", ""}, {"edge.sharp", "Shift+J", ""}, {"tool.knife", "K", ""},
 		{"face.link", "L", ""}, {"face.unlink", "U", ""}, {"face.material", "T", ""}, {"face.pick_material", "Shift+T", ""},
 		{"face.align", "Ctrl+T", ""}, {"face.fit", "Ctrl+Shift+T", ""}, {"face.extrude", "X", ""}, {"face.recess", "Shift+X", ""}, {"material.browse", "M", ""}, {"sector.cycle_type", "O", ""},
-		{"create.type", "G", ""}, {"create.light", "H", ""}, {"create.spawn", "P", ""},
+		{"create.type", "G", ""}, {"create.light", "H", ""}, {"create.spawn", "P", ""}, {"create.node", "N", ""},
 		{"map.play", "Ctrl+P", "F9"},
 		{"help.palette", "Ctrl+Shift+P", ""}, {"help.shortcuts", "F1", ""}};
 	glwidth = 640; glheight = 480; EditorActions_Clear (); InitOrtho (); View ('1');
@@ -598,12 +598,15 @@ static void TestShell (void)
 	InitOrtho (); View ('1'); count = 1; selected = -1; test_point_count = 0; actions = 0;
 	for (int i = 0; i < 3; ++i) { brush_mins[i] = 0; brush_maxs[i] = 64; }
 
-	/* The scene has what the bars and panels leave, and follows the inspector. */
-	EditorUI_GetViewport (got); assert (got[0] == 68 && got[1] == 24 && got[2] == 972 && got[3] == 674);
-	Key ('i'); EditorUI_Update (); EditorUI_GetViewport (got); assert (got[0] == 68 && got[2] == 1212);
-	Key ('i'); EditorUI_Update (); EditorUI_GetViewport (got); assert (got[2] == 972);
+	/* The scene has what the bars and panels leave (menus 24 and the toolbar
+	 * 30 above, the Hierarchy 220 at the left, the Inspector 300 at the
+	 * right, the status bar 22 below), and follows the inspector. */
+	EditorUI_GetViewport (got); assert (got[0] == 220 && got[1] == 54 && got[2] == 760 && got[3] == 644);
+	Key ('i'); EditorUI_Update (); EditorUI_GetViewport (got); assert (got[0] == 220 && got[2] == 1060);
+	Key ('i'); EditorUI_Update (); EditorUI_GetViewport (got); assert (got[2] == 760);
 	/* Docked, the inspector stays while nothing is selected, so the scene keeps its size. */
 	DrawShell (); assert (Shown ("PROPERTIES") && Shown ("Nothing selected"));
+	assert (Shown ("Hierarchy") && Shown ("Inspector") && Shown ("Map Properties") && Shown ("   Play"));
 	assert (Shown ("File") && Shown ("Edit") && Shown ("View") && Shown ("Tools") && Shown ("Create") && Shown ("Map"));
 	assert (Shown ("Select") && Shown ("Box") && Shown ("Face") && Shown ("Vertex") && Shown ("Knife") && Shown ("TOP"));
 	assert (!Shown ("Save") && !Shown ("Undo")); /* menus are shut */
@@ -645,7 +648,7 @@ static void TestShell (void)
 	Press (140, 12); Press (140, 38); assert (EditorActions_Checked (Act ("tool.select")));
 	/* Create > Light puts it in the middle of the view, since the pointer is on the menu. */
 	Press (190, 12); Press (190, 58); assert (test_point_count == 1);
-	float centre_h, centre_v; EditorUI_ScreenToWorld (68 + 486, 24 + 337, &centre_h, &centre_v);
+	float centre_h, centre_v; EditorUI_ScreenToWorld (220 + 380, 54 + 322, &centre_h, &centre_v);
 	ExpectNear (test_points[0][0], floorf (centre_h / 16 + 0.5f) * 16); ExpectNear (test_points[0][1], floorf (centre_v / 16 + 0.5f) * 16);
 
 	/* A menu can be opened by title, in any letter case, and closed again. */
@@ -654,36 +657,39 @@ static void TestShell (void)
 	assert (EditorControls_OpenMenu ("File")); DrawShell (); assert (Shown ("Save") && !Shown ("Undo"));
 	assert (!EditorControls_OpenMenu ("Nonsense") && !EditorControls_BlocksEditor ());
 	assert (EditorControls_OpenMenu ("Map") && !EditorControls_OpenMenu (NULL) && !EditorControls_BlocksEditor ());
-	/* The tool strip: the button of the active tool is lit. */
+	/* The toolbar: the button of the active tool is lit. Buttons are 56
+	 * wide, 58 apart from x 6: Select, Box, Face, Vertex, Edge, Knife, Merge. */
 	cb_context_t *drawing = (cb_context_t *)(uintptr_t)1;
 	test_point_selected = -1; selected = 0;
-	Press (30, 117); assert (EditorActions_Checked (Act ("tool.vertex")));
-	Press (30, 91); assert (EditorActions_Checked (Act ("tool.vertex"))); /* Face is disabled here */
-	Press (30, 65); assert (EditorActions_Checked (Act ("tool.box")) && !EditorActions_Checked (Act ("tool.vertex")));
-	Press (30, 39); assert (EditorActions_Checked (Act ("tool.select")) && !EditorActions_Checked (Act ("tool.box")));
-	Key ('4'); Press (30, 169); assert (EditorActions_Checked (Act ("tool.knife")));
-	Press (30, 91); assert (EditorActions_Checked (Act ("tool.face")));
+	Press (208, 39); assert (EditorActions_Checked (Act ("tool.vertex")));
+	Press (150, 39); assert (EditorActions_Checked (Act ("tool.vertex"))); /* Face is disabled here */
+	Press (92, 39); assert (EditorActions_Checked (Act ("tool.box")) && !EditorActions_Checked (Act ("tool.vertex")));
+	Press (34, 39); assert (EditorActions_Checked (Act ("tool.select")) && !EditorActions_Checked (Act ("tool.box")));
+	Key ('4'); Press (324, 39); assert (EditorActions_Checked (Act ("tool.knife")));
+	Press (150, 39); assert (EditorActions_Checked (Act ("tool.face")));
 	Mouse (500, 400); checked_button_fills = 0; EditorControls_Draw (drawing);
 	assert (checked_button_fills == 2); /* the Face tool and the 3D view */
-	Press (30, 39); Key ('1');
-	/* A press on the strip or the status bar is not a press on the scene. */
-	selected = -1; Press (30, 300); Press (400, 710); assert (selected == -1);
+	Press (34, 39); Key ('1');
+	/* Play in the middle of the toolbar runs the map. */
+	actions = 0; Press (640, 39); assert (actions == 1 << EDITOR_UI_PLAY);
+	/* A press on the toolbar, the Hierarchy or the status bar is not a press on the scene. */
+	selected = -1; Press (500, 39); Press (30, 300); Press (400, 710); assert (selected == -1);
 	Click (K_SHIFT, true); Mouse (30, 300); Click (K_MOUSE1, true); Mouse (60, 340); Click (K_MOUSE1, false); Click (K_SHIFT, false);
 	assert (count == 1);
 	EditorUI_SetActive (false);
 
 	/* Twice the scale, twice the sizes. */
 	glwidth = 2560; glheight = 1440; EditorUI_SetScale (2); InitOrtho (); View ('1');
-	EditorUI_GetViewport (got); assert (got[0] == 136 && got[1] == 48 && got[2] == 1944 && got[3] == 1348);
+	EditorUI_GetViewport (got); assert (got[0] == 440 && got[1] == 108 && got[2] == 1520 && got[3] == 1288);
 	/* The stub font does not grow with the scale, so rows are 28 pixels here: Save is the third. */
 	actions = 0; Press (40, 24); Press (40, 126); assert (actions == 1 << EDITOR_UI_SAVE);
 	EditorUI_SetActive (false); EditorUI_SetScale (0);
 
-	/* A narrow window drops the tool strip and floats the inspector, which
+	/* A narrow window drops the toolbar and the Hierarchy and floats the inspector, which
 	 * then shows only while something it can edit is selected. */
 	glwidth = 640; glheight = 480; InitOrtho (); View ('1');
 	EditorUI_GetViewport (got); assert (got[0] == 0 && got[1] == 24 && got[2] == 640 && got[3] == 434);
-	DrawShell (); assert (Shown ("File") && !Shown ("Select") && !Shown ("PROPERTIES"));
+	DrawShell (); assert (Shown ("File") && !Shown ("Select") && !Shown ("PROPERTIES") && !Shown ("Hierarchy"));
 	actions = 0; Press (20, 12); Press (20, 78); assert (actions == 1 << EDITOR_UI_SAVE);
 	EditorControls_SetChrome (&legacy_chrome); EditorUI_SetActive (false);
 }

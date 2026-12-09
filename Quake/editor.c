@@ -2141,6 +2141,49 @@ static const char *Editor_StatusText (void *ctx) { (void)ctx; return editor.stat
 static qboolean Editor_DocumentDirty (void *ctx) { (void)ctx; return editor.has_map && (editor.dirty || EditorNodeUI_Dirty ()); }
 static const char *Editor_DocumentName (void *ctx) { (void)ctx; return editor.name; }
 static int Editor_NameOrder (const void *a, const void *b) { return q_strcasecmp ((const char *)a, (const char *)b); }
+/* Model files a node's Model can name: progs/ *.mdl and *.bsp, and maps/ *.bsp,
+ * from every pack and folder of the game, once each, in order. */
+static void Editor_AddModelPath (char paths[][64], size_t *count, size_t capacity, const char *path)
+{
+	if (*count >= capacity || strlen (path) >= 64) return;
+	for (size_t i = 0; i < *count; ++i) if (!q_strcasecmp (paths[i], path)) return;
+	q_strlcpy (paths[(*count)++], path, 64);
+}
+static size_t Editor_NodeModels (void *ctx, char paths[][64], size_t capacity)
+{
+	(void)ctx;
+	static const struct { const char *folder, *ending; } kinds[] = {{"progs", "mdl"}, {"progs", "bsp"}, {"maps", "bsp"}};
+	size_t count = 0;
+	for (size_t k = 0; k < countof (kinds); ++k)
+	{
+		const size_t folder_length = strlen (kinds[k].folder), ending_length = strlen (kinds[k].ending);
+		for (searchpath_t *search = com_searchpaths; search; search = search->next)
+		{
+			if (search->pack)
+			{
+				for (int i = 0; i < search->pack->numfiles; ++i)
+				{
+					const char *file = search->pack->files[i].name; const size_t length = strlen (file);
+					if (length <= folder_length + ending_length + 2 || q_strncasecmp (file, kinds[k].folder, folder_length) || file[folder_length] != '/' ||
+						strchr (file + folder_length + 1, '/') || file[length - ending_length - 1] != '.' || q_strcasecmp (file + length - ending_length, kinds[k].ending))
+						continue;
+					Editor_AddModelPath (paths, &count, capacity, file);
+				}
+				continue;
+			}
+			char folder[MAX_OSPATH];
+			q_snprintf (folder, sizeof (folder), "%s/%s", search->filename, kinds[k].folder);
+			for (findfile_t *find = Sys_FindFirst (folder, kinds[k].ending); find; find = Sys_FindNext (find))
+			{
+				char path[MAX_OSPATH];
+				if (find->attribs & FA_DIRECTORY) continue;
+				if (q_snprintf (path, sizeof (path), "%s/%s", kinds[k].folder, find->name) >= (int)sizeof (path)) continue;
+				Editor_AddModelPath (paths, &count, capacity, path);
+			}
+		}
+	}
+	return count;
+}
 static size_t Editor_MapNames (void *ctx, const char **names, size_t capacity)
 {
 	(void)ctx;
@@ -2990,6 +3033,7 @@ void Editor_Init (void)
 	adapter.document_dirty = Editor_DocumentDirty; adapter.document_name = Editor_DocumentName;
 	adapter.map_names = Editor_MapNames; adapter.recent_maps = Editor_RecentMaps;
 	adapter.document_new = Editor_DocumentNew; adapter.document_open = Editor_DocumentOpen; adapter.document_save_as = Editor_DocumentSaveAs;
+	adapter.node_models = Editor_NodeModels;
 	adapter.sector_mode = Editor_IsSectorMode; adapter.sector_face_id = Editor_SectorFaceId;
 	adapter.sector_prop_type = Editor_SectorPropType; adapter.sector_set_prop_type = Editor_SectorSetPropType; adapter.sector_create_prop = Editor_CreateProp;
 	adapter.sector_collision_enabled = Editor_SectorCollisionEnabled; adapter.sector_set_collision_enabled = Editor_SectorSetCollisionEnabled;
@@ -3024,6 +3068,17 @@ void Editor_Frame (void)
 		{
 			editor_map_model_t placement;
 			if (EditorMap_GetModel (points, i, &placement)) EditorModelPreview_Prepare (&placement);
+		}
+		/* and each node's Model */
+		const editor_document_t *nodes = EditorNodeUI_Document ();
+		for (size_t i = 0; i < nodes->num_nodes; ++i)
+		{
+			const editor_comp_model_t *model = EditorNode_GetComponent (&nodes->nodes[i], EDITOR_COMP_MODEL);
+			if (!model || !model->path[0]) continue;
+			editor_map_model_t placement; memset (&placement, 0, sizeof (placement));
+			q_strlcpy (placement.model, model->path, sizeof (placement.model));
+			placement.modelscale = 1; placement.automap_color = -1;
+			EditorModelPreview_Prepare (&placement);
 		}
 	}
 	if (editor.play_process)

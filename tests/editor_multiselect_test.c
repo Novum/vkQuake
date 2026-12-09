@@ -5,6 +5,7 @@
 #include "editor_ui.h"
 #include "editor_actions.h"
 #include "editor_controls.h"
+#include "editor_node_panels.h"
 #include "editor_dialogs.h"
 #include "editor_selection.h"
 #include "editor_model_preview.h"
@@ -1749,46 +1750,73 @@ static void TestProperties (void)
 /* The selected node's fields in the inspector, edited like an entity's
  * properties: each field it has, a row to set any other (adding its
  * component), a refusal with its reason, and one undo step a change. */
+/* The node panels in the editor: the Hierarchy lists the node, selecting it
+ * brings its cards to the docked Inspector, and a value typed in a card's
+ * field is set through the node's checks as one undo step. */
+static void ClickControl (ui_control_t *control)
+{
+	assert (control);
+	const ui_rect_t r = UI_GetRect (control);
+	Mouse ((int)(r.x + r.width * 0.5f), (int)(r.y + r.height * 0.5f)); Click (K_MOUSE1, true); Click (K_MOUSE1, false);
+}
+static void TypeInto (const char *key, int part, const char *value)
+{
+	Frame (); ClickControl (EditorNodePanels_FieldEdit (key, part)); Key (K_END);
+	for (int i = 0; i < 24; ++i) Key (K_BACKSPACE);
+	for (const char *c = value; *c; ++c) { const char one[2] = {*c, 0}; Type (one); }
+}
+static qboolean Shows (const char *key, int part, const char *value)
+{
+	Frame ();
+	ui_control_t *edit = EditorNodePanels_FieldEdit (key, part);
+	return edit && !strcmp (UI_GetText (edit), value);
+}
 static void TestNodeFields (void)
 {
 	Scene (true);
 	editor_ui_adapter_t api = *EditorUI_Adapter ();
-	api.entity = NULL; /* no map properties: only the node's rows */
+	api.entity = NULL; /* no map properties */
 	EditorUI_SetActive (false); EditorUI_SetAdapter (&api); EditorUI_SetView (EDITOR_VIEW_TOP); EditorUI_SetActive (true); Mouse (640, 360);
 	EditorNodeUI_Init (); EditorNodeUI_Clear ();
 	const float at[3] = {16, 0, 0};
 	const editor_node_id_t id = EditorNodeUI_PlacePoint ("door", at, EDITOR_NODE_NONE);
 	EditorNodeUI_HistoryClear ();
 	EditorNodeInspector_Select (EDITOR_NODE_NONE); Frame ();
-	assert (!TextCount ("Set field") && !FieldValue ("Origin"));
-	EditorNodeInspector_Select (id); Frame ();
-	char heading[32]; q_snprintf (heading, sizeof (heading), "Node %u door", (unsigned)id);
-	assert (TextCount (heading) == 1 && Field ("Name", "door") && Field ("Parent", "none") && Field ("Origin", "16 0 0") && Field ("Angles", "0 0 0"));
-	assert (!FieldValue ("Axis") && TextCount ("Set field") == 1);
-	/* a field's own row */
-	EnterField ("Origin", "32 8 0"); Key (K_ENTER);
-	assert (Field ("Origin", "32 8 0") && !strcmp (EditorUI_GetStatus (), "transform.origin set"));
-	/* the row that sets any field adds the component */
-	EnterField ("Set field", "joint.axis 0 0 2"); Key (K_ENTER);
-	assert (Field ("Axis", "0 0 1") && Field ("Joint", "revolute") && Field ("Set field", ""));
-	assert (!strcmp (EditorUI_GetStatus (), "joint.axis set (PhysicsJoint added; axis made unit length)"));
+	/* in the Hierarchy; no cards; the dock on the map's tab, and no old node rows */
+	assert (TextCount ("door") == 1 && TextCount ("Hierarchy") == 1 && !TextCount ("Transform") && !TextCount ("Set field"));
+	/* a click on its row selects it, and the dock turns to its cards */
+	ClickControl (EditorNodePanels_Row (id)); Frame ();
+	assert (EditorNodeInspector_Selected () == id && TextCount ("Node") == 1 && TextCount ("Transform") == 1 && !TextCount ("Set field"));
+	assert (Shows ("name", 0, "door") && Shows ("transform.origin", 0, "16") && Shows ("transform.origin", 1, "0") && Shows ("transform.angles", 2, "0"));
+	/* a typed value, on Enter */
+	TypeInto ("transform.origin", 0, "32"); Key (K_ENTER);
+	assert (Shows ("transform.origin", 0, "32") && !strcmp (EditorUI_GetStatus (), "transform.origin set"));
+	/* Escape gives up what was typed, and the editor keeps its keys afterwards */
+	TypeInto ("transform.origin", 1, "999"); assert (EditorControls_WantsText ());
+	assert (Escape ()); assert (!EditorControls_WantsText () && Shows ("transform.origin", 1, "0"));
+	/* the Hinge preset: a PhysicsJoint, revolute, and an Interactable, one step */
+	assert (EditorNodePanels_AddComponent ("Hinge")); Frame ();
+	assert (TextCount ("Hinge Joint") == 1 && TextCount ("Interactable") == 1 && Shows ("joint.axis", 2, "1"));
 	/* refused: the reason, nothing changed, the text kept to mend */
-	EnterField ("Mass", "-1"); Key (K_ENTER);
-	assert (!strcmp (EditorUI_GetStatus (), "joint.mass: a number, 0 or more") && Field ("Mass", "-1"));
-	Key (K_ESCAPE); Frame ();
+	TypeInto ("joint.mass", 0, "-1"); Key (K_ENTER);
+	assert (!strcmp (EditorUI_GetStatus (), "joint.mass: a number, 0 or more"));
+	{ ui_control_t *mass = EditorNodePanels_FieldEdit ("joint.mass", 0); assert (mass && !strcmp (UI_GetText (mass), "-1")); }
+	assert (Escape ()); Frame ();
 	const editor_comp_physics_joint_t *joint = EditorNode_GetComponent (EditorNode_Get (EditorNodeUI_Document (), id), EDITOR_COMP_PHYSICS_JOINT);
-	assert (joint && joint->mass == 0);
-	EnterField ("Set field", "lonely"); Key (K_ENTER);
-	assert (!strcmp (EditorUI_GetStatus (), "Type the field's name (such as joint.axis), a space, and its value"));
-	Key (K_ESCAPE);
+	assert (joint && joint->mass == 0 && joint->type == EDITOR_JOINT_REVOLUTE);
 	/* each change was one step */
 	editor_node_id_t undone = EDITOR_NODE_NONE;
 	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE && undone == id); Frame ();
-	assert (!FieldValue ("Axis") && Field ("Origin", "32 8 0"));
+	assert (!TextCount ("Hinge Joint") && Shows ("transform.origin", 0, "32"));
 	assert (EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NODE); Frame ();
-	assert (Field ("Origin", "16 0 0") && EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NONE);
+	assert (Shows ("transform.origin", 0, "16") && EditorNodeUI_HistoryPop (false, &undone) == EDITOR_HISTORY_NONE);
+	/* a narrow window has no panels: the node's rows in the floating inspector instead */
+	glwidth = 640; glheight = 480; Frame ();
+	char heading[32]; q_snprintf (heading, sizeof (heading), "Node %u door", (unsigned)id);
+	assert (!TextCount ("Hierarchy") && TextCount (heading) == 1 && Field ("Origin", "16 0 0") && TextCount ("Set field") == 1);
+	glwidth = 1280; glheight = 720;
 	EditorNodeUI_Clear (); Frame ();
-	assert (!TextCount ("Set field"));
+	assert (!TextCount ("Set field") && !TextCount ("door"));
 }
 
 static void TestMerge (void)

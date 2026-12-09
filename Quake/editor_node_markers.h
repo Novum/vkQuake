@@ -9,7 +9,8 @@
  * origin + anchor, as a line from it along its axis (one way: the way the
  * axis points). A prismatic one's slide is drawn through the pivot as a
  * line both ways along its axis, with a tick at each end. A fixed one has
- * no line. */
+ * no line. A node with a Model has its model drawn at the origin, turned by
+ * the Transform's angles, and the Model's bounds as a box about the origin. */
 #ifndef QUIVER_EDITOR_NODE_MARKERS_H
 #define QUIVER_EDITOR_NODE_MARKERS_H
 
@@ -24,6 +25,10 @@ typedef struct
 	bool			 slides;   /* the joint is prismatic: its axis is drawn both ways */
 	bool			 grabbable; /* an Interactable and a PhysicsJoint */
 	bool			 selected;
+	float			 angles[3];		/* the Transform's */
+	char			 model[128];	/* the Model's path, or empty */
+	bool			 has_box;		/* a Model with bounds that are a box */
+	float			 mins[3], maxs[3]; /* the Model's bounds in the world: origin + its mins and maxs */
 } editor_node_marker_t;
 
 /* The markers of a document, at most `max`; how many there are. */

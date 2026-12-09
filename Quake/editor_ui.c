@@ -257,6 +257,8 @@ static int Editor3D_Clip2D (float input[][3], int count, float output[][3], int 
 static qboolean Editor3D_SameFaceClickView (const editor_face_click_t *click);
 static void EditorUI_ClearPortalEdges (void);
 static qboolean Editor3D_PlaceLight (void);
+typedef enum { EDIT_PICK_NEAREST, EDIT_PICK_NEXT, EDIT_PICK_CURRENT, EDIT_PICK_OPAQUE } editor3d_pick_t;
+static int Editor3D_Pick (float x, float y, vec3_t point, int *display_face, int *source_face, editor3d_pick_t mode);
 static int Editor3D_PickPoint (int x, int y, vec3_t position);
 static void Editor3D_Basis (vec3_t forward, vec3_t right, vec3_t up);
 static float Editor3D_Focal (void);
@@ -1437,6 +1439,66 @@ static void EditorUI_ActCreateLight (void *user)
 	ui.mouse_x = saved[0]; ui.mouse_y = saved[1];
 	EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
 }
+/* Where a new node goes: in 3D on the surface under the aim (half a 32-unit
+ * cube out from it, so a default body rests on it) or 128 units ahead if
+ * there is none; in 2D under the aim, at the depth a light would take. On
+ * the grid either way. */
+static qboolean EditorUI_NodePoint (vec3_t point)
+{
+	if (ui.perspective)
+	{
+		vec3_t ray, hit; Editor3D_Ray (ui.mouse_x, ui.mouse_y, ray);
+		float length = sqrtf (DotProduct (ray, ray));
+		if (length < 0.0001f) return false;
+		VectorScale (ray, 1.0f / length, ray);
+		int polygon = -1;
+		const int sector = Editor3D_Pick (ui.mouse_x, ui.mouse_y, hit, &polygon, NULL, EDIT_PICK_OPAQUE);
+		if (sector >= 0) VectorMA (hit, -16.0f, ray, point);
+		else VectorMA (ui.camera, 128.0f, ray, point);
+		for (int i = 0; i < 3; ++i) point[i] = EditorUI_Snap (point[i]);
+		return true;
+	}
+	int h = EditorUI_HAxis (), v = EditorUI_VAxis (), depth = EditorUI_DepthAxis ();
+	vec3_t mins, maxs; EditorUI_ScreenToWorld (ui.mouse_x, ui.mouse_y, &point[h], &point[v]);
+	point[h] = EditorUI_Snap (point[h]); point[v] = EditorUI_Snap (point[v]);
+	int sector = EditorUI_Selected ();
+	point[depth] = sector >= 0 && ui.api.brush_bounds && ui.api.brush_bounds (ui.api.context, sector, mins, maxs) ?
+		(mins[depth] + maxs[depth]) * 0.5f : (ui.ortho_view == EDIT_ORTHO_TOP ? ui.camera[2] : ui.center[depth]);
+	point[depth] = EditorUI_Snap (point[depth]);
+	return true;
+}
+qboolean EditorUI_NodePlacement (vec3_t point)
+{
+	if (!ui.active) return false;
+	int saved[2]; EditorUI_AimPlacement (saved);
+	const qboolean placed = EditorUI_NodePoint (point);
+	ui.mouse_x = saved[0]; ui.mouse_y = saved[1];
+	return placed;
+}
+void EditorUI_SelectNode (editor_node_id_t id)
+{
+	EditorNodeInspector_Select (id);
+	if (id != EDITOR_NODE_NONE && ui.active && !EditorUI_DragInProgress ())
+	{
+		/* the node is the selection now: the map's is let go */
+		EditorUI_SelectOnly ((editor_item_t){EDITOR_ITEM_VOLUME, -1});
+		EditorUI_ClearPendingPortal (); EditorUI_ClearFaceSelection (); EditorUI_ClearVertexSelection ();
+	}
+	EditorUI_SnapshotNodes ();
+}
+static void EditorUI_ActCreateNode (void *user)
+{
+	(void)user;
+	if (EditorUI_DragInProgress ()) return;
+	vec3_t point;
+	if (!EditorUI_NodePlacement (point)) return;
+	char name[32]; EditorNodeUI_UniqueName (name, sizeof (name));
+	const editor_node_id_t id = EditorNodeUI_PlacePoint (name, point, EDITOR_NODE_NONE);
+	if (id == EDITOR_NODE_NONE) { EditorUI_SetStatus ("Could not create a node"); return; }
+	EditorUI_SelectNode (id);
+	char message[96]; q_snprintf (message, sizeof (message), "Created %s at %.0f %.0f %.0f", name, point[0], point[1], point[2]);
+	EditorUI_SetStatus (message);
+}
 /* Everything that can be selected, in whole-sector editing. */
 static bool EditorUI_CanSelectAll (void *user)
 { (void)user; return EditorUI_MultiSelect () && EditorUI_SectorMode () && ui.sector_mode == EDIT_SECTOR_VOLUME; }
@@ -1971,6 +2033,7 @@ static editor_action_t editor_ui_actions[] = {
 	{"create.type", "Cycle Created Type", "Create", {{'g', 0}}, EditorUI_IsSectorDocument, NULL, EditorUI_ActCreateType, NULL},
 	{"create.light", "Light", "Create", {{'h', 0}}, NULL, NULL, EditorUI_ActCreateLight, NULL},
 	{"create.spawn", "Player Start", "Create", {{'p', 0}}, NULL, NULL, EditorUI_ActPlaceSpawn, NULL},
+	{"create.node", "Node", "Create", {{'n', 0}}, NULL, NULL, EditorUI_ActCreateNode, NULL},
 	{"map.play", "Play", "Map", {{'p', CTRL}, {K_F9, 0}}, NULL, NULL, EditorUI_ActSession, ARG (EDITOR_UI_PLAY)},
 	{"help.palette", "Command Palette...", "Help", {{'p', CTRL | SHIFT}}, NULL, NULL, EditorUI_ActPalette, NULL},
 	{"help.shortcuts", "Keyboard Shortcuts", "Help", {{K_F1, 0}}, NULL, NULL, EditorUI_ActShortcuts, NULL},
@@ -2525,9 +2588,26 @@ static void EditorUI_DrawSectorTop (cb_context_t *cbx, int sector, qboolean sele
 	}
 	free (seen);
 }
+static editor_node_marker_t ui_nodes[EDITOR_NODE_MARKERS_MAX];
+static int					ui_node_count;
+static void EditorUI_NodeMarkerAt (const editor_node_marker_t *m, vec3_t origin, vec3_t pivot);
+/* Each node with a Model: its model at the Transform, as a placed model is drawn. */
+static void EditorUI_DrawNodeModels (cb_context_t *cbx, const editor_model_view_t *view)
+{
+	for (int i = 0; i < ui_node_count; ++i)
+	{
+		const editor_node_marker_t *m = &ui_nodes[i];
+		if (!m->model[0]) continue;
+		editor_map_model_t placement; memset (&placement, 0, sizeof (placement));
+		q_strlcpy (placement.model, m->model, sizeof (placement.model));
+		vec3_t origin, pivot; EditorUI_NodeMarkerAt (m, origin, pivot);
+		for (unsigned a = 0; a < 3; ++a) { placement.origin[a] = origin[a]; placement.angles[a] = m->angles[a]; }
+		placement.modelscale = 1; placement.automap_color = -1;
+		EditorModelPreview_Draw (cbx, &placement, view);
+	}
+}
 static void EditorUI_DrawModels (cb_context_t *cbx)
 {
-	if (!ui.api.point_count || !ui.api.point_model) return;
 	editor_model_view_t view;
 	if (ui.perspective)
 	{
@@ -2537,7 +2617,8 @@ static void EditorUI_DrawModels (cb_context_t *cbx)
 	}
 	else if (!EditorModelPreview_Ortho (&view, glwidth, glheight, (int)EditorUI_Left (), (int)EditorUI_Top (),
 		(int)EditorUI_Right (), (int)EditorUI_Bottom (), ui.center, EditorUI_HAxis (), EditorUI_VAxis (), EditorUI_DepthAxis (), ui.zoom)) return;
-	int points = ui.api.point_count (ui.api.context);
+	EditorUI_DrawNodeModels (cbx, &view);
+	int points = ui.api.point_count && ui.api.point_model ? ui.api.point_count (ui.api.context) : 0;
 	for (int i = 0; i < points; ++i)
 	{
 		editor_map_model_t placement;
@@ -2616,9 +2697,11 @@ void EditorUI_GetInfo (char *out, size_t size)
 	}
 }
 /* The node document's panel, over the bottom left of the scene: the nodes and
- * the selected one's components. Nothing if the map has no nodes. */
+ * the selected one's components. Nothing if the map has no nodes, or while
+ * the shell shows the Hierarchy (a narrow window has none). */
 static void EditorUI_DrawNodes (cb_context_t *cbx)
 {
+	if (EditorControls_NodePanelsShown ()) return; /* the Hierarchy and the Inspector show it */
 	char		 lines[EDITOR_NODE_LINES][EDITOR_NODE_LINE_SIZE];
 	const size_t count = EditorNodeInspector_Lines (lines, EDITOR_NODE_LINES);
 	if (!count) return;
@@ -2799,7 +2882,6 @@ static qboolean Editor3D_FaceHit (const vec3_t *v, int count, const vec3_t ray, 
 	return true;
 }
 typedef struct { float distance; int sector, face, source_face; vec3_t point; } editor3d_hit_t;
-typedef enum { EDIT_PICK_NEAREST, EDIT_PICK_NEXT, EDIT_PICK_CURRENT, EDIT_PICK_OPAQUE } editor3d_pick_t;
 
 static void Editor3D_SaveFaceClick (editor_face_click_t *click, int x, int y, int sector, int face)
 {
@@ -2941,8 +3023,6 @@ static int Editor3D_PickPoint (int x, int y, vec3_t position)
  * Ctrl+click toggles the node without touching the map's selection; a plain
  * click selects the node only, unselecting the map, and may drag it to move
  * its origin. A click on anything else without Ctrl unselects the node. */
-static editor_node_marker_t ui_nodes[EDITOR_NODE_MARKERS_MAX];
-static int					ui_node_count;
 static void EditorUI_SnapshotNodes (void)
 {
 	ui_node_count = (int)EditorNodeMarkers_Build (EditorNodeUI_Document (), EditorNodeInspector_Selected (), ui_nodes, EDITOR_NODE_MARKERS_MAX);
@@ -3069,6 +3149,15 @@ static void EditorUI_DrawNodeMarkers (cb_context_t *cbx)
 				if (length > 0.05f) EditorUI_DrawTopLine (cbx, px, py, px + dx * 24 * scale, py + dy * 24 * scale, color);
 			}
 		}
+		if (m->has_box)
+		{
+			/* the Model's bounds, moved with a drag as the marker is */
+			float x0, y0, x1, y1;
+			EditorUI_WorldToScreen (m->mins[h] + origin[h] - m->origin[h], m->mins[v] + origin[v] - m->origin[v], &x0, &y0);
+			EditorUI_WorldToScreen (m->maxs[h] + origin[h] - m->origin[h], m->maxs[v] + origin[v] - m->origin[v], &x1, &y1);
+			EditorUI_DrawTopLine (cbx, x0, y0, x1, y0, color); EditorUI_DrawTopLine (cbx, x1, y0, x1, y1, color);
+			EditorUI_DrawTopLine (cbx, x1, y1, x0, y1, color); EditorUI_DrawTopLine (cbx, x0, y1, x0, y0, color);
+		}
 		const float r = (m->selected ? 8.0f : 6.0f) * scale;
 		if (x < EditorUI_Left () - r || x > EditorUI_Right () + r || y < EditorUI_Top () - r || y > EditorUI_Bottom () + r) continue;
 		EditorUI_DrawTopLine (cbx, x - r, y, x, y - r, color); EditorUI_DrawTopLine (cbx, x, y - r, x + r, y, color);
@@ -3109,6 +3198,21 @@ static void Editor3D_DrawNodeMarkers (cb_context_t *cbx)
 			{
 				vec3_t end; VectorMA (pivot, 24.0f, m->axis, end);
 				if (Editor3D_ProjectEdge (pivot, end, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
+			}
+		}
+		if (m->has_box)
+		{
+			/* the Model's bounds: twelve edges */
+			vec3_t lo, hi;
+			for (int k = 0; k < 3; ++k) { lo[k] = m->mins[k] + origin[k] - m->origin[k]; hi[k] = m->maxs[k] + origin[k] - m->origin[k]; }
+			for (int e = 0; e < 12; ++e)
+			{
+				const int axis = e / 4, a = (axis + 1) % 3, b = (axis + 2) % 3;
+				vec3_t p, q; float edge[2][3];
+				p[axis] = lo[axis]; q[axis] = hi[axis];
+				p[a] = q[a] = (e & 1) ? hi[a] : lo[a];
+				p[b] = q[b] = (e & 2) ? hi[b] : lo[b];
+				if (Editor3D_ProjectEdge (p, q, edge)) Editor3D_Line (cbx, edge[0], edge[1], color);
 			}
 		}
 		float c[3]; if (!Editor3D_ProjectPoint (origin, c)) continue;

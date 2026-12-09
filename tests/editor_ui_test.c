@@ -88,7 +88,7 @@ void Draw_FillRGBA (cb_context_t *cbx, float x, float y, float w, float h, float
     (void)cbx; (void)x; (void)y; (void)w; (void)a;
     if (h==18 && fabsf(r-1.0f/255)<1e-6f && fabsf(g-64.0f/255)<1e-6f && b==1) ++test_light_swatches;
     /* The retained-control theme's colour for a checked button. */
-    if (fabsf(r-0.30f)<2e-3f && fabsf(g-0.42f)<2e-3f && fabsf(b-0.58f)<2e-3f) { ++checked_button_fills; checked_button_x = x; }
+    if (fabsf(r-0.18f)<2e-3f && fabsf(g-0.40f)<2e-3f && fabsf(b-0.66f)<2e-3f) { ++checked_button_fills; checked_button_x = x; }
 }
 void R_BindGraphicsPipeline (cb_context_t *cbx, graphics_pipeline_t pipeline) { (void)cbx; (void)pipeline; }
 /* Extents of what the scene draws: fills other than full-width window bands

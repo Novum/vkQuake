@@ -8,6 +8,7 @@
 #include "editor_node_ui.h"
 #include "editor_node_fields.h"
 #include "editor_node_inspector.h"
+#include "editor_node_panels.h"
 #include "q_ctype.h"
 #include <stdint.h>
 #include <limits.h>
@@ -15,11 +16,11 @@
 
 #define EDITOR_MENU_ITEMS 64
 #define EDITOR_TOOL_BUTTONS 7
-#define EDITOR_CONTEXT_ITEMS 8
+#define EDITOR_CONTEXT_ITEMS 9
 #define EDITOR_CONTEXT_GROUPS 3
 /* Sizes in interface units; see editor_controls.h. */
-static const editor_chrome_t default_chrome = {24, 22, 68, 240, 900};
-static editor_chrome_t chrome = {24, 22, 68, 240, 900};
+static const editor_chrome_t default_chrome = {24, 22, 220, 300, 900, 30};
+static editor_chrome_t chrome = {24, 22, 220, 300, 900, 30};
 /* A row of the inspector's list of properties: a heading (no entity), a
  * property of an entity, or, with no key, the row that adds one. */
 #define EDITOR_PROPERTY_ROWS	   48
@@ -68,6 +69,12 @@ static struct
 	editor_inspector_state_t script_focus;
 	editor_inspector_state_t model_focus[6];
 	editor_inspector_state_t light_focus[3];
+	/* The node panels: the Hierarchy at the left and the Inspector's cards
+	 * in the dock, whose second tab ("Map") is the map's own inspector. */
+	ui_control_t *hierarchy, *node_inspector, *play;
+	qboolean panels;
+	int tab;
+	editor_node_id_t last_node;
 } controls = {.view = -1, .scale = 1};
 
 /* The control tree is laid out in interface units; EditorUI_Scale converts
@@ -377,7 +384,8 @@ static int EditorControls_NodeRows (int used)
  * add one. Returns the height of the list. */
 static float EditorControls_RefreshProperties (void)
 {
-	int entities[2], used = controls.properties ? EditorControls_NodeRows (0) : 0;
+	/* Docked, a node is edited on its cards; floating, here. */
+	int entities[2], used = controls.properties && !(controls.panels && controls.docked) ? EditorControls_NodeRows (0) : 0;
 	const int count = controls.properties ? EditorUI_PropertyEntities (entities) : 0;
 	for (int e = 0; e < count; ++e)
 	{
@@ -476,7 +484,7 @@ static qboolean EditorControls_CreateContextMenu (void)
 {
 	static const struct { const char *id, *label; int group; } items[EDITOR_CONTEXT_ITEMS] = {
 		{"edit.duplicate", NULL, 0}, {"edit.delete", NULL, 0}, {"edit.merge", NULL, 0}, {"sector.cycle_type", NULL, 0},
-		{"create.light", "Add Light Here", 1}, {"create.spawn", "Put Player Start Here", 1},
+		{"create.light", "Add Light Here", 1}, {"create.spawn", "Put Player Start Here", 1}, {"create.node", "Create Node Here", 1},
 		{"edit.select_all", NULL, 2}, {"edit.select_none", NULL, 2}};
 	controls.context_menu = UI_Add (UI_Root (controls.context), UI_MENU, "");
 	if (!controls.context_menu) return false;
@@ -526,6 +534,15 @@ qboolean EditorControls_OpenContextMenu (int x, int y)
 /* The pointer is over a control or a menu is open: not over the scene itself. */
 qboolean EditorControls_PointerBusy (void)
 { return controls.context && (UI_GetModal (controls.context) != NULL || UI_GetHover (controls.context) != NULL); }
+/* The Play button: a triangle before its word. */
+static void EditorControls_PlayDraw (ui_control_t *control, ui_rect_t rect, ui_rect_t clip, void *user)
+{
+	(void)control; (void)user;
+	const float h = 10, x = rect.x + 12, y = rect.y + floorf ((rect.height - h) * 0.5f);
+	for (int i = 0; i < 5; ++i)
+		EditorControls_Rect (NULL, (ui_rect_t){x + i * 2, y + i, 2, h - 2 * i}, clip, (ui_color_t){0.45f, 0.80f, 0.45f, 1});
+}
+/* The toolbar under the menus: the tools at the left, Play in the middle. */
 static qboolean EditorControls_CreateTools (void)
 {
 	static const struct { const char *id, *label; } tools[EDITOR_TOOL_BUTTONS] = {
@@ -538,12 +555,75 @@ static qboolean EditorControls_CreateTools (void)
 	{
 		ui_control_t *button = UI_Add (controls.tools, UI_BUTTON, tools[i].label);
 		if (!button) return false;
-		UI_SetRect (button, (ui_edges_t){0, 0, 1, 0}, (ui_edges_t){4, 4 + i * 26.0f, -4, 26 + i * 26.0f});
+		UI_SetRect (button, (ui_edges_t){0, 0, 0, 1}, (ui_edges_t){6 + i * 58.0f, 4, 62 + i * 58.0f, -4});
 		controls.tool_buttons[i] = button; controls.tool_actions[i] = EditorActions_Find (tools[i].id);
 		if (controls.tool_actions[i]) UI_SetAction (button, EditorControls_RunAction, (void *)controls.tool_actions[i]);
 		EditorControls_ActionTooltip (button, tools[i].id);
 	}
+	const editor_action_t *play = EditorActions_Find ("map.play");
+	controls.play = UI_Add (controls.tools, UI_BUTTON, "   Play");
+	if (!controls.play) return false;
+	UI_SetRect (controls.play, (ui_edges_t){0.5f, 0, 0.5f, 1}, (ui_edges_t){-38, 4, 38, -4});
+	UI_SetDraw (controls.play, EditorControls_PlayDraw, NULL);
+	if (play) UI_SetAction (controls.play, EditorControls_RunAction, (void *)play);
+	EditorControls_ActionTooltip (controls.play, "map.play");
 	return true;
+}
+/* What the node panels need of the editor. */
+static void EditorControls_PanelRect (void *user, ui_rect_t rect, ui_rect_t clip, ui_color_t color) { EditorControls_Rect (user, rect, clip, color); }
+static float EditorControls_PanelTextWidth (void *user, const char *text) { return EditorControls_TextWidth (user, text, strlen (text)); }
+static float EditorControls_PanelLineHeight (void *user) { (void)user; return EditorControls_LineHeight (); }
+static void EditorControls_PanelStatus (void *user, const char *text) { (void)user; EditorUI_SetStatus (text); }
+static bool EditorControls_PanelPlace (void *user, float origin[3])
+{
+	(void)user; vec3_t point;
+	if (!EditorUI_NodePlacement (point)) return false;
+	VectorCopy (point, origin); return true;
+}
+static void EditorControls_PanelSelected (void *user, editor_node_id_t id) { (void)user; EditorUI_SelectNode (id); }
+static size_t EditorControls_PanelModels (void *user, char paths[][EDITOR_NODE_PANELS_PATH], size_t max)
+{
+	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->node_models ? api->node_models (api->context, paths, max) : 0;
+}
+static size_t EditorControls_PanelTemplates (void *user, char names[][EDITOR_NODE_PANELS_PATH], size_t max)
+{
+	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->node_templates ? api->node_templates (api->context, names, max) : 0;
+}
+static editor_node_id_t EditorControls_PanelPlaceTemplate (void *user, const char *name, const float origin[3])
+{
+	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->node_place_template ? api->node_place_template (api->context, name, origin) : EDITOR_NODE_NONE;
+}
+static bool EditorControls_PanelSaveTemplate (void *user, editor_node_id_t id, const char *name)
+{
+	(void)user; const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	return api->node_save_template && api->node_save_template (api->context, id, name);
+}
+static void EditorControls_PanelTab (void *user, int tab) { (void)user; controls.tab = tab; controls.width = -1; }
+static qboolean EditorControls_CreatePanels (void)
+{
+	controls.hierarchy = UI_Add (UI_Root (controls.context), UI_PANEL, "");
+	controls.node_inspector = UI_Add (UI_Root (controls.context), UI_PANEL, "");
+	if (!controls.hierarchy || !controls.node_inspector) return false;
+	UI_SetMouseFilter (controls.hierarchy, UI_MOUSE_STOP); UI_SetMouseFilter (controls.node_inspector, UI_MOUSE_STOP);
+	UI_SetClipChildren (controls.hierarchy, true); UI_SetClipChildren (controls.node_inspector, true);
+	const editor_ui_adapter_t *api = EditorUI_Adapter ();
+	editor_node_panels_host_t host = {
+		.rect = EditorControls_PanelRect, .text = EditorControls_Text, .text_width = EditorControls_PanelTextWidth,
+		.line_height = EditorControls_PanelLineHeight, .status = EditorControls_PanelStatus, .place = EditorControls_PanelPlace,
+		.selected = EditorControls_PanelSelected, .models = EditorControls_PanelModels,
+		.templates = api->node_templates ? EditorControls_PanelTemplates : NULL,
+		.place_template = api->node_place_template ? EditorControls_PanelPlaceTemplate : NULL,
+		.save_template = api->node_save_template ? EditorControls_PanelSaveTemplate : NULL,
+		.other_tab = "Map Properties", .tab = EditorControls_PanelTab};
+	controls.panels = EditorNodePanels_Create (controls.hierarchy, controls.node_inspector, &host);
+	/* With no node chosen the dock starts on the map's properties. */
+	controls.last_node = EditorNodeInspector_Selected ();
+	controls.tab = controls.last_node != EDITOR_NODE_NONE ? 0 : 1;
+	if (controls.panels) EditorNodePanels_SetTab (controls.tab);
+	return controls.panels;
 }
 static qboolean EditorControls_CreateStatus (void)
 {
@@ -562,11 +642,19 @@ static qboolean EditorControls_CreateStatus (void)
 static void EditorControls_Create (void)
 {
 	if (controls.context) return;
+	/* Flat and dark, with one blue for what is chosen, lit or focused. */
 	ui_theme_t theme = UI_DefaultTheme ();
-	theme.button = (ui_color_t){0.14f, 0.16f, 0.20f, 0.96f};
-	theme.button_hover = (ui_color_t){0.28f, 0.32f, 0.39f, 1};
-	theme.button_pressed = (ui_color_t){0.38f, 0.43f, 0.52f, 1};
-	theme.text = (ui_color_t){1, 1, 1, 1}; theme.padding = 2; theme.spacing = 2;
+	theme.panel = (ui_color_t){0.21f, 0.21f, 0.22f, 0.98f};
+	theme.button = (ui_color_t){0.15f, 0.15f, 0.16f, 1};
+	theme.button_hover = (ui_color_t){0.27f, 0.27f, 0.29f, 1};
+	theme.button_pressed = (ui_color_t){0.11f, 0.11f, 0.12f, 1};
+	theme.button_checked = (ui_color_t){0.18f, 0.40f, 0.66f, 1};
+	theme.text_dim = (ui_color_t){0.58f, 0.59f, 0.61f, 1};
+	theme.selection = (ui_color_t){0.17f, 0.36f, 0.60f, 1};
+	theme.focus = (ui_color_t){0.33f, 0.58f, 0.92f, 1};
+	theme.check = (ui_color_t){0.33f, 0.58f, 0.92f, 1};
+	theme.outline = (ui_color_t){0.11f, 0.11f, 0.12f, 1};
+	theme.text = (ui_color_t){0.86f, 0.86f, 0.87f, 1}; theme.padding = 2; theme.spacing = 2;
 	controls.scale = EditorUI_Scale ();
 	theme.glyph_width = 8; theme.line_height = EditorControls_LineHeight ();
 	controls.theme = theme;
@@ -593,6 +681,8 @@ static void EditorControls_Create (void)
 		UI_SetExpand (controls.views[i], true, true);
 		UI_SetAction (controls.views[i], EditorControls_ViewAction, (void *)(intptr_t)(i + 1));
 	}
+	/* Under the map's inspector, which shows over the cards on its tab. */
+	if (!EditorControls_CreatePanels ()) { EditorControls_SetActive (false); return; }
 	controls.inspector = UI_Add (UI_Root (controls.context), UI_SCROLL, "");
 	if (!controls.inspector) { EditorControls_SetActive (false); return; }
 	UI_SetRect (controls.inspector, (ui_edges_t){1, 0, 1, 0}, (ui_edges_t){-224, 52, -4, 154});
@@ -698,7 +788,7 @@ static void EditorControls_Create (void)
 void EditorControls_SetActive (qboolean active)
 {
 	if (active) { EditorControls_Create (); EditorControls_Update (0, 0); return; }
-	EditorDialogs_Reset ();
+	EditorDialogs_Reset (); EditorNodePanels_Destroy ();
 	UI_Destroy (controls.context); memset (&controls, 0, sizeof (controls)); controls.view = -1; controls.scale = 1;
 }
 /* Open the menu with this title, for the console and key bindings; NULL or
@@ -722,6 +812,7 @@ void EditorControls_SetChrome (const editor_chrome_t *sizes)
 	chrome = sizes ? *sizes : default_chrome;
 	chrome.menu_height = q_max (0.0f, chrome.menu_height); chrome.status_height = q_max (0.0f, chrome.status_height);
 	chrome.tool_width = q_max (0.0f, chrome.tool_width); chrome.inspector_width = q_max (0.0f, chrome.inspector_width);
+	chrome.toolbar_height = q_max (0.0f, chrome.toolbar_height);
 }
 void EditorControls_CancelInput (void)
 {
@@ -738,6 +829,7 @@ qboolean EditorControls_ToggleInspector (void)
 	return true;
 }
 qboolean EditorControls_InspectorOpen (void) { return controls.context && controls.inspector_open; }
+qboolean EditorControls_NodePanelsShown (void) { return controls.context && controls.panels && UI_IsVisible (controls.hierarchy); }
 void EditorControls_Update (int x, int y)
 {
 	if (!controls.context) return;
@@ -757,9 +849,18 @@ void EditorControls_Update (int x, int y)
 	 * selection. A narrow one floats it over the scene while it has something
 	 * to show, and drops the tool strip; the Tools menu still has the tools. */
 	const qboolean roomy = units_wide >= chrome.dock_min_width;
-	const qboolean strip_visible = roomy && chrome.tool_width > 0;
+	const qboolean strip_visible = roomy && chrome.tool_width > 0 && controls.panels;
+	const qboolean toolbar_visible = roomy && chrome.toolbar_height > 0;
+	const float top_edge = chrome.menu_height + (toolbar_visible ? chrome.toolbar_height : 0);
 	controls.docked = roomy && chrome.inspector_width > 0;
-	qboolean panel_visible = controls.inspector_open && units_high >= 200 && (controls.docked || (selection.supported && units_wide >= 320));
+	/* The dock's tab follows what was chosen last: a node, or something of the map. */
+	const editor_node_id_t node = EditorNodeInspector_Selected ();
+	int tab = controls.tab;
+	if (node != controls.last_node) { tab = node != EDITOR_NODE_NONE ? 0 : 1; controls.last_node = node; }
+	if ((selection.kind != controls.selection.kind || selection.index != controls.selection.index) && selection.kind != EDITOR_INSPECT_NONE) tab = 1;
+	if (tab != controls.tab || (controls.panels && EditorNodePanels_Tab () != tab)) { controls.tab = tab; if (controls.panels) EditorNodePanels_SetTab (tab); controls.width = -1; }
+	const qboolean map_tab = !controls.panels || !controls.docked || controls.tab == 1;
+	qboolean panel_visible = controls.inspector_open && units_high >= 200 && (controls.docked || ((selection.supported || node != EDITOR_NODE_NONE) && units_wide >= 320));
 	qboolean selection_changed = selection.kind != controls.selection.kind || selection.index != controls.selection.index ||
 		(selection.kind == EDITOR_INSPECT_MULTIPLE && selection.count != controls.selection.count);
 	if (selection_changed)
@@ -830,7 +931,7 @@ void EditorControls_Update (int x, int y)
 		const float top = chrome.menu_height + 4;
 		height = q_min (height, units_high - top - chrome.status_height - 4);
 		if (controls.docked)
-			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,1}, (ui_edges_t){-chrome.inspector_width, chrome.menu_height, 0, -chrome.status_height});
+			UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,1}, (ui_edges_t){-chrome.inspector_width, top_edge + (controls.panels ? 24 : 0), 0, -chrome.status_height});
 		else UI_SetRect (controls.inspector, (ui_edges_t){1,0,1,0}, (ui_edges_t){-224, top, -4, top + height});
 		float hint = show_model ? 448 : show_light ? (selection.model_supported ? 246 : 158) : selection.model_supported ? 146 : 76;
 		UI_SetRect (controls.inspector_hint, (ui_edges_t){0,0,1,0}, (ui_edges_t){8,hint,-8,hint+12});
@@ -849,10 +950,10 @@ void EditorControls_Update (int x, int y)
 	UI_SetChecked (controls.collision, selection.collision_enabled);
 	UI_SetChecked (controls.automap, selection.automap_enabled);
 	UI_SetChecked (controls.character, selection.kind == EDITOR_INSPECT_MODEL && selection.model.character);
-	if (panel_visible != controls.inspector_visible)
+	if ((panel_visible && map_tab) != controls.inspector_visible)
 	{
-		UI_SetVisible (controls.inspector, panel_visible);
-		controls.inspector_visible = panel_visible;
+		UI_SetVisible (controls.inspector, panel_visible && map_tab);
+		controls.inspector_visible = panel_visible && map_tab;
 		controls.width = -1;
 	}
 	int view = (int)EditorUI_GetView ();
@@ -863,9 +964,17 @@ void EditorControls_Update (int x, int y)
 	}
 	/* Bars and panels. */
 	UI_SetRect (controls.menubar, (ui_edges_t){0, 0, 1, 0}, (ui_edges_t){0, 0, 0, chrome.menu_height});
-	UI_SetRect (controls.tools, (ui_edges_t){0, 0, 0, 1}, (ui_edges_t){0, chrome.menu_height, chrome.tool_width, -chrome.status_height});
+	UI_SetRect (controls.tools, (ui_edges_t){0, 0, 1, 0}, (ui_edges_t){0, chrome.menu_height, 0, chrome.menu_height + chrome.toolbar_height});
 	UI_SetRect (controls.status, (ui_edges_t){0, 1, 1, 1}, (ui_edges_t){0, -chrome.status_height, 0, 0});
-	UI_SetVisible (controls.tools, strip_visible);
+	UI_SetVisible (controls.tools, toolbar_visible);
+	if (controls.panels)
+	{
+		UI_SetRect (controls.hierarchy, (ui_edges_t){0, 0, 0, 1}, (ui_edges_t){0, top_edge, chrome.tool_width, -chrome.status_height});
+		UI_SetRect (controls.node_inspector, (ui_edges_t){1, 0, 1, 1}, (ui_edges_t){-chrome.inspector_width, top_edge, 0, -chrome.status_height});
+		UI_SetVisible (controls.hierarchy, strip_visible);
+		UI_SetVisible (controls.node_inspector, controls.docked && panel_visible);
+		EditorNodePanels_Update ();
+	}
 	UI_SetVisible (controls.bar, units_wide >= 600 && units_high >= 80);
 	/* Menu items and tool buttons follow their actions' state. Enabling is
 	 * only touched on a change, since disabling drops focus and hover. */
@@ -914,8 +1023,8 @@ void EditorControls_Update (int x, int y)
 	controls.width = glwidth; controls.height = glheight;
 	/* The scene gets what the bars and panels leave. */
 	const float left = strip_visible ? chrome.tool_width : 0, right = units_wide - (controls.docked && panel_visible ? chrome.inspector_width : 0);
-	const float viewport[4] = {EditorControls_Pixel (left), EditorControls_Pixel (chrome.menu_height),
-		EditorControls_Pixel (right) - EditorControls_Pixel (left), EditorControls_Pixel (units_high - chrome.status_height) - EditorControls_Pixel (chrome.menu_height)};
+	const float viewport[4] = {EditorControls_Pixel (left), EditorControls_Pixel (top_edge),
+		EditorControls_Pixel (right) - EditorControls_Pixel (left), EditorControls_Pixel (units_high - chrome.status_height) - EditorControls_Pixel (top_edge)};
 	EditorUI_SetViewport (viewport);
 	UI_SetTime (controls.context, realtime);
 	UI_MouseMove (controls.context, x / scale, y / scale);
@@ -954,6 +1063,12 @@ qboolean EditorControls_Scroll (int x, int y, float delta)
 		ui_rect_t r = UI_GetRect (controls.inspector);
 		if (ux >= r.x && uy >= r.y && ux < r.x + r.width && uy < r.y + r.height) return true;
 	}
+	for (int i = 0; controls.panels && i < 2; ++i)
+	{
+		ui_control_t *panel = i ? controls.node_inspector : controls.hierarchy;
+		ui_rect_t r = UI_GetRect (panel);
+		if (UI_IsVisible (panel) && ux >= r.x && uy >= r.y && ux < r.x + r.width && uy < r.y + r.height) return true;
+	}
 	return false;
 }
 qboolean EditorControls_Key (int key, qboolean down, qboolean ctrl, qboolean shift)
@@ -988,7 +1103,12 @@ qboolean EditorControls_Cancel (void)
 		qboolean handled = UI_Key (controls.context, UI_KEY_ESCAPE, true, false);
 		controls.escape_capture = handled; return handled;
 	}
-	if (UI_WantsText (controls.context)) { UI_Focus (controls.context, NULL); return true; }
+	if (UI_WantsText (controls.context))
+	{
+		/* Escape gives up what was typed in a node's field. */
+		if (controls.panels) EditorNodePanels_CancelEdit ();
+		UI_Focus (controls.context, NULL); return true;
+	}
 	return false;
 }
 void EditorControls_EscapeReleased (void)

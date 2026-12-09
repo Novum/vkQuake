@@ -60,6 +60,7 @@ Every command is an action. In the editor, **Help > Command Palette...** searche
 | Create | Cycle Created Type | `G` | `create.type` |
 | Create | Light | `H` | `create.light` |
 | Create | Player Start | `P` | `create.spawn` |
+| Create | Node | `N` | `create.node` |
 | Map | Play | `Ctrl+P`, `F9` | `map.play` |
 | Help | Command Palette... | `Ctrl+Shift+P` | `help.palette` |
 | Help | Keyboard Shortcuts | `F1` | `help.shortcuts` |

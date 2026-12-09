@@ -175,6 +175,13 @@ typedef struct
 	qboolean (*document_open) (void *context, const char *name);
 	/* Fails for an existing map unless overwrite is set. */
 	qboolean (*document_save_as) (void *context, const char *name, qboolean overwrite);
+	/* For the node panels: model files a Model component can name (paths of
+	 * at most 63 characters), the node templates there are, placing one and
+	 * saving a node as one. Each optional. */
+	size_t (*node_models) (void *context, char paths[][64], size_t capacity);
+	size_t (*node_templates) (void *context, char names[][64], size_t capacity);
+	uint32_t (*node_place_template) (void *context, const char *name, const float origin[3]);
+	qboolean (*node_save_template) (void *context, uint32_t id, const char *name);
 } editor_ui_adapter_t;
 
 typedef enum
@@ -278,6 +285,12 @@ qboolean EditorUI_CreateModel (const char *path);
  * vertical axes: X/Y in top, X/Z in front, and Y/Z in right. Screen
  * coordinates are window pixels; the viewport's centre maps to the view focus. */
 void EditorUI_ScreenToWorld (float x, float y, float *world_x, float *world_y);
+/* Where a new node goes: under the pointer when a shortcut or the scene's
+ * context menu placed it, else the middle of the view; on a surface in 3D,
+ * at the view's depth in 2D; on the grid. False if the editor is not on. */
+qboolean EditorUI_NodePlacement (vec3_t point);
+/* Selects a node of the node document, and lets the map's selection go. */
+void EditorUI_SelectNode (uint32_t id);
 void EditorUI_WorldToScreen (float x, float y, float *screen_x, float *screen_y);
 
 #endif
