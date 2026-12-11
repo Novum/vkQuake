@@ -1038,6 +1038,30 @@ void Key_Event (int key, qboolean down)
 	Key_EventWithKeycode (key, down, 0);
 }
 
+qboolean Key_GamepadNavigationActive (void)
+{
+	if (key_inputgrab.active || M_WaitingForKeyBinding ())
+		return false;
+	return key_dest == key_menu || key_dest == key_console;
+}
+
+void Key_GamepadNavigate (int key, qboolean repeat)
+{
+	static const int arrows[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW};
+
+	switch (key_dest)
+	{
+	case key_menu:
+		M_Keydown (arrows[key - K_DPAD_UP], repeat);
+		break;
+	case key_console:
+		Key_Console (arrows[key - K_DPAD_UP]);
+		break;
+	default:
+		break;
+	}
+}
+
 /*
 ===================
 Key_EventWithKeycode
@@ -1052,18 +1076,20 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 {
 	char *kb;
 	char  cmd[1024];
+	const int physical_key = key;
 
 	if (key < 0 || key >= MAX_KEYS)
 		return;
 
+	const qboolean gamepad_navigation = down && key >= K_DPAD_UP && key <= K_DPAD_RIGHT && Key_GamepadNavigationActive ();
+
 	if (key >= K_LTHUMB && key <= K_TOUCHPAD)
 	{
-		const int physical_key = key;
-		if (!down && gamepad_active_key[physical_key])
+		if (gamepad_active_key[physical_key])
 			key = gamepad_active_key[physical_key];
-		else if (down && gamepad_active_key[physical_key])
-			key = gamepad_active_key[physical_key];
-		else if (down && joy_altmodifier_pressed && (!keybindings[key] || strcmp (keybindings[key], "+altmodifier")))
+		else if (down && !key_inputgrab.active && !gamepad_navigation && joy_altmodifier_pressed &&
+			(key_dest == key_game || M_WaitingForKeyBinding ()) &&
+			(!keybindings[key] || strcmp (keybindings[key], "+altmodifier")))
 		{
 			const int altkey = key + (K_LTHUMB_ALT - K_LTHUMB);
 			if (keybindings[altkey] || !keybindings[key])
@@ -1089,7 +1115,7 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	{
 		if (keydown[key])
 		{
-			if (key_dest == key_game && !con_forcedup)
+			if (key_dest == key_game && !con_forcedup && !gamepad_navigation)
 				return; // ignore autorepeats in game mode
 		}
 	}
@@ -1106,6 +1132,12 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 			if (keycode > 0)
 				key_inputgrab.lastchar = keycode;
 		}
+		return;
+	}
+
+	if (gamepad_navigation)
+	{
+		Key_GamepadNavigate (physical_key, repeat);
 		return;
 	}
 

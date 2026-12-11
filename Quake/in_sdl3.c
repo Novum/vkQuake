@@ -119,8 +119,7 @@ void IN_ShutdownJoystick (void)
 {
 	IN_Rumble (0, 0, 0);
 	IN_SetGyroAvailable (false);
-	IN_SetGamepadInputActive (false);
-	joy_altmodifier_pressed = false;
+	IN_ClearGamepadStates ();
 	SDL_QuitSubSystem (SDL_INIT_GAMEPAD);
 }
 
@@ -196,7 +195,6 @@ void IN_SendKeyEvents (void)
 			break;
 		case SDL_EVENT_KEY_DOWN:
 		case SDL_EVENT_KEY_UP:
-			IN_SetGamepadInputActive (false);
 			down = event.key.down;
 
 			if (in_debugkeys.value)
@@ -207,7 +205,8 @@ void IN_SendKeyEvents (void)
 			key = IN_SDL_ScancodeToQuakeKey (event.key.scancode);
 
 			// though we also pass along the key using the proper current layout for Y/N prompts
-			Key_EventWithKeycode (key, down, event.key.key);
+			IN_KeyboardEvent (key, down, event.key.repeat,
+				(event.key.mod & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0, event.key.key);
 			break;
 
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -280,8 +279,7 @@ void IN_SendKeyEvents (void)
 			{
 				IN_Rumble (0, 0, 0);
 				IN_SetGyroAvailable (false);
-				IN_SetGamepadInputActive (false);
-				joy_altmodifier_pressed = false;
+				IN_ClearGamepadStates ();
 				SDL_CloseGamepad (joy_active_controller);
 				joy_active_controller = NULL;
 				joy_active_instaceid = 0;

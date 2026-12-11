@@ -76,6 +76,8 @@ static cvar_t joy_flick_adjust_speed = {"joy_flick_adjust_speed", "30", CVAR_ARC
 #define SDL_GamepadAxis		 SDL_GameControllerAxis
 #define SDL_GetGamepadButton SDL_GameControllerGetButton
 #define SDL_GetGamepadAxis	 SDL_GameControllerGetAxis
+#define SDL_GetGamepadVendor SDL_GameControllerGetVendor
+#define SDL_GetGamepadProduct SDL_GameControllerGetProduct
 
 #define SDL_EVENT_MOUSE_MOTION SDL_MOUSEMOTION
 
@@ -450,21 +452,101 @@ typedef struct joyaxis_s
 	float y;
 } joyaxis_t;
 
-typedef struct joy_buttonstate_s
+typedef struct
 {
-	qboolean buttondown[SDL_GAMEPAD_BUTTON_COUNT];
-} joybuttonstate_t;
+	qboolean down;
+	double repeat_at;
+	int sent_key;
+} joykeystate_t;
 
 typedef struct axisstate_s
 {
 	float axisvalue[SDL_GAMEPAD_AXIS_COUNT]; // normalized to +-1
 } joyaxisstate_t;
 
-static joybuttonstate_t joy_buttonstate;
-static joyaxisstate_t	joy_axisstate;
+static joykeystate_t joy_buttons[SDL_GAMEPAD_BUTTON_COUNT];
+static joykeystate_t joy_triggers[2];
+static joyaxisstate_t joy_axisstate;
+static int joy_menu_direction;
+static double joy_menu_repeat_at;
 
-static double joy_buttontimer[SDL_GAMEPAD_BUTTON_COUNT];
-static double joy_emulatedkeytimer[6];
+static const int deck_desktop_keys[] = {K_UPARROW, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW, K_ENTER, K_ESCAPE};
+_Static_assert (countof (deck_desktop_keys) == K_BBUTTON - K_DPAD_UP + 1, "Deck navigation key mapping");
+
+typedef enum { DECK_NO_PRESS, DECK_KEYBOARD_PRESS, DECK_GAMEPAD_PRESS } deck_press_source_t;
+
+typedef struct
+{
+	deck_press_source_t unpaired;
+	double pressed_at;
+	qboolean skip_keyboard;
+	qboolean skip_keyboard_repeat;
+} deck_navigation_t;
+
+static deck_navigation_t deck_navigation[countof (deck_desktop_keys)];
+
+static qboolean IN_DeckUiPairedPress (int button, qboolean gamepad)
+{
+	if (button < K_DPAD_UP || button > K_BBUTTON || !joy_enable.value || !joy_active_controller ||
+		SDL_GetGamepadVendor (joy_active_controller) != 0x28de || SDL_GetGamepadProduct (joy_active_controller) != 0x1205)
+		return false;
+
+	deck_navigation_t *state = &deck_navigation[button - K_DPAD_UP];
+	const deck_press_source_t source = gamepad ? DECK_GAMEPAD_PRESS : DECK_KEYBOARD_PRESS;
+	const double now = Sys_DoubleTime ();
+	/* Steam's Desktop layout can send a keyboard alias alongside the Deck's
+	 * SDL button. Match one press from each source, including when the first
+	 * press has already changed menus. Wayland can report both keyboards as one seat. */
+	if (state->unpaired != DECK_NO_PRESS && state->unpaired != source && now - state->pressed_at <= 0.05)
+	{
+		state->unpaired = DECK_NO_PRESS;
+		if (gamepad && (button == K_ABUTTON || button == K_BBUTTON))
+			state->skip_keyboard_repeat = true;
+		return true;
+	}
+
+	state->unpaired = DECK_NO_PRESS;
+	if ((key_dest == key_menu || key_dest == key_console) && Key_GamepadNavigationActive ())
+	{
+		state->unpaired = source;
+		state->pressed_at = now;
+	}
+	return false;
+}
+
+void IN_KeyboardEvent (int key, qboolean down, qboolean repeat, qboolean modified, int keycode)
+{
+	for (int i = 0; i < countof (deck_desktop_keys); ++i)
+	{
+		if (key != deck_desktop_keys[i])
+			continue;
+
+		deck_navigation_t *state = &deck_navigation[i];
+		if (!down)
+		{
+			const qboolean skip = state->skip_keyboard;
+			state->skip_keyboard = state->skip_keyboard_repeat = false;
+			if (skip)
+				return;
+		}
+		else if (repeat)
+		{
+			if (state->skip_keyboard || state->skip_keyboard_repeat)
+				return;
+		}
+		else
+		{
+			state->skip_keyboard_repeat = false;
+			state->skip_keyboard = !modified && IN_DeckUiPairedPress (K_DPAD_UP + i, false);
+			if (state->skip_keyboard)
+				return;
+		}
+		break;
+	}
+
+	IN_SetGamepadInputActive (false);
+	Key_EventWithKeycode (key, down, keycode);
+}
 
 /*
 ================
@@ -599,37 +681,98 @@ and generates key repeats if the button is held down.
 Adapted from DarkPlaces by lordhavoc
 ================
 */
-static void IN_JoyKeyEvent (qboolean wasdown, qboolean isdown, int key, double *timer)
+static void IN_JoyKeyEvent (joykeystate_t *state, int key, qboolean down, double now)
 {
-	// we can't use `realtime` for key repeats because it is not monotomic
-	const double currenttime = Sys_DoubleTime ();
-
-	if (wasdown)
+	const qboolean repeatable = key >= K_DPAD_UP && key <= K_DPAD_RIGHT && Key_GamepadNavigationActive ();
+	if (down != state->down)
 	{
-		if (isdown)
+		state->down = down;
+		state->repeat_at = down && repeatable ? now + 0.4 : 0.0;
+		if (down)
 		{
-			if (currenttime >= *timer)
-			{
-				*timer = currenttime + 0.1;
-				IN_SetGamepadInputActive (true);
-				Key_Event (key, true);
-			}
-		}
-		else
-		{
-			*timer = 0;
 			IN_SetGamepadInputActive (true);
-			Key_Event (key, false);
+			if (IN_DeckUiPairedPress (key, true))
+				return;
+			state->sent_key = key;
+			if (key_dest == key_console && (key == K_ABUTTON || key == K_BBUTTON) && Key_GamepadNavigationActive ())
+				state->sent_key = deck_desktop_keys[key - K_DPAD_UP];
+			Key_Event (state->sent_key, true);
+		}
+		else if (state->sent_key)
+		{
+			const int sent_key = state->sent_key;
+			state->sent_key = 0;
+			Key_Event (sent_key, false);
 		}
 	}
-	else
+	else if (!repeatable)
+		state->repeat_at = 0.0;
+	else if (down && state->sent_key && state->repeat_at && now >= state->repeat_at)
 	{
-		if (isdown)
+		state->repeat_at = now + 0.1;
+		IN_SetGamepadInputActive (true);
+		Key_Event (state->sent_key, true);
+	}
+}
+
+void IN_ClearGamepadStates (void)
+{
+	for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
+		if (joy_buttons[i].sent_key)
+			Key_Event (joy_buttons[i].sent_key, false);
+	if (joy_triggers[0].down)
+		Key_Event (K_LTRIGGER, false);
+	if (joy_triggers[1].down)
+		Key_Event (K_RTRIGGER, false);
+
+	memset (joy_buttons, 0, sizeof (joy_buttons));
+	memset (joy_triggers, 0, sizeof (joy_triggers));
+	memset (deck_navigation, 0, sizeof (deck_navigation));
+	memset (&joy_axisstate, 0, sizeof (joy_axisstate));
+	joy_menu_direction = 0;
+	joy_menu_repeat_at = 0.0;
+	joy_altmodifier_pressed = false;
+	gyro_button_pressed = false;
+	IN_SetGamepadInputActive (false);
+	IN_ResetFlickState ();
+}
+
+static void IN_GamepadNavigate (float x, float y, double now)
+{
+	const float press_threshold = 0.55f;
+	const float release_threshold = 0.35f;
+	const int old_direction = joy_menu_direction;
+	const float deflections[] = {-y, y, -x, x};
+	int direction = old_direction;
+
+	// Keep the current direction until the stick moves back toward center on that axis.
+	if (!direction || deflections[direction - K_DPAD_UP] < release_threshold)
+	{
+		direction = 0;
+		float strongest = press_threshold;
+		for (int i = 0; i < countof (deflections); ++i)
 		{
-			*timer = currenttime + 0.5;
-			IN_SetGamepadInputActive (true);
-			Key_Event (key, true);
+			if (deflections[i] > strongest)
+			{
+				direction = K_DPAD_UP + i;
+				strongest = deflections[i];
+			}
 		}
+	}
+	joy_menu_direction = direction;
+
+	if (!direction || !Key_GamepadNavigationActive ())
+	{
+		joy_menu_repeat_at = 0.0;
+		return;
+	}
+
+	if (direction != old_direction || (joy_menu_repeat_at && now >= joy_menu_repeat_at))
+	{
+		const qboolean repeat = direction == old_direction;
+		joy_menu_repeat_at = now + (repeat ? 0.1 : 0.4);
+		IN_SetGamepadInputActive (true);
+		Key_GamepadNavigate (direction, repeat);
 	}
 }
 
@@ -642,87 +785,52 @@ Emit key events for game controller buttons, including emulated buttons for anal
 */
 void IN_Commands (void)
 {
-	joyaxisstate_t newaxisstate;
-	int			   i;
-	const float	   stickthreshold = 0.9;
-	const float	   triggerthreshold = joy_deadzone_trigger.value;
-
 	if (!joy_enable.value)
+	{
+		IN_ClearGamepadStates ();
 		return;
+	}
 
 	if (!joy_active_controller)
 		return;
 
+	const double now = Sys_DoubleTime ();
 	// emit key events for controller buttons
-	for (i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+	for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
 	{
-		qboolean newstate = SDL_GetGamepadButton (joy_active_controller, (SDL_GamepadButton)i);
-		qboolean oldstate = joy_buttonstate.buttondown[i];
-		int		 key;
-
-		joy_buttonstate.buttondown[i] = newstate;
-		key = IN_KeyForControllerButton ((SDL_GamepadButton)i);
-		if (key_dest != key_game && !M_WaitingForKeyBinding ())
-		{
-			if (key == K_DPAD_UP)
-				key = K_UPARROW;
-			else if (key == K_DPAD_DOWN)
-				key = K_DOWNARROW;
-			else if (key == K_DPAD_LEFT)
-				key = K_LEFTARROW;
-			else if (key == K_DPAD_RIGHT)
-				key = K_RIGHTARROW;
-		}
-
-		// NOTE: This can cause a reentrant call of IN_Commands, via SCR_ModalMessage when confirming a new game.
-		IN_JoyKeyEvent (oldstate, newstate, key, &joy_buttontimer[i]);
+		const int key = IN_KeyForControllerButton ((SDL_GamepadButton)i);
+		if (!key)
+			continue;
+		// Dispatch can poll again while a modal menu dialog is open.
+		IN_JoyKeyEvent (&joy_buttons[i], key, SDL_GetGamepadButton (joy_active_controller, (SDL_GamepadButton)i), now);
+		if (!joy_active_controller || !joy_enable.value)
+			return;
 	}
 
-	for (i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++)
-	{
-		newaxisstate.axisvalue[i] = SDL_GetGamepadAxis (joy_active_controller, (SDL_GamepadAxis)i) / 32768.0f;
-	}
+	for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
+		joy_axisstate.axisvalue[i] = SDL_GetGamepadAxis (joy_active_controller, (SDL_GamepadAxis)i) / 32768.0f;
+
+	const joyaxis_t left = {joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX], joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY]};
+	const joyaxis_t right = {joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHTX], joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHTY]};
 
 	if (key_dest == key_game && !gamepad_input_active)
 	{
-		joyaxis_t move_axis = {newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX], newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY]};
-		joyaxis_t look_axis = {newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHTX], newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHTY]};
-		if (joy_swapmovelook.value)
-		{
-			const joyaxis_t temp = move_axis;
-			move_axis = look_axis;
-			look_axis = temp;
-		}
+		const joyaxis_t move_axis = joy_swapmovelook.value ? right : left;
+		const joyaxis_t look_axis = joy_swapmovelook.value ? left : right;
 		if (IN_AxisMagnitude (look_axis) > joy_deadzone_look.value || IN_AxisMagnitude (move_axis) > joy_deadzone_move.value)
 			IN_SetGamepadInputActive (true);
 	}
 
-	// emit emulated arrow keys so the analog sticks can be used in the menu
-	if (key_dest != key_game)
+	IN_GamepadNavigate (left.x, left.y, now);
+
+	const int trigger_keys[] = {K_LTRIGGER, K_RTRIGGER};
+	const int trigger_axes[] = {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
+	const float trigger_threshold = CLAMP (0.f, joy_deadzone_trigger.value, 1.f);
+	for (int i = 0; i < countof (joy_triggers); ++i)
 	{
-		IN_JoyKeyEvent (
-			joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX] < -stickthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX] < -stickthreshold, K_LEFTARROW,
-			&joy_emulatedkeytimer[0]);
-		IN_JoyKeyEvent (
-			joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX] > stickthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTX] > stickthreshold, K_RIGHTARROW,
-			&joy_emulatedkeytimer[1]);
-		IN_JoyKeyEvent (
-			joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY] < -stickthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY] < -stickthreshold, K_UPARROW,
-			&joy_emulatedkeytimer[2]);
-		IN_JoyKeyEvent (
-			joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY] > stickthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFTY] > stickthreshold, K_DOWNARROW,
-			&joy_emulatedkeytimer[3]);
+		const float threshold = joy_triggers[i].down ? q_max (0.f, trigger_threshold - 0.05f) : trigger_threshold;
+		IN_JoyKeyEvent (&joy_triggers[i], trigger_keys[i], joy_axisstate.axisvalue[trigger_axes[i]] > threshold, now);
 	}
-
-	// emit emulated keys for the analog triggers
-	IN_JoyKeyEvent (
-		joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > triggerthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > triggerthreshold,
-		K_LTRIGGER, &joy_emulatedkeytimer[4]);
-	IN_JoyKeyEvent (
-		joy_axisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > triggerthreshold, newaxisstate.axisvalue[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > triggerthreshold,
-		K_RTRIGGER, &joy_emulatedkeytimer[5]);
-
-	joy_axisstate = newaxisstate;
 
 	if (IN_JoyActive () && IN_HasRumble () && !gyro_calibration_samples && joy_rumble.value > 0.f)
 	{

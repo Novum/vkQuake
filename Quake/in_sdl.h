@@ -1,6 +1,8 @@
 void	 IN_StartupJoystick (void);
 void	 IN_ShutdownJoystick (void);
 void	 IN_SetGamepadInputActive (qboolean active);
+void	 IN_KeyboardEvent (int key, qboolean down, qboolean repeat, qboolean modified, int keycode);
+void	 IN_ClearGamepadStates (void);
 qboolean IN_HasRumble (void);
 void	 IN_Rumble (uint16_t low_frequency, uint16_t high_frequency, uint32_t duration_ms);
 void	 IN_SetGyroAvailable (qboolean available);

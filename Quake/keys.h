@@ -191,6 +191,8 @@ void Key_GetGrabbedInput (int *lastkey, int *lastchar);
 
 void	 Key_Event (int key, qboolean down);
 void	 Key_EventWithKeycode (int key, qboolean down, int keycode);
+qboolean Key_GamepadNavigationActive (void);
+void	 Key_GamepadNavigate (int key, qboolean repeat);
 void	 Char_Event (int key);
 qboolean Key_TextEntry (void);
 
