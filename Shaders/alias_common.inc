@@ -5,7 +5,9 @@
 #include "radiance_highlight.glsl"
 #include "radiance_model_normal.glsl"
 #endif
+#if ALIAS_ALPHA_TEST
 #include "cutout.glsl"
+#endif
 
 vec4 AliasFragmentColor ()
 {

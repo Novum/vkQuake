@@ -51,6 +51,13 @@ vec3 RC_SkyAmbient(vec3 n){return vec3(0);}
 #define discard { testDiscarded=true; return vec4(0); }
 #define RC_GI_LOOKUP_POINT(position,normal) (position)
 #include "alias_common.inc"
+#undef RC_RECEIVER_REUSE
+#undef RC_RECEIVER_MODEL_CULL
+#define RC_RECEIVER_REUSE 0
+#define RC_RECEIVER_MODEL_CULL 0
+#define AliasFragmentColor AliasForwardFragmentColor
+#include "alias_common.inc"
+#undef AliasFragmentColor
 #undef discard
 bool near(vec3 a,vec3 b){return all(lessThan(abs(a-b),vec3(.0001)));}
 void reset(float divisor){
@@ -101,9 +108,9 @@ void main(){
  /* The weapon in the hand is lit at the eye: its light is gathered there,
   * not where the point is drawn, which may be inside a wall, and not taken
   * from the shared cache, which holds the light where things are drawn. */
- reset(1);ubo.flags=0x40;in_world_position=vec3(0,0,40);value=AliasFragmentColor();
+ reset(1);ubo.flags=0x40;in_world_position=vec3(0,0,40);value=AliasForwardFragmentColor();
  ok=ok&&indirectFallback==1&&directFallback==1&&indirectAt==vec3(10,20,30)&&directAt==vec3(10,20,30)&&near(value.rgb,vec3(.75,.4,.3));
- reset(1);ubo.flags=0x40;gain=0;value=AliasFragmentColor();ok=ok&&indirectFallback==0&&directFallback==1&&directAt==vec3(10,20,30);
+ reset(1);ubo.flags=0x40;gain=0;value=AliasForwardFragmentColor();ok=ok&&indirectFallback==0&&directFallback==1&&directAt==vec3(10,20,30);
  store(11,ok);
  reset(1);ubo.flags=1;ubo.entalpha=.5;value=AliasFragmentColor();store(12,near(value.rgb,vec3(.55,.25,.975))&&abs(value.a-.4)<.0001);
  reset(1);ubo.flags=1;rcLighting.bounce_parameters.w=1;rcLighting.bounce_parameters.z=1.5;
@@ -125,8 +132,9 @@ void main(){
  reset(1);push_constants.receiver_token=38;for(int i=0;i<81;++i)positions[i]=vec3(0,0,40);depths[69]=.75;value=AliasFragmentColor();
  ok=ok&&testDiscarded&&indirectFallback==0&&directFallback==0;
  /* A nearer sample from this same draw is the adjacent triangle at a shared
-  * edge, not an occluder: it must not cut a dashed hole through the model. */
- reset(1);push_constants.receiver_token=37;for(int i=0;i<81;++i)positions[i]=vec3(0,0,40);
+  * edge, not an occluder. Keep every tap outside the reuse distance so the
+  * fragment exercises both lighting fallbacks after surviving the cull. */
+ reset(1);push_constants.receiver_token=37;for(int i=0;i<81;++i)positions[i]=vec3(0,0,80);
  depths[69]=.75;ids[69]=uvec2(37,99);value=AliasFragmentColor();
  ok=ok&&!testDiscarded&&indirectFallback==1&&directFallback==1;
  /* Receiver depth is one sample per pixel, so MSAA must never cull on it. */

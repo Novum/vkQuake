@@ -15,6 +15,7 @@ void Con_Printf (const char *fmt, ...) { (void)fmt; }
 void Cvar_SetValueQuick (cvar_t *var, float value) { var->value = value; }
 void GL_SetObjectName (uint64_t object, VkObjectType type, const char *name) { (void)object; (void)type; (void)name; }
 void R_RecordECSVisualCull (VkCommandBuffer commands) { (void)commands; }
+qboolean R_KRU_Active (void) { return false; }
 int r_framecount;
 uint32_t GL_RenderFrameSlot (void) { return 0; }
 void RCExperimentalCaptureFinish (VkCommandBuffer c, VkRenderPass p, VkFramebuffer f, uint32_t s, VkRenderPass mp, VkFramebuffer mf, uint32_t ms) { (void)c; (void)p; (void)f; (void)s; (void)mp; (void)mf; (void)ms; }

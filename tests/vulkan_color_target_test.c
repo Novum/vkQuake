@@ -51,6 +51,13 @@ qboolean R_Post_CreateTent (VkImageView picture, VkImage picture_image, int widt
 VkImageView R_Post_TentView (void) { return VK_NULL_HANDLE; }
 qboolean R_Post_BloomTexture (VkImageView *view, VkSampler *sampler) { return false; }
 qboolean R_Post_DofTexture (VkImageView *view, VkSampler *sampler) { return false; }
+/* This fixture exercises scene targets with temporal upscaling disabled. */
+qboolean R_KRU_Create (VkImageView scene, VkImage depth, VkImageView depth_view, int render_width, int render_height, int width, int height)
+{
+	(void)scene; (void)depth; (void)depth_view; (void)render_width; (void)render_height; (void)width; (void)height;
+	return false;
+}
+void R_KRU_Destroy (void) {}
 VkResult R_TryCreateRenderPasses (void)
 { assert (ssao_live && !passes_live); if (fault ()) return VK_ERROR_OUT_OF_DEVICE_MEMORY; passes_live = true; return VK_SUCCESS; }
 void R_DestroyRenderPasses (void) { assert (passes_live); passes_live = false; }
