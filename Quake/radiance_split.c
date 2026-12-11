@@ -16,9 +16,19 @@ enum { RC_SPLIT_KEYS, RC_SPLIT_SLOT_PROBES, RC_SPLIT_PROBE_DATA, RC_SPLIT_CURSOR
 #define RC_SPLIT_FLAG_BOUNCE 2u
 #define RC_SPLIT_VIEW_FLOATS 32
 
+/* Dispatch commands follow the diagnostic counters in the counters buffer.
+ * The indices here match the compact stage in radiance_split_build.comp. */
+#define RC_SPLIT_COUNTER_WORDS 16u
+enum
+{
+	RC_SPLIT_DISPATCH_PROBES = 0,
+	RC_SPLIT_DISPATCH_MERGE = RC_SPLIT_DISPATCH_PROBES + RC_SPLIT_CASCADES,
+	RC_SPLIT_DISPATCH_NEIGHBOURS = RC_SPLIT_DISPATCH_MERGE + RC_SPLIT_CASCADES,
+	RC_SPLIT_DISPATCH_IRRADIANCE,
+	RC_SPLIT_DISPATCH_COUNT
+};
+
 #define RC_SPLIT_TIMING_RING 8u
-static const uint32_t rc_split_probe_limit[RC_SPLIT_CASCADES] = {RC_SPLIT_PROBES0, 8192u, 4096u, 1024u};
-static const uint32_t rc_split_directions[RC_SPLIT_CASCADES] = {32u, 128u, 512u, 2048u};
 
 typedef struct
 {
@@ -89,6 +99,8 @@ static bool RCSplit_Buffer (VkPhysicalDevice physical, unsigned index, VkDeviceS
 {
 	VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
 		.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+	if (index == RC_SPLIT_COUNTERS)
+		info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
 	if (vkCreateBuffer (rc_split.device, &info, NULL, &rc_split.buffers[index]) != VK_SUCCESS) return false;
 	VkMemoryRequirements requirements;
 	vkGetBufferMemoryRequirements (rc_split.device, rc_split.buffers[index], &requirements);
@@ -125,7 +137,7 @@ static bool RCSplit_Shared (VkPhysicalDevice physical, VkDevice device)
 		[RC_SPLIT_SLOT_PROBES] = (VkDeviceSize)RC_SPLIT_CASCADES * RC_SPLIT_SLOTS * 4,
 		[RC_SPLIT_PROBE_DATA] = (VkDeviceSize)RC_SPLIT_PROBES * 16,
 		[RC_SPLIT_CURSORS] = (VkDeviceSize)RC_SPLIT_PROBES * 4,
-		[RC_SPLIT_COUNTERS] = 64,
+		[RC_SPLIT_COUNTERS] = RC_SPLIT_COUNTER_WORDS * sizeof (uint32_t) + RC_SPLIT_DISPATCH_COUNT * sizeof (VkDispatchIndirectCommand),
 		[RC_SPLIT_DEPOSITS] = (VkDeviceSize)RC_SPLIT_RECORDS * 16,
 		[RC_SPLIT_MERGED] = (VkDeviceSize)RC_SPLIT_RECORDS * 4,
 		[RC_SPLIT_IRRADIANCE_DATA] = (VkDeviceSize)RC_SPLIT_PROBES0 * RC_SPLIT_IRRADIANCE_TEXELS * 4,
@@ -287,13 +299,34 @@ static void RCSplit_DispatchPixels (VkCommandBuffer command, const rc_split_pipe
 	RCSplit_Barrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
 }
 
-static void RCSplit_Dispatch (VkCommandBuffer command, const rc_split_pipelines_t *p, rc_split_push_t *push,
-	uint32_t stage, uint32_t cascade, uint32_t invocations)
+/* The lookup, selection, and trace use the same 8x8 tile of ray-stride squares. */
+static void RCSplit_DispatchRays (VkCommandBuffer command, const rc_split_pipelines_t *p, rc_split_push_t *push, uint32_t stage)
+{
+	push->stage = stage; push->cascade = 0;
+	vkCmdPushConstants (command, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (*push), push);
+	const uint32_t stride = push->extent[2];
+	vkCmdDispatch (command, (push->extent[0] - 1u) / stride / 8u + 1u, (push->extent[1] - 1u) / stride / 8u + 1u, 1);
+	RCSplit_Barrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+}
+
+static void RCSplit_Compact (VkCommandBuffer command, const rc_split_pipelines_t *p, rc_split_push_t *push, uint32_t cascade)
+{
+	push->stage = RC_SPLIT_COMPACT; push->cascade = cascade;
+	vkCmdPushConstants (command, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (*push), push);
+	vkCmdDispatch (command, RC_SPLIT_SLOTS / 64u, 1, 1);
+	const VkMemoryBarrier compacted = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+		.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
+	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+		VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &compacted, 0, NULL, 0, NULL);
+}
+
+static void RCSplit_DispatchProbes (VkCommandBuffer command, const rc_split_pipelines_t *p, rc_split_push_t *push,
+	uint32_t stage, uint32_t cascade, uint32_t dispatch)
 {
 	push->stage = stage; push->cascade = cascade;
 	vkCmdPushConstants (command, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (*push), push);
-	/* Every 1D stage stays below 65535 groups (largest: 2M records / 64). */
-	vkCmdDispatch (command, (invocations + 63u) / 64u, 1, 1);
+	const VkDeviceSize offset = RC_SPLIT_COUNTER_WORDS * sizeof (uint32_t) + dispatch * sizeof (VkDispatchIndirectCommand);
+	vkCmdDispatchIndirect (command, rc_split.buffers[RC_SPLIT_COUNTERS], offset);
 	RCSplit_Barrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
 }
 
@@ -388,11 +421,15 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 		}
 		return false;
 	}
+	/* Each receiver pixel inserts at most one cascade 0 key. */
+	const uint32_t pixels = width * height;
+	const uint32_t probe_bound = pixels < RC_SPLIT_PROBES0 ? pixels : RC_SPLIT_PROBES0;
 	/* Previous frames' split passes and this frame's direct pass come first. */
-	VkMemoryBarrier entry = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+	VkMemoryBarrier entry = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+		.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
 		.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
-	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-		0, 1, &entry, 0, NULL, 0, NULL);
+	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &entry, 0, NULL, 0, NULL);
 	RCSplit_TimingBegin (command);
 	RCSplit_Timestamp (command, 0);
 	static const unsigned cleared[] = {RC_SPLIT_KEYS, RC_SPLIT_CURSORS, RC_SPLIT_COUNTERS, RC_SPLIT_DEPOSITS};
@@ -401,7 +438,11 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 			vkCmdFillBuffer (command, rc_split.buffers[cleared[i]], 0, VK_WHOLE_SIZE, 0);
 	rc_split.deposits_zero = true;
 	vkCmdUpdateBuffer (command, rc_split.buffers[RC_SPLIT_VIEW], 0, sizeof (view), view);
-	RCSplit_Barrier (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	/* An empty cascade's dispatch stays zero from the clear. */
+	const VkMemoryBarrier initialized = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
+	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+		0, 1, &initialized, 0, NULL, 0, NULL);
 	rc_split_push_t push = {.camera_spacing = {q->camera[0], q->camera[1], q->camera[2], q->spacing},
 		.lengths = {q->t0, q->length_scale, q->lod_cells, q->ray_offset}, .extent = {width, height, q->stride ? q->stride : 1u, q->frame},
 		.ray_cap = q->ray_cap, .flags = (q->sampled_lights ? RC_SPLIT_FLAG_SAMPLED_LIGHTS : 0u) | (q->bounce ? RC_SPLIT_FLAG_BOUNCE : 0u)};
@@ -410,56 +451,49 @@ bool RCSplit_Record (VkCommandBuffer command, VkDescriptorSet direct_set, VkDesc
 	vkCmdBindPipeline (command, VK_PIPELINE_BIND_POINT_COMPUTE, p->build);
 	vkCmdBindDescriptorSets (command, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 3, sets, 0, NULL);
 	RCSplit_DispatchPixels (command, p, &push, RC_SPLIT_INSERT_PIXELS, width, height);
-	RCSplit_Dispatch (command, p, &push, RC_SPLIT_COMPACT, 0, RC_SPLIT_SLOTS);
-	RCSplit_DispatchPixels (command, p, &push, RC_SPLIT_LOOKUP_PIXELS, width, height);
-	{
-		/* Ray-stride squares in 8x8 tiles. */
-		const uint32_t stride = push.extent[2];
-		push.stage = RC_SPLIT_SELECT_PIXELS; push.cascade = 0;
-		vkCmdPushConstants (command, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (push), &push);
-		vkCmdDispatch (command, ((width + stride - 1u) / stride + 7u) / 8u, ((height + stride - 1u) / stride + 7u) / 8u, 1);
-		RCSplit_Barrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-	}
-	RCSplit_Dispatch (command, p, &push, RC_SPLIT_NEIGHBOURS, 0, rc_split_probe_limit[0] * 27u);
+	RCSplit_Compact (command, p, &push, 0);
+	RCSplit_DispatchRays (command, p, &push, RC_SPLIT_LOOKUP_PIXELS);
+	RCSplit_DispatchRays (command, p, &push, RC_SPLIT_SELECT_PIXELS);
+	RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_NEIGHBOURS, 0, RC_SPLIT_DISPATCH_NEIGHBOURS);
 	for (uint32_t cascade = 1; cascade < RC_SPLIT_CASCADES; ++cascade)
 	{
-		RCSplit_Dispatch (command, p, &push, RC_SPLIT_INSERT_PARENTS, cascade, rc_split_probe_limit[cascade - 1]);
-		RCSplit_Dispatch (command, p, &push, RC_SPLIT_COMPACT, cascade, RC_SPLIT_SLOTS);
-		RCSplit_Dispatch (command, p, &push, RC_SPLIT_LINK_PARENTS, cascade, rc_split_probe_limit[cascade - 1]);
+		RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_INSERT_PARENTS, cascade, RC_SPLIT_DISPATCH_PROBES + cascade - 1);
+		RCSplit_Compact (command, p, &push, cascade);
+		RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_LINK_PARENTS, cascade, RC_SPLIT_DISPATCH_PROBES + cascade - 1);
 	}
 	for (uint32_t cascade = RC_SPLIT_CASCADES; cascade-- > 0;)
-		RCSplit_Dispatch (command, p, &push, RC_SPLIT_OFFSETS, cascade, rc_split_probe_limit[cascade]);
+		RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_OFFSETS, cascade, RC_SPLIT_DISPATCH_PROBES + cascade);
 	RCSplit_Timestamp (command, 1);
 	/* Rays from receivers, split across cascades. */
 	vkCmdBindPipeline (command, VK_PIPELINE_BIND_POINT_COMPUTE, p->trace);
-	push.stage = 0; push.cascade = 0;
-	vkCmdPushConstants (command, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof (push), &push);
-	/* One lane per ray-stride square, 8x8 squares per group. */
-	const uint32_t stride = push.extent[2];
-	vkCmdDispatch (command, ((width + stride - 1u) / stride + 7u) / 8u, ((height + stride - 1u) / stride + 7u) / 8u, 1);
-	RCSplit_Barrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+	RCSplit_DispatchRays (command, p, &push, 0);
 	RCSplit_Timestamp (command, 2);
 	/* Merge top-down, convolve cascade 0, shade receivers. */
 	vkCmdBindPipeline (command, VK_PIPELINE_BIND_POINT_COMPUTE, p->resolve);
 	for (uint32_t cascade = RC_SPLIT_CASCADES; cascade-- > 0;)
-		RCSplit_Dispatch (command, p, &push, RC_SPLIT_MERGE, cascade, rc_split_probe_limit[cascade] * rc_split_directions[cascade]);
+		RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_MERGE, cascade, RC_SPLIT_DISPATCH_MERGE + cascade);
 	RCSplit_Timestamp (command, 3);
-	RCSplit_Dispatch (command, p, &push, RC_SPLIT_IRRADIANCE, 0, rc_split_probe_limit[0] * RC_SPLIT_IRRADIANCE_TEXELS);
+	RCSplit_DispatchProbes (command, p, &push, RC_SPLIT_IRRADIANCE, 0, RC_SPLIT_DISPATCH_IRRADIANCE);
 	RCSplit_Timestamp (command, 4);
 	RCSplit_DispatchPixels (command, p, &push, RC_SPLIT_SHADE, width, height);
 	RCSplit_Timestamp (command, 5);
 	/* Keep this frame's cascade 0 table and irradiance for the next frame's
 	 * bounces, and its merged radiance for the next frame's history
-	 * (RC_SplitHistory). The copies are small (7 MB). */
+	 * (RC_SplitHistory). The copied tables can only name indices below the
+	 * bound, even if the next frame uses a larger render size. */
 	VkMemoryBarrier to_copy = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
 		.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
 	vkCmdPipelineBarrier (command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &to_copy, 0, NULL, 0, NULL);
-	static const unsigned copies[][2] = {{RC_SPLIT_KEYS, RC_SPLIT_PREVIOUS_KEYS}, {RC_SPLIT_SLOT_PROBES, RC_SPLIT_PREVIOUS_SLOT_PROBES},
-		{RC_SPLIT_IRRADIANCE_DATA, RC_SPLIT_PREVIOUS_IRRADIANCE}, {RC_SPLIT_MERGED, RC_SPLIT_PREVIOUS_MERGED}};
+	const struct { unsigned source, destination; VkDeviceSize size; } copies[] = {
+		{RC_SPLIT_KEYS, RC_SPLIT_PREVIOUS_KEYS, rc_split.sizes[RC_SPLIT_PREVIOUS_KEYS]},
+		{RC_SPLIT_SLOT_PROBES, RC_SPLIT_PREVIOUS_SLOT_PROBES, rc_split.sizes[RC_SPLIT_PREVIOUS_SLOT_PROBES]},
+		{RC_SPLIT_IRRADIANCE_DATA, RC_SPLIT_PREVIOUS_IRRADIANCE, (VkDeviceSize)probe_bound * RC_SPLIT_IRRADIANCE_TEXELS * sizeof (uint32_t)},
+		{RC_SPLIT_MERGED, RC_SPLIT_PREVIOUS_MERGED, (VkDeviceSize)probe_bound * 32u * sizeof (uint32_t)},
+	};
 	for (unsigned i = 0; i < sizeof (copies) / sizeof (copies[0]); ++i)
 	{
-		VkBufferCopy region = {0, 0, rc_split.sizes[copies[i][1]]};
-		vkCmdCopyBuffer (command, rc_split.buffers[copies[i][0]], rc_split.buffers[copies[i][1]], 1, &region);
+		const VkBufferCopy region = {0, 0, copies[i].size};
+		vkCmdCopyBuffer (command, rc_split.buffers[copies[i].source], rc_split.buffers[copies[i].destination], 1, &region);
 	}
 	if (rc_split.readback_data)
 	{

@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sv_humanoid.h"
 #include "r_ssao.h"
 #include "r_godrays.h"
+#include "r_kru.h"
 #include "radiance_receiver_capture.h"
 #include "radiance_receiver_model.h"
 #include "radiance_receiver_frame.h"
@@ -389,6 +390,210 @@ R_SetupContext
 */
 vrect_t r_scene_vrect;
 
+typedef struct
+{
+	qmodel_t *world;
+	uint32_t serial;
+	vec3_t origin;
+	vec3_t forward;
+	float unjittered[16];
+	kru_camera_t frame;
+	bool indirect;
+} kru_camera_sample_t;
+
+/* View setup can overlap recording the previous frame. That frame's end
+ * task completes before draw_done can advance the counter a second time. */
+static kru_camera_sample_t kru_cameras[DOUBLE_BUFFERED];
+
+#define KRU_OBJECT_LIMIT 4096u
+#define KRU_OBJECT_HASH_SIZE (2u * KRU_OBJECT_LIMIT)
+
+typedef struct
+{
+	const entity_t *entity;
+	const void *geometry;
+	const qmodel_t *model;
+	uint32_t generation;
+	int pose[2];
+	float blend;
+	float model_to_world[16];
+	float current_to_previous[16];
+	bool motion_valid;
+} kru_object_state_t;
+
+typedef struct
+{
+	SDL_SpinLock lock;
+	uint32_t object_count;
+	uint32_t hash[KRU_OBJECT_HASH_SIZE];
+	kru_object_state_t objects[KRU_OBJECT_LIMIT];
+	uint32_t draw_count;
+	struct { uint32_t object, token; } draws[R_KRU_MAX_OBJECT_MOTIONS];
+} kru_object_frame_t;
+
+static kru_object_frame_t kru_objects[DOUBLE_BUFFERED];
+
+#if !defined(USE_SDL3)
+#define SDL_LockSpinlock SDL_AtomicLock
+#define SDL_UnlockSpinlock SDL_AtomicUnlock
+#endif
+
+const kru_camera_t *R_KRU_GetCamera (uint32_t frame)
+{
+	const kru_camera_sample_t *camera = &kru_cameras[frame % DOUBLE_BUFFERED];
+	return camera->world && camera->serial == frame ? &camera->frame : NULL;
+}
+
+/* Call when render tasks have drained, for example on resource teardown. */
+void R_KRU_InvalidateCamera (void)
+{
+	memset (kru_cameras, 0, sizeof (kru_cameras));
+}
+
+static uint32_t R_KRU_ObjectBucket (const kru_object_frame_t *frame, const entity_t *entity, const void *geometry)
+{
+	uint32_t hash = (uint32_t)(((uintptr_t)entity >> 3) ^ ((uintptr_t)geometry >> 4));
+	hash = (hash ^ (hash >> 16)) * 0x7feb352du;
+	uint32_t bucket = (hash ^ (hash >> 15)) & (KRU_OBJECT_HASH_SIZE - 1u);
+	while (frame->hash[bucket])
+	{
+		const kru_object_state_t *object = &frame->objects[frame->hash[bucket] - 1u];
+		if (object->entity == entity && object->geometry == geometry) break;
+		bucket = (bucket + 1u) & (KRU_OBJECT_HASH_SIZE - 1u);
+	}
+	return bucket;
+}
+
+uint32_t R_KRU_TrackObject (const entity_t *entity, const void *geometry, const float transform[16], int pose_a, int pose_b, float blend)
+{
+	const uint32_t serial = (uint32_t)r_framecount;
+	const kru_camera_t *camera = R_KRU_GetCamera (serial);
+	if (!camera) return 0;
+	if (pose_a == pose_b) blend = 0;
+
+	kru_object_frame_t *frame = &kru_objects[serial % DOUBLE_BUFFERED];
+	SDL_LockSpinlock (&frame->lock);
+	const uint32_t bucket = R_KRU_ObjectBucket (frame, entity, geometry);
+	uint32_t index = frame->hash[bucket];
+	if (!index && frame->object_count < KRU_OBJECT_LIMIT)
+	{
+		index = ++frame->object_count;
+		frame->hash[bucket] = index;
+		kru_object_state_t *state = &frame->objects[index - 1u];
+		state->entity = entity;
+		state->geometry = geometry;
+		state->model = entity->model;
+		state->generation = entity->render_generation;
+		state->pose[0] = pose_a;
+		state->pose[1] = pose_b;
+		state->blend = blend;
+		state->motion_valid = false;
+		memcpy (state->model_to_world, transform, sizeof (state->model_to_world));
+		if (camera->previous_valid)
+		{
+			const kru_object_frame_t *previous = &kru_objects[(serial - 1u) % DOUBLE_BUFFERED];
+			const uint32_t old_index = previous->hash[R_KRU_ObjectBucket (previous, entity, geometry)];
+			if (old_index)
+			{
+				const kru_object_state_t *old = &previous->objects[old_index - 1u];
+				float world_to_model[16], inverse_view_projection[16];
+				if (state->generation == old->generation && state->model == old->model && pose_a == old->pose[0] && pose_b == old->pose[1] &&
+					blend == old->blend && Radiance_InvertMatrix (transform, world_to_model))
+				{
+					float previous_model[16];
+					memcpy (previous_model, old->model_to_world, sizeof (previous_model));
+					memcpy (inverse_view_projection, camera->inverse_view_projection, sizeof (inverse_view_projection));
+					memcpy (state->current_to_previous, camera->previous_view_projection, sizeof (state->current_to_previous));
+					MatrixMultiply (state->current_to_previous, previous_model);
+					MatrixMultiply (state->current_to_previous, world_to_model);
+					MatrixMultiply (state->current_to_previous, inverse_view_projection);
+					state->motion_valid = true;
+				}
+			}
+		}
+	}
+	SDL_UnlockSpinlock (&frame->lock);
+	return index;
+}
+
+void R_KRU_RecordObjectDraw (uint32_t object, uint32_t token)
+{
+	if (!object) return;
+	kru_object_frame_t *frame = &kru_objects[(uint32_t)r_framecount % DOUBLE_BUFFERED];
+	SDL_LockSpinlock (&frame->lock);
+	if (frame->objects[object - 1u].motion_valid && frame->draw_count < R_KRU_MAX_OBJECT_MOTIONS)
+	{
+		frame->draws[frame->draw_count].object = object;
+		frame->draws[frame->draw_count++].token = token;
+	}
+	SDL_UnlockSpinlock (&frame->lock);
+}
+
+static float R_KRU_Halton (uint32_t index, uint32_t base)
+{
+	float value = 0.0f, scale = 1.0f;
+	for (; index; index /= base)
+	{
+		scale /= (float)base;
+		value += scale * (float)(index % base);
+	}
+	return value;
+}
+
+static void R_KRU_SetupCamera (void)
+{
+	const uint32_t serial = (uint32_t)r_framecount;
+	kru_camera_sample_t *camera = &kru_cameras[serial % DOUBLE_BUFFERED];
+	camera->world = NULL;
+	if (!R_KRU_Active () || render_warp || r_scene_vrect.width <= 0 || r_scene_vrect.height <= 0)
+		return;
+
+	const kru_camera_sample_t *previous = &kru_cameras[(serial - 1u) % DOUBLE_BUFFERED];
+	const int32_t viewport[4] = {r_scene_vrect.x, r_scene_vrect.y, r_scene_vrect.width, r_scene_vrect.height};
+	vec3_t travel;
+	VectorSubtract (r_refdef.vieworg, previous->origin, travel);
+	const bool continuous = serial > 0 && previous->serial == serial - 1u && previous->world == cl.worldmodel &&
+		!memcmp (previous->frame.viewport, viewport, sizeof (viewport)) && DotProduct (travel, travel) <= 128.0f * 128.0f &&
+		DotProduct (previous->forward, vpn) > 0.5f;
+
+	const uint32_t phase = serial % 16u + 1u;
+	const float jitter[2] = {R_KRU_Halton (phase, 2) - 0.5f, R_KRU_Halton (phase, 3) - 0.5f};
+	const float clip_x = 2.0f * jitter[0] / viewport[2], clip_y = 2.0f * jitter[1] / viewport[3];
+	float view_projection[16];
+	memcpy (view_projection, vulkan_globals.view_projection_matrix, sizeof (view_projection));
+	for (int column = 0; column < 16; column += 4)
+	{
+		view_projection[column] += clip_x * view_projection[column + 3];
+		view_projection[column + 1] += clip_y * view_projection[column + 3];
+	}
+	if (!Radiance_InvertMatrix (view_projection, camera->frame.inverse_view_projection))
+		return;
+
+	camera->world = cl.worldmodel;
+	camera->serial = serial;
+	camera->indirect = indirect;
+	memcpy (camera->frame.viewport, viewport, sizeof (viewport));
+	VectorCopy (r_refdef.vieworg, camera->origin);
+	VectorCopy (vpn, camera->forward);
+	memcpy (camera->unjittered, vulkan_globals.view_projection_matrix, sizeof (camera->unjittered));
+	memcpy (camera->frame.previous_view_projection, continuous ? previous->unjittered : camera->unjittered, sizeof (camera->unjittered));
+	memcpy (camera->frame.jitter, jitter, sizeof (jitter));
+	camera->frame.near_plane = vulkan_globals.projection_matrix[14];
+	camera->frame.previous_valid = continuous;
+	camera->frame.stationary = continuous && !memcmp (camera->unjittered, previous->unjittered, sizeof (camera->unjittered));
+	/* No drawing task uses this slot until the camera setup is complete. */
+	kru_object_frame_t *objects = &kru_objects[serial % DOUBLE_BUFFERED];
+	memset (objects->hash, 0, sizeof (objects->hash));
+	objects->object_count = 0;
+	objects->draw_count = 0;
+
+	/* The reverse-Z projection has clip.w=-view.z. Changing these entries
+	 * adds the same pixel offset used above for the combined transform. */
+	vulkan_globals.projection_matrix[8] -= clip_x;
+	vulkan_globals.projection_matrix[9] -= clip_y;
+	memcpy (vulkan_globals.view_projection_matrix, view_projection, sizeof (view_projection));
+}
+
 static void R_SceneViewport (cb_context_t *cbx, float min_depth)
 {
 	const VkViewport viewport = {r_scene_vrect.x, r_scene_vrect.y, r_scene_vrect.width, r_scene_vrect.height, min_depth, 1.0f};
@@ -402,6 +607,7 @@ static void R_SetupContext (cb_context_t *cbx)
 	cbx->receiver_brush_context = NULL;
 	cbx->receiver_mvp = NULL;
 	cbx->receiver_instance_base = 0;
+	cbx->kru_object = 0;
 	R_SceneViewport (cbx, 0.0f);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), vulkan_globals.view_projection_matrix);
@@ -471,6 +677,7 @@ static void R_SetupViewBeforeMark (void *unused)
 
 	R_SetFrustum (r_fovx, r_fovy); // johnfitz -- use r_fov* vars
 	R_SetupMatrices ();
+	R_KRU_SetupCamera ();
 	R_PrepareDebugEntityInfo ();
 
 	// johnfitz -- cheat-protect some draw modes
@@ -1351,6 +1558,35 @@ static void R_ShowSkeletons (cb_context_t *cbx)
  * back to the ordinary world commands whenever staging fails. */
 /* World workers, one brush-entity capture per entity worker, then opaque world liquids. */
 #define RC_EXPERIMENTAL_WATER_SLOT (NUM_WORLD_CBX + NUM_ENTITIES_CBX)
+
+_Static_assert (sizeof (kru_object_motion_t) == 80 && offsetof (kru_object_motion_t, token) == 64, "KRU object shader layout");
+
+static int R_KRU_CompareObjectMotions (const void *left, const void *right)
+{
+	const kru_object_motion_t *a = left, *b = right;
+	return (a->token > b->token) - (a->token < b->token);
+}
+
+uint32_t R_KRU_CopyObjectMotions (uint32_t serial, kru_object_motion_t *out, uint32_t capacity, uint32_t *first_dynamic_token)
+{
+	const kru_camera_sample_t *camera = &kru_cameras[serial % DOUBLE_BUFFERED];
+	if (first_dynamic_token)
+		/* Indirect batches can contain instanced brush models, so none of
+		 * their world tokens prove that the corresponding surface is static. */
+		*first_dynamic_token = camera->indirect ? 1u : 1u + NUM_WORLD_CBX * RC_EXPERIMENTAL_CAPTURE_CAPACITY;
+	if (!out || !R_KRU_GetCamera (serial) || !RCReceiverFrame_Active (serial)) return 0;
+
+	const kru_object_frame_t *frame = &kru_objects[serial % DOUBLE_BUFFERED];
+	const uint32_t count = q_min (frame->draw_count, capacity);
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		out[i] = (kru_object_motion_t){.token = frame->draws[i].token};
+		memcpy (out[i].current_to_previous, frame->objects[frame->draws[i].object - 1u].current_to_previous, sizeof (out[i].current_to_previous));
+	}
+	qsort (out, count, sizeof (*out), R_KRU_CompareObjectMotions);
+	return count;
+}
+
 #define RC_EXPERIMENTAL_CAPTURE_WORKERS (RC_EXPERIMENTAL_WATER_SLOT + 1)
 static rc_receiver_world_capture_t rc_capture_workers[RC_EXPERIMENTAL_CAPTURE_WORKERS];
 static rc_receiver_world_draw_t rc_capture_draws[RC_EXPERIMENTAL_CAPTURE_WORKERS][RC_EXPERIMENTAL_CAPTURE_CAPACITY];

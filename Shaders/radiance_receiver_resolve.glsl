@@ -111,6 +111,9 @@ float RC_ReceiverUpscaleRadius()
 {
     float radius=1.0;
 #ifndef RC_RECEIVER_PLAIN_UPSCALE
+#ifdef RC_RECEIVER_FIXED_RADIUS
+    if(RC_RECEIVER_FIXED_RADIUS) return radius;
+#endif
     if(rcReceiver.normalThreshold.z>1.0) radius+=clamp(rcReceiver.normalThreshold.w,0.0,15.0);
 #endif
     return radius;
@@ -122,7 +125,7 @@ bool RC_TextureReceiverTap(ivec2 tap,ivec2 extent,uvec2 id,vec3 position,vec3 no
         RC_ReceiverGeometry(id,position,normal,otherID,otherPosition,otherNormal);
 }
 #endif
-bool RC_ReceiverField(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, uint field, out vec3 result)
+bool RC_ReceiverFieldFrom(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, uint field, int firstAttempt, out vec3 result)
 {
     result=vec3(0);
     ivec2 localPixel=pixel-rcReceiver.viewport.xy;
@@ -144,7 +147,7 @@ bool RC_ReceiverField(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, uint fi
      * a tap only enters or leaves at the kernel edge, where its weight is zero. */
     /* Probes can leave GI texels empty deep in folds. Search wider before
      * leaving the filtered path, whose result looks different. */
-    for(int attempt=0;attempt<(field==1u?2:1) && total<=0.0;++attempt) {
+    for(int attempt=firstAttempt;attempt<(field==1u?2:1) && total<=0.0;++attempt) {
     if(attempt>0) radius=max(radius*2.0,4.0);
     int stride=max(int(ceil(radius/3.0)),1),reach=int(ceil(radius/float(stride)));
     ivec2 lattice=(base/stride)*stride;
@@ -199,6 +202,10 @@ bool RC_ReceiverField(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, uint fi
     }
 #endif
     return !(any(isnan(result)) || any(isinf(result)));
+}
+bool RC_ReceiverField(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, uint field, out vec3 result)
+{
+    return RC_ReceiverFieldFrom(pixel,id,position,normal,field,0,result);
 }
 bool RC_ReceiverIndirect(ivec2 pixel, uvec2 id, vec3 position, vec3 normal, out vec3 indirect) {
     return RC_ReceiverField(pixel,id,position,normal,1u,indirect);
@@ -343,9 +350,9 @@ void RC_ReceiverLighting(ivec2 pixel,uvec2 id,vec3 position,vec3 normal,bool wan
         direct/=directTotal; minimum/=directTotal;
         directValid=RC_ReceiverFinite(direct) && RC_ReceiverFinite(minimum);
     } else { direct=vec3(0); minimum=vec3(0); }
-    /* The rare empty kernel takes the GI lookup's wider search. */
+    /* An empty kernel has already rejected every tap at the original radius. */
     if(indirectTotal>0.0) { indirect/=indirectTotal; indirectValid=RC_ReceiverFinite(indirect); }
-    else if(wantIndirect) indirectValid=RC_ReceiverField(pixel,id,position,normal,1u,indirect);
+    else if(wantIndirect) indirectValid=RC_ReceiverFieldFrom(pixel,id,position,normal,1u,1,indirect);
 #else
     if(wantIndirect) indirectValid=RC_ReceiverIndirect(pixel,id,position,normal,indirect);
     directValid=RC_ReceiverDirect(pixel,id,position,normal,direct,minimum);

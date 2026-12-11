@@ -51,12 +51,18 @@ vec4 AliasFragmentColor ()
 		 * eye, so near a wall it reaches into it or past it; its light, and
 		 * the material's reflections and shadows, are gathered at the eye,
 		 * which is always in the open. Only the normal varies across it. */
+#if RC_RECEIVER_REUSE
+		/* The receiver capture excludes the viewmodel. */
+		const vec3 lit_at = in_world_position;
+#else
 		const bool at_eye = (ubo.flags & 0x40u) != 0u;
 		const vec3 lit_at = at_eye ? rcLighting.gi_camera_fade.xyz : in_world_position;
+#endif
 		float bounce_gain = RC_BounceGain () * RC_IndirectDistanceWeight (lit_at);
 		vec3 direct, minimum;
 		/* Which lights the receivers found shadowed (radiance_light_record.glsl). */
 		uvec4 pbr_record = uvec4 (0u);
+#if !RC_RECEIVER_REUSE
 		if (at_eye)
 		{
 			if (bounce_gain > 0.0)
@@ -64,6 +70,7 @@ vec4 AliasFragmentColor ()
 			RC_EvaluateDirectSided (lit_at, normal, two_sided, direct, minimum);
 		}
 		else
+#endif
 		{
 #if RC_RECEIVER_FULL_LIGHT
 		RC_ReceiverFullLight (ivec2(gl_FragCoord.xy), indirect, direct, minimum);

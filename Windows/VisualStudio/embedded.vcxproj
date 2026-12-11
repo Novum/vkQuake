@@ -328,6 +328,39 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
       <FileType>Document</FileType>
       <AdditionalInputs>$(SolutionDir)..\..\Shaders\radiance_highlight.glsl;%(AdditionalInputs)</AdditionalInputs>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_motion.comp">
+      <FileType>Document</FileType>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">"$(VULKAN_SDK)\bin\glslangValidator.exe" -g -V --target-env vulkan1.1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.spv" kru_motion_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -g -V --target-env vulkan1.1 -DKRU_OBJECT_MOTION=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.spv" kru_motion_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.c"
+if errorlevel 1 exit /b 1</Command>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Debug\kru_motion_objects.comp.c</Outputs>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">"$(VULKAN_SDK)\bin\glslangValidator.exe" -V --target-env vulkan1.1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.spv" kru_motion_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.c"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\glslangValidator.exe" -V --target-env vulkan1.1 -DKRU_OBJECT_MOTION=1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(VULKAN_SDK)\bin\spirv-opt.exe" -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv"
+if errorlevel 1 exit /b 1
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.spv" kru_motion_objects_comp_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.c"
+if errorlevel 1 exit /b 1</Command>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion.comp.c;$(SolutionDir)..\..\Shaders\Compiled\Release\kru_motion_objects.comp.c</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_splat.comp">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\kru_common.glsl;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_resolve.comp">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\kru_common.glsl;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\ssao_composite.frag">
       <FileType>Document</FileType>
       <AdditionalInputs>$(SolutionDir)..\..\Shaders\ssao_composite.inc;%(AdditionalInputs)</AdditionalInputs>
@@ -747,7 +780,7 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
       <Command>"$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe" "$(SolutionDir)..\..\Quake\vkquake.pak" "$(SolutionDir)..\..\Misc\vq_pak" "$(SolutionDir)..\..\Misc\vq_pak\vq_pak_contents.txt"
 "$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe" -c "$(SolutionDir)..\..\Quake\vkquake.pak" vkquake.pak "$(SolutionDir)..\..\Quake\embedded_pak.c"</Command>
       <Outputs>$(SolutionDir)..\..\Quake\vkquake.pak;$(SolutionDir)..\..\Quake\embedded_pak.c</Outputs>
-      <AdditionalInputs>$(SolutionDir)..\..\Misc\vq_pak\gfx\conback.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-020.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-000.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-001.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-021.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-148.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\mainmenu2.lmp;$(SolutionDir)..\..\Misc\vq_pak\gfx\p_mods.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\sp_maps.lmp;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m1@c49d.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m2@0caa.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m4@958e.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m2@fbfe.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m3@237a.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m7@10a8.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@63f4.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@76ec.ent;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1.openpbr;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_normal.png;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_orm.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.json;$(SolutionDir)..\..\Misc\vq_pak\default.cfg;$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe;$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe</AdditionalInputs>
+      <AdditionalInputs>$(SolutionDir)..\..\Misc\vq_pak\gfx\conback.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-020.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-000.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-001.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-021.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\crosshair-148.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\mainmenu2.lmp;$(SolutionDir)..\..\Misc\vq_pak\gfx\p_mods.png;$(SolutionDir)..\..\Misc\vq_pak\gfx\sp_maps.lmp;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m1@c49d.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m2@0caa.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e1m4@958e.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m2@fbfe.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m3@237a.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\e2m7@10a8.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@63f4.ent;$(SolutionDir)..\..\Misc\vq_pak\maps\r2m3@76ec.ent;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1.openpbr;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_normal.png;$(SolutionDir)..\..\Misc\vq_pak\textures\stone1_orm.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.png;$(SolutionDir)..\..\Misc\vq_pak\fonts\quiver_ui.json;$(SolutionDir)..\..\Misc\vq_pak\default.cfg;$(SolutionDir)..\..\Misc\vq_pak\steamdeck.cfg;$(SolutionDir)Build-mkpak\$(Platform)\$(Configuration)\mkpak.exe;$(SolutionDir)Build-bintoc\$(Platform)\$(Configuration)\bintoc.exe</AdditionalInputs>
     </CustomBuild>
   </ItemGroup>
   <PropertyGroup Label="Globals">
@@ -1330,6 +1363,7 @@ if errorlevel 1 exit /b 1</Command>
   </ImportGroup>
   <ItemGroup>
     <None Include="..\..\Shaders\radiance_receiver_scale.glsl" />
+    <None Include="..\..\Shaders\kru_common.glsl" />
     <None Include="..\..\Shaders\radiance_receiver_shadows.glsl" />
     <None Include="..\..\Shaders\radiance_receiver_shadow_metadata.glsl" />
     <None Include="..\..\Shaders\radiance_receiver_shadow_source.glsl" />

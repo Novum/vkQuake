@@ -178,6 +178,7 @@ bool RadianceInputs_Create (radiance_gpu_inputs_t *inputs, VkPhysicalDevice phys
 	inputs->bindless = true;
 	const VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 	VkDescriptorSetLayoutBinding bindings[8] = {0};
+	VkDescriptorBindingFlags binding_flags[sizeof (bindings) / sizeof (bindings[0])] = {0};
 	uint32_t binding_count = 0;
 	for (uint32_t i = 0; i < 6; ++i)
 	{
@@ -186,17 +187,15 @@ bool RadianceInputs_Create (radiance_gpu_inputs_t *inputs, VkPhysicalDevice phys
 				(i == 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
 			.descriptorCount = i == 3 ? RC_ATLAS_PAGES : 1, .stageFlags = stages};
 	}
-	bindings[binding_count++] = (VkDescriptorSetLayoutBinding){.binding = 8,
-		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = RC_BINDLESS_MATERIALS,
-		.stageFlags = stages};
-	bindings[binding_count++] = (VkDescriptorSetLayoutBinding){.binding = 9,
-		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = RC_BINDLESS_MATERIALS,
-		.stageFlags = stages};
-	VkDescriptorBindingFlags binding_flags[10] = {0};
-	binding_flags[8] = binding_flags[9] =
-		VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+	for (uint32_t binding = 8; binding <= 9; ++binding)
+	{
+		binding_flags[binding_count] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+		bindings[binding_count++] = (VkDescriptorSetLayoutBinding){.binding = binding,
+			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = RC_BINDLESS_MATERIALS,
+			.stageFlags = stages};
+	}
 	VkDescriptorSetLayoutBindingFlagsCreateInfo flags = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-		.bindingCount = 10, .pBindingFlags = binding_flags};
+		.bindingCount = binding_count, .pBindingFlags = binding_flags};
 	VkDescriptorSetLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
 		.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
 		.bindingCount = binding_count, .pBindings = bindings, .pNext = &flags};

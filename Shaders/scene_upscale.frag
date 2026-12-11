@@ -51,11 +51,34 @@ vec3 SampleBicubic (vec2 uv, vec2 source_size)
 	return color;
 }
 
+vec3 KruPerceptual (ivec2 pixel, ivec2 limit)
+{
+	vec3 color = max (texelFetch (scene_color, clamp (pixel, ivec2 (0), limit), 0).rgb, 0.0);
+	return color / (1.0 + color);
+}
+
+vec3 SampleKru (ivec2 limit)
+{
+	const ivec2 pixel = ivec2 (gl_FragCoord.xy);
+	const vec3 center = KruPerceptual (pixel, limit);
+	const vec3 left = KruPerceptual (pixel + ivec2 (-1, 0), limit);
+	const vec3 right = KruPerceptual (pixel + ivec2 (1, 0), limit);
+	const vec3 top = KruPerceptual (pixel + ivec2 (0, -1), limit);
+	const vec3 bottom = KruPerceptual (pixel + ivec2 (0, 1), limit);
+	const vec3 low = min (center, min (min (left, right), min (top, bottom)));
+	const vec3 high = max (center, max (max (left, right), max (top, bottom)));
+	const vec3 sharpened = center + 0.3 * (center - 0.25 * (left + right + top + bottom));
+	const vec3 bounded = min (clamp (sharpened, low, high), 0.999);
+	return pow (bounded / (1.0 - bounded), vec3 (1.0 / 2.2));
+}
+
 void main ()
 {
 	const vec2 source_size = vec2 (textureSize (scene_color, 0));
 	if (upscale_filter == 0)
 		out_color = vec4 (SampleClassic (source_size), 1.0);
+	else if (upscale_filter == 2)
+		out_color = vec4 (SampleKru (ivec2 (source_size) - 1), 1.0);
 	else
 		out_color = vec4 (SampleBicubic (gl_FragCoord.xy * output_size_rcp, source_size), 1.0);
 }

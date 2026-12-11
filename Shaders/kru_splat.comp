@@ -1,0 +1,35 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+
+#include "kru_common.glsl"
+
+layout (std430, set = 0, binding = 6) buffer KruWinners
+{
+	uint64_t winners[];
+};
+
+layout (local_size_x = 8, local_size_y = 8) in;
+void main ()
+{
+	const ivec2 source = ivec2 (gl_GlobalInvocationID.xy);
+	if (kru.use_history == 0u || any (greaterThanEqual (source, kru.output_size)))
+		return;
+
+	const vec4 geometry = texelFetch (kru_history_geometry, source, 0);
+	if (!(geometry.w > 0.2) || !(geometry.x > 0.0) || !KruFinite (geometry.x) || !KruFinite (geometry.yz))
+		return;
+
+	const vec2 position = vec2 (source) + 0.5 + geometry.yz;
+	if (any (lessThan (position, vec2 (0.0))) || any (greaterThanEqual (position, vec2 (kru.output_size))))
+		return;
+
+	const ivec2 target = ivec2 (floor (position));
+	const uint width = uint (kru.output_size.x);
+	const uint index = uint (source.y) * width + uint (source.x);
+	const uint destination = uint (target.y) * width + uint (target.x);
+	// Positive IEEE depth bits sort from nearest to farthest. The source index breaks ties.
+	const uint64_t winner = (uint64_t (floatBitsToUint (geometry.x)) << 32) | uint64_t (index);
+	atomicMin (winners[destination], winner);
+}

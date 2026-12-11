@@ -74,6 +74,9 @@ shaders = [
     'Shaders/meshlet_hiz_reduce.comp',
     'Shaders/postprocess.frag',
     'Shaders/scene_upscale.frag',
+    'Shaders/kru_motion.comp',
+    'Shaders/kru_splat.comp',
+    'Shaders/kru_resolve.comp',
     'Shaders/ssao_composite.frag',
     'Shaders/ssao_composite_debug.frag',
     'Shaders/ssao_composite_msaa_debug.frag',
@@ -232,6 +235,7 @@ run_generate_embedded_pak = custom_target('run-embed_vkquake_pak',
 
 # shader sources compiled multiple times with different preprocessor defines
 shader_variants = [
+    ['Shaders/kru_motion.comp', 'kru_motion_objects.comp', ['-DKRU_OBJECT_MOTION=1']],
     ['Shaders/basic.frag', 'basic.frag', []],
     ['Shaders/basic.frag', 'basic_oit.frag', ['-DWBOIT=1']],
     ['Shaders/basic.frag', 'basic_mboit_moment.frag', ['-DMBOIT=1']],
@@ -287,6 +291,9 @@ shader_variants += [
     ['Shaders/radiance_receiver_direct.comp', 'radiance_receiver_direct_fast_rt.comp', ['-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_sw.comp', []],
     ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_rt.comp', ['-DRC_HARDWARE_RAY_QUERY=1']],
+    ['Shaders/radiance_receiver_light.comp', 'radiance_receiver_light_no_record.comp', ['-DRC_RECEIVER_LIGHT_NO_RECORD=1']],
+    ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_no_record_sw.comp', ['-DRC_RECEIVER_LIGHT_NO_RECORD=1']],
+    ['Shaders/radiance_receiver_light_miss.comp', 'radiance_receiver_light_miss_no_record_rt.comp', ['-DRC_RECEIVER_LIGHT_NO_RECORD=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/world.frag', 'world_receiver_forward_lit.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1']],
     ['Shaders/world.frag', 'world_receiver_forward_lit_rt.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1', '-DRC_HARDWARE_RAY_QUERY=1']],
     ['Shaders/alias.frag', 'alias_receiver_forward_lit.frag', ['-DRADIANCE_LIGHTING=1', '-DRC_RECEIVER_REUSE=1', '-DRC_RECEIVER_MODEL_CULL=1', '-DRC_RECEIVER_TEXTURE_FILTER=1', '-DRC_RECEIVER_FULL_LIGHT=1']],
@@ -387,6 +394,9 @@ foreach job : shader_jobs
     # Keep the large shared-memory filter helper explicit as well as in the
     # compiler depfile, so header-only edits also rebuild an existing target.
     filter_dependencies = name == 'radiance_receiver_filter.comp' ? files('Shaders/radiance_receiver_filter_axis.glsl') : []
+    if name in ['kru_splat.comp', 'kru_resolve.comp']
+        filter_dependencies += files('Shaders/kru_common.glsl')
+    endif
     if source.contains('radiance') or name.contains('radiance') or name.contains('receiver')
         filter_dependencies += files('Shaders/radiance_light_query_free.glsl', 'Shaders/radiance_light_record.glsl')
     endif
@@ -431,6 +441,14 @@ foreach job : shader_jobs
         radiance_test_trace_spv = spv
     elif name == 'radiance_merge.comp'
         radiance_test_merge_spv = spv
+    elif name == 'kru_splat.comp'
+        kru_splat_spv = spv
+    elif name == 'kru_resolve.comp'
+        kru_resolve_spv = spv
+    elif name == 'kru_motion.comp'
+        kru_motion_spv = spv
+    elif name == 'kru_motion_objects.comp'
+        kru_motion_objects_spv = spv
     endif
     shaders_c += custom_target(name.underscorify() + '_c',
         input : spv,
@@ -648,6 +666,7 @@ srcs = [
     'Quake/r_godrays.c',
     'Quake/r_flare.c',
     'Quake/r_post.c',
+    'Quake/r_kru.c',
     'Quake/cl_volume.c',
     'Quake/phys_body.c',
     'Quake/stance.c',
@@ -1758,6 +1777,10 @@ tent_gpu_spv = custom_target('tent_gpu_spv',
 tent_gpu_test = executable('tent_gpu_test', 'tests/tent_gpu_test.c',
     include_directories : 'Quake', dependencies : [vulkan_dep, cc.find_library('m', required : false)], c_args : cflags, override_options : ['b_ndebug=false'])
 test('A picture brought down through the 2x2 tent GPU', tent_gpu_test, args : [tent_gpu_spv, '--gated'], timeout : 240)
+kru_gpu_test = executable('kru_gpu_test', 'tests/kru_gpu_test.c',
+    dependencies : [vulkan_dep, cc.find_library('m', required : false)], override_options : ['b_ndebug=false'])
+test('KRU temporal upscaler GPU', kru_gpu_test,
+    args : [kru_splat_spv, kru_resolve_spv, kru_motion_spv, kru_motion_objects_spv, '--gated'], timeout : 240)
 post_dof_test_spv = custom_target('post_dof_test_spv',
     input : 'Shaders/post_dof.comp', output : 'post_dof_test.spv',
     command : [glslang, '-V', '--target-env', 'vulkan1.1', '-I' + meson.current_source_dir() / 'Shaders', '-o', '@OUTPUT@', '@INPUT@'],

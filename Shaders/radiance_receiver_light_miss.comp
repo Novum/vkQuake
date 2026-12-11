@@ -16,7 +16,9 @@
 #define RC_LIGHT_BINDING_BASE 14
 #define RC_RECEIVER_READONLY 1
 /* A missed pixel records its own most shadowed lights (radiance_light_record.glsl). */
+#if !RC_RECEIVER_LIGHT_NO_RECORD
 #define RC_LIGHT_RECORD_EXPORT 1
+#endif
 #include "radiance_cascades.glsl"
 #include "radiance_lookup.glsl"
 #include "radiance_scene_trace.glsl"
@@ -42,6 +44,8 @@ void main() {
         bool valid=RC_LightFinite(direct) && RC_LightFinite(minimum);
         imageStore(lightDirect,pixel,vec4(valid?direct:vec3(0),2));
         imageStore(lightMinimum,pixel,vec4(valid?minimum:vec3(0),2));
+#if !RC_RECEIVER_LIGHT_NO_RECORD
         imageStore(lightRecord,pixel,valid?RC_LightRecordPack():uvec4(0));
+#endif
     }
 }

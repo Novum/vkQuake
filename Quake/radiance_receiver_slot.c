@@ -112,7 +112,8 @@ bool RCReceiverSlot_Prepare(rc_receiver_slot_t *slot,const rc_receiver_slot_conf
 	if(c->samples!=VK_SAMPLE_COUNT_1_BIT && !RCReceiverShaders_CreateResolvePipeline(&pending.resources.pipelines.resolve,c->device,c->cache,
 		pending.resources.layouts.classify,pending.resources.targets.resolve_pass))goto fail;
 	if(c->full_light && !RCReceiverLight_Create(&pending.resources.light,c->physical,c->device,c->memory,&pending.resources.targets,
-		pending.resources.descriptors.layouts[2],c->nearest,c->viewport_buffer,c->viewport_offset,c->viewport_range,c->radiance,c->cache,c->hardware))goto fail;
+		pending.resources.descriptors.layouts[2],c->nearest,c->viewport_buffer,c->viewport_offset,c->viewport_range,c->radiance,c->cache,
+		c->hardware,c->light_records))goto fail;
 	pending.ready=true; destroy(slot); *slot=pending; optional_soft_shadows(slot,c); optional_split(slot,c); return true;
 fail:
 	destroy(&pending); return false;

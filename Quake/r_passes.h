@@ -92,6 +92,33 @@ typedef struct end_rendering_parms_s
 	float		 down[3];
 } end_rendering_parms_t;
 
+/* Push-constant ABI shared by the screen-effects pipelines and their recorder. */
+typedef struct
+{
+	uint32_t clamp_size_x;
+	uint32_t clamp_size_y;
+	float	 screen_size_rcp_x;
+	float	 screen_size_rcp_y;
+	float	 aspect_ratio;
+	float	 time;
+	uint32_t flags;
+	float	 poly_blend_r;
+	float	 poly_blend_g;
+	float	 poly_blend_b;
+	float	 poly_blend_a;
+	float	 menu_alpha;
+	float	 hdr_contrast;
+	float	 bloom;
+	float	 exposure;
+	float	 headroom;
+	float	 ghost;
+	float	 ghost_least;
+	float	 ghost_blur;
+	float	 ghost_panini;
+	float	 ghost_tan;
+	float	 saturation;
+} screen_effect_constants_t;
+
 typedef struct
 {
 	uint32_t		   width, height;

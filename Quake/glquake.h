@@ -360,6 +360,7 @@ typedef struct cb_context_s
 	struct cb_context_s *receiver_brush_context;
 	const float *receiver_mvp;
 	uint32_t receiver_instance_base;
+	uint32_t kru_object;
 	VkDescriptorSet receiver_diffuse, receiver_fullbright;
 	/* OpenPBR material of the texture being batched (openpbr.h). */
 	VkDescriptorSet openpbr_set;
@@ -403,6 +404,10 @@ typedef struct
 	qboolean						 screen_effects_sops;
 	qboolean						 ssao_broken;
 	qboolean						 shader_float16;
+#if defined(VK_KHR_fragment_shading_rate)
+	VkSampleCountFlags				 fragment_shading_rate_2x2_samples;
+	PFN_vkCmdSetFragmentShadingRateKHR vk_cmd_set_fragment_shading_rate;
+#endif
 #if defined(VK_EXT_mesh_shader)
 	qboolean						 mesh_shader;
 	uint32_t					 mesh_shader_max_workgroups;
@@ -415,6 +420,7 @@ typedef struct
 	qboolean get_physical_device_properties_2;
 	qboolean swapchain_colorspace; /* a swap chain may be for a screen that shows more light than white */
 	qboolean vulkan_1_1_available;
+	qboolean kru_supported;
 
 	// Device extensions
 	qboolean dedicated_allocation;
@@ -527,6 +533,9 @@ typedef struct
 	vulkan_pipeline_t		 volume_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 	vulkan_pipeline_layout_t godray_pipeline_layout;
 	vulkan_pipeline_t		 godray_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
+#if defined(VK_KHR_fragment_shading_rate)
+	qboolean				 godray_dynamic_rate[MAIN_RENDER_PASS_VARIANT_COUNT];
+#endif
 	vulkan_pipeline_t		 flare_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 	vulkan_pipeline_t		 dof_depth_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 

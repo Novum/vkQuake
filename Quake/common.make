@@ -209,6 +209,9 @@ SHADER_OBJS = \
 	radiance_receiver_light_comp.o \
 	radiance_receiver_light_miss_sw_comp.o \
 	radiance_receiver_light_miss_rt_comp.o \
+	radiance_receiver_light_no_record_comp.o \
+	radiance_receiver_light_miss_no_record_sw_comp.o \
+	radiance_receiver_light_miss_no_record_rt_comp.o \
 	world_receiver_forward_lit_frag.o \
 	alias_receiver_forward_lit_frag.o \
 	alias_receiver_forward_lit_alphatest_frag.o \
@@ -264,6 +267,10 @@ SHADER_OBJS = \
 	sky_cube_vert.o \
 	postprocess_frag.o \
 	scene_upscale_frag.o \
+	kru_motion_comp.o \
+	kru_motion_objects_comp.o \
+	kru_splat_comp.o \
+	kru_resolve_comp.o \
 	ssao_composite_frag.o \
 	ssao_composite_debug_frag.o \
 	ssao_composite_msaa_debug_frag.o \
@@ -523,6 +530,7 @@ OBJS := strlcat.o \
 	r_volume.o \
 	r_flare.o \
 	r_post.o \
+	r_kru.o \
 	cl_volume.o \
 	phys_body.o \
 	stance.o \
@@ -593,6 +601,9 @@ $(BINTOC_EXE): ../Shaders/bintoc.c
 .SECONDARY:
 ../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/%_comp.spv: ../Shaders/%.comp
 	$(GLSLANG) $(GLSLANG_FLAGS) $< -o $@ --depfile ../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/$*_comp.d
+
+../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/kru_splat_comp.spv \
+../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/kru_resolve_comp.spv: ../Shaders/kru_common.glsl
 
 # The filter's shared-memory helper must also invalidate existing SPIR-V.
 ../Shaders/Compiled/$(GLSLANG_OUT_FOLDER)/radiance_receiver_filter_comp.spv: ../Shaders/radiance_receiver_filter_axis.glsl
@@ -673,6 +684,7 @@ $(eval $(call SHADER_VARIANT,mboit_resolve_msaa_frag,mboit_resolve.frag,-DMSAA=1
 $(eval $(call SHADER_VARIANT,screen_effects_8bit_comp,screen_effects.comp,))
 $(eval $(call SHADER_VARIANT,screen_effects_10bit_comp,screen_effects.comp,-DUSE_10BIT=1))
 $(eval $(call SHADER_VARIANT,skinning_8_comp,skinning.comp,-DEIGHT_WEIGHT_SKINNING))
+$(eval $(call SHADER_VARIANT,kru_motion_objects_comp,kru_motion.comp,-DKRU_OBJECT_MOTION=1))
 $(eval $(call SHADER_VARIANT,update_lightmap_8bit_comp,update_lightmap.comp,))
 $(eval $(call SHADER_VARIANT,update_lightmap_8bit_rt_comp,update_lightmap.comp,-DRAY_QUERIES=1))
 $(eval $(call SHADER_VARIANT,update_lightmap_10bit_comp,update_lightmap.comp,-DUSE_10BIT=1))
@@ -696,6 +708,9 @@ $(eval $(call SHADER_VARIANT,radiance_receiver_direct_fast_sw_comp,radiance_rece
 $(eval $(call SHADER_VARIANT,radiance_receiver_direct_fast_rt_comp,radiance_receiver_direct.comp,-DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_HARDWARE_RAY_QUERY=1))
 $(eval $(call SHADER_VARIANT,radiance_receiver_light_miss_sw_comp,radiance_receiver_light_miss.comp,))
 $(eval $(call SHADER_VARIANT,radiance_receiver_light_miss_rt_comp,radiance_receiver_light_miss.comp,-DRC_HARDWARE_RAY_QUERY=1))
+$(eval $(call SHADER_VARIANT,radiance_receiver_light_no_record_comp,radiance_receiver_light.comp,-DRC_RECEIVER_LIGHT_NO_RECORD=1))
+$(eval $(call SHADER_VARIANT,radiance_receiver_light_miss_no_record_sw_comp,radiance_receiver_light_miss.comp,-DRC_RECEIVER_LIGHT_NO_RECORD=1))
+$(eval $(call SHADER_VARIANT,radiance_receiver_light_miss_no_record_rt_comp,radiance_receiver_light_miss.comp,-DRC_RECEIVER_LIGHT_NO_RECORD=1 -DRC_HARDWARE_RAY_QUERY=1))
 $(eval $(call SHADER_VARIANT,world_receiver_forward_lit_frag,world.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1))
 $(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1))
 $(eval $(call SHADER_VARIANT,alias_receiver_forward_lit_alphatest_frag,alias.frag,-DRADIANCE_LIGHTING=1 -DRC_RECEIVER_REUSE=1 -DRC_RECEIVER_MODEL_CULL=1 -DRC_RECEIVER_TEXTURE_FILTER=1 -DRC_RECEIVER_FULL_LIGHT=1 -DALIAS_ALPHA_TEST=1))

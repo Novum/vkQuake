@@ -140,27 +140,36 @@ void main ()
 	float weight = (1.0 + min (bright * bright * 0.5, 15.0)) / max (own * own, 1.0);
 	vec3  light = here.rgb * weight;
 	float front = 0.0; // how much of what reaches it is from in front of what the lens is set to
+	// Far blur is limited by the farthest stored depth and by twice this
+	// point's radius. Near blur is limited by the closest blur-capable depth.
+	const float far_radius = min (disc_of (FURTHEST, set_to), 2.0 * abs (own));
+	const float max_radius = max (abs (disc_of (NEAREST, set_to)), far_radius);
+	const int rings = max_radius >= 0.5 ? push_constants.rings : 0;
 	// Rings of places about it, evenly spaced, so that a disc comes out a clean disc and not grain.
-	for (int ring = 1; ring <= push_constants.rings; ++ring)
-	for (int i = 0; i < ring * 6; ++i)
+	for (int ring = 1; ring <= rings; ++ring)
 	{
-		const float out_to = float (ring) / float (push_constants.rings) * push_constants.most, about = (float (i) + 0.5 * float (ring & 1)) * 6.2831853 / float (ring * 6);
-		const vec2	off = vec2 (cos (about), sin (about)) * out_to, there_uv = uv + off * texel;
-		const vec4	there = read (there_uv);
-		float		disc = disc_of (there.a, set_to);
-		const bool	behind = disc > 0.0;
-		// What is behind this place does not spread over it further than this place is itself out of focus: a sharp thing in front stays sharp at its edge.
-		if (there.a > here.a) disc = min (abs (disc), abs (own) * 2.0);
-		disc = abs (disc);
-		if (disc < 0.5 || out_to > disc) continue;
-		const float reaches = shape_of (-off / disc, there_uv, behind);
-		if (reaches <= 0.0) continue;
-		bright = max (there.r, max (there.g, there.b));
-		// A disc has its point's light spread over all of it: the wider the fainter. And what is very bright shows as a disc however little else does.
-		const float w = reaches * (1.0 + min (bright * bright * 0.5, 15.0)) / max (disc * disc, 1.0);
-		light += there.rgb * w;
-		weight += w;
-		if (!behind) front += w;
+		const float out_to = float (ring) / float (push_constants.rings) * push_constants.most;
+		if (out_to > max_radius) break;
+		for (int i = 0; i < ring * 6; ++i)
+		{
+			const float about = (float (i) + 0.5 * float (ring & 1)) * 6.2831853 / float (ring * 6);
+			const vec2	off = vec2 (cos (about), sin (about)) * out_to, there_uv = uv + off * texel;
+			const vec4	there = read (there_uv);
+			float		disc = disc_of (there.a, set_to);
+			const bool	behind = disc > 0.0;
+			// What is behind this place does not spread over it further than this place is itself out of focus: a sharp thing in front stays sharp at its edge.
+			if (there.a > here.a) disc = min (abs (disc), abs (own) * 2.0);
+			disc = abs (disc);
+			if (disc < 0.5 || out_to > disc) continue;
+			const float reaches = shape_of (-off / disc, there_uv, behind);
+			if (reaches <= 0.0) continue;
+			bright = max (there.r, max (there.g, there.b));
+			// A disc has its point's light spread over all of it: the wider the fainter. And what is very bright shows as a disc however little else does.
+			const float w = reaches * (1.0 + min (bright * bright * 0.5, 15.0)) / max (disc * disc, 1.0);
+			light += there.rgb * w;
+			weight += w;
+			if (!behind) front += w;
+		}
 	}
 	light /= weight;
 	// How much of the picture out of focus this place is to have: all of it where it is well out of focus itself, or where what is in front of it has spread over it.

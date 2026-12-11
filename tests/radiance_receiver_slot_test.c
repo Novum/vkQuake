@@ -12,12 +12,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(VkPhysicalDevice p,VkPh
 VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice d,VkFence f) { (void)d;(void)f;return fence_ready?VK_SUCCESS:VK_NOT_READY; }
 bool RCReceiverShaders_CreateResolvePipeline(VkPipeline *out,VkDevice d,VkPipelineCache cache,VkPipelineLayout layout,VkRenderPass pass){(void)d;(void)cache;(void)layout;(void)pass;*out=H(VkPipeline,77);return true;}
 static bool created_multisampled;
-static unsigned light_calls; static bool fail_light,created_full_light;
+static unsigned light_calls; static bool fail_light,created_full_light,created_light_records;
 bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,VkDevice device,const VkPhysicalDeviceMemoryProperties *memory,
 	const rc_receiver_targets_t *targets,VkDescriptorSetLayout forward_layout,VkSampler nearest,VkBuffer viewport_buffer,VkDeviceSize viewport_offset,
-	VkDeviceSize viewport_range,VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware)
+	VkDeviceSize viewport_range,VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware,bool light_records)
 { (void)physical;(void)memory;(void)targets;(void)forward_layout;(void)nearest;(void)viewport_buffer;(void)viewport_offset;(void)viewport_range;(void)radiance;(void)cache;(void)hardware;
- ++light_calls; if(fail_light)return false; out->device=device; return true; }
+ ++light_calls; if(fail_light)return false; created_light_records=light_records; out->device=device; return true; }
 bool RCReceiverShaders_Create(rc_receiver_shaders_t *s,VkDevice d,bool h,bool texture_filter,bool multisampled,bool full_light)
 { (void)h;created_multisampled=multisampled;created_full_light=full_light;created_filter=texture_filter;++shader_calls;if(fail_shaders)return false;*s=(rc_receiver_shaders_t){.device=d,.vertex=H(VkShaderModule,1),.prepass=H(VkShaderModule,2),.classify=H(VkShaderModule,3),.direct=H(VkShaderModule,4),.forward=H(VkShaderModule,5),.reconstruct=H(VkShaderModule,6)};return true; }
 bool RCReceiverShaders_CreateSoftPipeline(VkPipeline *out,VkDevice d,VkPipelineCache cache,VkPipelineLayout layout,bool hardware)
@@ -79,8 +79,10 @@ int main(void)
 	c.texture_filter=true; fail_light=true; previous_calls=shader_calls;
 	assert(!RCReceiverSlot_Prepare(&slot,&c) && light_calls==1 && slot.ready && !slot.full_light);
 	fail_light=false;
-	assert(RCReceiverSlot_Prepare(&slot,&c) && light_calls==2 && slot.full_light && created_full_light && slot.resources.light.device);
-	c.full_light=false; assert(RCReceiverSlot_Prepare(&slot,&c) && light_calls==2 && !slot.full_light && !slot.resources.light.device);
+	assert(RCReceiverSlot_Prepare(&slot,&c) && light_calls==2 && slot.full_light && created_full_light && slot.resources.light.device && !created_light_records);
+	c.light_records=true; ++c.revision;
+	assert(RCReceiverSlot_Prepare(&slot,&c) && light_calls==3 && created_light_records);
+	c.full_light=false; assert(RCReceiverSlot_Prepare(&slot,&c) && light_calls==3 && !slot.full_light && !slot.resources.light.device);
 	assert(RCReceiverSlot_Release(&slot) && !slot.ready && shader_destroy>=2 && resource_destroy>=2);
 	puts("PASS: frame slot preserves in-flight resources and transactionally replaces validated shader bundles"); return 0;
 }

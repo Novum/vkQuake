@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_alias.c -- alias model rendering
 
 #include "quakedef.h"
+#include "r_kru.h"
 #include "atomics.h"
 #include "radiance_graphics.h"
 #include "openpbr.h"
@@ -174,7 +175,7 @@ Based on code by MH from RMQEngine
 static void R_CaptureReceiverModel (rc_receiver_model_capture_t *capture,const cb_context_t *cbx,
 	const aliashdr_t *header,const VkBuffer *vertices,const VkDeviceSize *offsets,uint32_t vertex_count,
 	const VkDescriptorSet *sets,uint32_t set_count,uint32_t uniform_offset,uint32_t flags,float alpha,qboolean alpha_test,bool reuse_eligible,
-	VkDescriptorSet material_set,bool two_sided)
+	VkDescriptorSet material_set,bool two_sided,uint32_t kru_object)
 {
 	if(!capture)return;
 	rc_receiver_model_draw_t draw={.kind=header->poseverttype==PV_MD5?1u:header->poseverttype==PV_MD5_8?2u:0u,
@@ -185,7 +186,8 @@ static void R_CaptureReceiverModel (rc_receiver_model_capture_t *capture,const c
 	memcpy(draw.vertices,vertices,vertex_count*sizeof(*vertices));memcpy(draw.vertex_offsets,offsets,vertex_count*sizeof(*offsets));
 	memcpy(draw.sets,sets,set_count*sizeof(*sets));memcpy(draw.constants,vulkan_globals.view_projection_matrix,16*sizeof(float));
 	float fog[4];Fog_GetColor(fog);memcpy(draw.constants+16,fog,3*sizeof(float));draw.constants[19]=Fog_GetDensity()/64.f;
-	RCReceiverModelCapture_Add(capture,&draw);
+	if (RCReceiverModelCapture_Add (capture, &draw) && kru_object)
+		R_KRU_RecordObjectDraw (kru_object, capture->draws[capture->count - 1u].token);
 }
 
 /* An .mdx surface drawn with one entity's face (lip sync): its vertices made again on the CPU with the morphs at that
@@ -379,8 +381,10 @@ static void GL_DrawAliasFrame (
 		vulkan_globals.vk_cmd_bind_index_buffer (cbx->cb, paliashdr->index_buffer, 0, VK_INDEX_TYPE_UINT16);
 
 		vulkan_globals.vk_cmd_draw_indexed (cbx->cb, paliashdr->numindexes, 1, 0, 0, 0);
+		const uint32_t kru_object = model_capture && reuse_eligible ?
+			R_KRU_TrackObject (e, paliashdr, model_matrix, lerpdata.pose1, lerpdata.pose2, blend) : 0;
 		R_CaptureReceiverModel(model_capture,cbx,paliashdr,vertex_buffers,vertex_offsets,3,descriptor_sets,3,
-			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx));
+			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx),kru_object);
 		break;
 	}
 	case PV_MD5:
@@ -445,8 +449,11 @@ static void GL_DrawAliasFrame (
 
 		//
 		vulkan_globals.vk_cmd_draw_indexed (cbx->cb, paliashdr->numindexes, 1, 0, 0, 0);
+		/* Runtime joints and CPU morphs require previous deformed vertices. */
+		const uint32_t kru_object = model_capture && reuse_eligible && !body && !morph_vertex_buffer ?
+			R_KRU_TrackObject (e, paliashdr, model_matrix, lerpdata.pose1, lerpdata.pose2, blend) : 0;
 		R_CaptureReceiverModel(model_capture,cbx,paliashdr,vertex_buffers,vertex_offsets,1,descriptor_sets,4,
-			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx));
+			uniform_offset,ubo->flags,entity_alpha,alphatest,reuse_eligible,material_set,OpenPBR_TextureTransmits (tx),kru_object);
 		break;
 	}
 	default:

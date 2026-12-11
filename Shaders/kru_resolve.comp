@@ -1,0 +1,384 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "kru_common.glsl"
+
+layout (std430, set = 0, binding = 6) readonly buffer KruWinners
+{
+	uint64_t winners[];
+};
+
+layout (set = 0, binding = 7, rgba16f) uniform writeonly image2D kru_output_color;
+layout (set = 0, binding = 8, rgba16f) uniform writeonly image2D kru_output_stats;
+layout (set = 0, binding = 9, rgba32f) uniform writeonly image2D kru_output_geometry;
+
+const vec3 KRU_LUMA = vec3 (0.2126, 0.7152, 0.0722);
+const float KRU_DEPTH_TOLERANCE = 0.05;
+const float KRU_FAST_RESPONSE = 0.35;
+const float KRU_SLOW_RESPONSE = 0.10;
+
+float KruLuma (vec3 color)
+{
+	const float luminance = dot (KRU_LUMA, color);
+	return luminance / (1.0 + luminance);
+}
+
+vec3 KruToPerceptual (vec3 color)
+{
+	const vec3 bounded = color / (1.0 + dot (KRU_LUMA, color));
+	return vec3 (dot (bounded, vec3 (0.25, 0.5, 0.25)),
+		0.5 * (bounded.r - bounded.b),
+		dot (bounded, vec3 (-0.25, 0.5, -0.25)));
+}
+
+vec3 KruFromPerceptual (vec3 perceptual)
+{
+	const vec3 color = max (vec3 (perceptual.x + perceptual.y - perceptual.z,
+		perceptual.x + perceptual.z, perceptual.x - perceptual.y - perceptual.z), vec3 (0.0));
+	return color / (1.0 - min (dot (KRU_LUMA, color), 0.999));
+}
+
+ivec2 KruClipRender (ivec2 position)
+{
+	return clamp (position, ivec2 (0), kru.render_size - 1);
+}
+
+// An 8x8 output group covers at most 8x8 render centers when upscaling.
+// Load those texels and a one-texel halo cooperatively before resolving.
+const int KRU_TILE_CAPACITY = 100;
+shared vec4 tile_color_depth[KRU_TILE_CAPACITY];
+shared vec2 tile_motion[KRU_TILE_CAPACITY];
+ivec2 tile_origin;
+int tile_stride;
+bool tile_enabled;
+
+void KruLoadTile (vec2 scale)
+{
+	const ivec2 group_begin = ivec2 (gl_WorkGroupID.xy) * 8;
+	const ivec2 group_end = min (group_begin + 7, kru.output_size - 1);
+	const vec2 first = (vec2 (group_begin) + 0.5) / scale + kru.jitter;
+	const vec2 last = (vec2 (group_end) + 0.5) / scale + kru.jitter;
+	tile_origin = KruClipRender (ivec2 (floor (first)) - 1);
+	const ivec2 end = KruClipRender (ivec2 (floor (last)) + 1);
+	const ivec2 extent = end - tile_origin + 1;
+	tile_stride = extent.x;
+	const int texel_count = extent.x * extent.y;
+	tile_enabled = all (lessThanEqual (extent, ivec2 (10)));
+	if (!tile_enabled)
+		return; // All lanes agree. Keep the direct path valid for downscaling.
+
+	for (int index = int (gl_LocalInvocationIndex); index < texel_count; index += 64)
+	{
+		const ivec2 source = tile_origin + ivec2 (index % tile_stride, index / tile_stride);
+		const vec3 color = KruDecodeColor (texelFetch (kru_current_color, source, 0).rgb);
+		const float depth = KruDecodeDepth (texelFetch (kru_current_depth, source, 0).x);
+		tile_color_depth[index] = vec4 (color, depth);
+		tile_motion[index] = texelFetch (kru_current_motion, source, 0).xy;
+	}
+	barrier ();
+}
+
+int KruTileIndex (ivec2 source)
+{
+	const ivec2 local = source - tile_origin;
+	return local.y * tile_stride + local.x;
+}
+
+float KruLoadDepth (ivec2 source)
+{
+	if (tile_enabled)
+		return tile_color_depth[KruTileIndex (source)].w;
+	return KruDecodeDepth (texelFetch (kru_current_depth, source, 0).x);
+}
+
+vec2 KruLoadMotion (ivec2 source)
+{
+	if (tile_enabled)
+		return tile_motion[KruTileIndex (source)];
+	return texelFetch (kru_current_motion, source, 0).xy;
+}
+
+vec3 KruLoadColor (ivec2 source)
+{
+	if (tile_enabled)
+		return tile_color_depth[KruTileIndex (source)].xyz;
+	return KruDecodeColor (texelFetch (kru_current_color, source, 0).rgb);
+}
+
+struct KruObservationGeometry
+{
+	float depth;
+	vec2 motion;
+	float tolerance;
+	float motion_range;
+	bool edge;
+	bool motion_valid;
+};
+
+KruObservationGeometry KruObserveGeometry (ivec2 center, vec2 scale)
+{
+	const float center_depth = KruLoadDepth (center);
+	float nearest_depth = center_depth;
+	vec2 nearest_motion = vec2 (0.0), center_motion = vec2 (0.0);
+	vec2 motion_min = vec2 (3.402823466e38), motion_max = -motion_min;
+	bool nearest_motion_valid = false, center_motion_valid = false;
+	bool has_valid_motion = false;
+	float max_difference = 0.0;
+	vec2 gradients = vec2 (3.402823466e38);
+	for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x)
+		{
+			const ivec2 source = KruClipRender (center + ivec2 (x, y));
+			const float depth = KruLoadDepth (source);
+			const vec2 motion = KruLoadMotion (source);
+			const bool valid = KruFinite (motion) && all (lessThan (abs (motion), vec2 (32768.0)));
+			if (depth < nearest_depth)
+			{
+				nearest_depth = depth;
+				nearest_motion = motion;
+				nearest_motion_valid = valid;
+			}
+			if (x == 0 && y == 0)
+			{
+				center_motion = motion;
+				center_motion_valid = valid;
+			}
+
+			if (valid)
+			{
+				motion_min = min (motion_min, motion);
+				motion_max = max (motion_max, motion);
+				has_valid_motion = true;
+			}
+			const float difference = abs (depth - center_depth);
+			max_difference = max (max_difference, difference);
+			if (y == 0 && x != 0)
+				gradients.x = min (gradients.x, difference);
+			if (x == 0 && y != 0)
+				gradients.y = min (gradients.y, difference);
+		}
+
+	const bool dilate = nearest_depth < center_depth * (1.0 - KRU_DEPTH_TOLERANCE);
+	const float depth = dilate ? nearest_depth : center_depth;
+	const bool motion_valid = dilate ? nearest_motion_valid : center_motion_valid;
+	const vec2 motion = motion_valid ? (dilate ? nearest_motion : center_motion) * scale : vec2 (0.0);
+	const float motion_range = has_valid_motion ? length (motion_max - motion_min) * (0.5 * (scale.x + scale.y)) : 0.0;
+	const float slope = length (gradients);
+	return KruObservationGeometry (depth, motion, KRU_DEPTH_TOLERANCE * depth + 1.5 * slope, motion_range,
+		max_difference > KRU_DEPTH_TOLERANCE * center_depth + 2.0 * slope, motion_valid);
+}
+
+// Pair the positive middle Catmull-Rom weights in one bilinear fetch per
+// axis. The negative outer weights remain separate, for nine total fetches.
+vec3 KruCatmullRom (vec2 pixels)
+{
+	const vec2 base = floor (pixels - 0.5);
+	const vec2 f = pixels - 0.5 - base;
+	const vec2 f2 = f * f, f3 = f2 * f;
+	const vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;
+	const vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+	const vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+	const vec2 w3 = 0.5 * f3 - 0.5 * f2;
+	const vec2 middle = w1 + w2;
+	const vec2 coord = base + 0.5 + w2 / middle;
+	const vec3 sx = vec3 (base.x - 0.5, coord.x, base.x + 2.5) / float (kru.output_size.x);
+	const vec3 sy = vec3 (base.y - 0.5, coord.y, base.y + 2.5) / float (kru.output_size.y);
+	const vec3 wx = vec3 (w0.x, middle.x, w3.x);
+	const vec3 wy = vec3 (w0.y, middle.y, w3.y);
+	vec3 color = vec3 (0.0);
+	for (int y = 0; y < 3; ++y)
+		for (int x = 0; x < 3; ++x)
+			color += textureLod (kru_history_color, vec2 (sx[x], sy[y]), 0.0).rgb * wx[x] * wy[y];
+	return max (color, vec3 (0.0));
+}
+
+bool KruPixelCentered (vec2 position)
+{
+	return all (equal (fract (position), vec2 (0.5)));
+}
+
+ivec2 KruHistoryPixel (vec2 position)
+{
+	return clamp (ivec2 (floor (position)), ivec2 (0), kru.output_size - 1);
+}
+
+vec4 KruSampleStats (vec2 position, bool centered)
+{
+	if (centered)
+		return texelFetch (kru_history_stats, KruHistoryPixel (position), 0);
+	return textureLod (kru_history_stats, position / vec2 (kru.output_size), 0.0);
+}
+
+float KruSameSurface (vec2 position, float minimum_depth)
+{
+	const vec2 centered = position - 0.5;
+	const ivec2 base = ivec2 (floor (centered));
+	const vec2 f = fract (centered);
+	float coverage = 0.0;
+	for (int y = 0; y < 2; ++y)
+		for (int x = 0; x < 2; ++x)
+		{
+			const ivec2 source = clamp (base + ivec2 (x, y), ivec2 (0), kru.output_size - 1);
+			const float depth = texelFetch (kru_history_geometry, source, 0).x;
+			const vec2 weight = mix (1.0 - f, f, vec2 (x, y));
+			if (depth >= minimum_depth)
+				coverage += weight.x * weight.y;
+		}
+	return coverage;
+}
+
+struct KruObservation
+{
+	vec3 sum;
+	float weight;
+	vec3 prior_color;
+	float variance;
+	vec3 clamp_min;
+	vec3 clamp_max;
+};
+
+KruObservation KruObserveColor (ivec2 center, vec2 u, vec2 pixel, vec2 scale, float sigma, bool need_clamp)
+{
+	KruObservation result = KruObservation (vec3 (0.0), 0.0, vec3 (0.0), 0.0,
+		vec3 (3.402823466e38), vec3 (-3.402823466e38));
+	const vec2 bilinear_position = clamp (u, vec2 (0.5), vec2 (kru.render_size) - 0.5);
+	const float inverse_variance = -0.5 / (sigma * sigma);
+	vec3 gx, gy;
+	for (int i = 0; i < 3; ++i)
+	{
+		const vec2 source = vec2 (KruClipRender (center + i - 1)) + 0.5;
+		const vec2 distance = (source - kru.jitter) * scale - pixel;
+		gx[i] = exp (distance.x * distance.x * inverse_variance);
+		gy[i] = exp (distance.y * distance.y * inverse_variance);
+	}
+
+	float luma_sum = 0.0, luma_sum_sq = 0.0;
+	for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x)
+		{
+			const ivec2 tap = center + ivec2 (x, y);
+			const vec3 color = KruLoadColor (KruClipRender (tap));
+			const float luma = KruLuma (color);
+			luma_sum += luma;
+			luma_sum_sq += luma * luma;
+			const float weight = gx[x + 1] * gy[y + 1];
+			result.weight += weight;
+			result.sum += color * weight;
+			const vec2 linear_weight = max (vec2 (0.0), 1.0 - abs (vec2 (tap) + 0.5 - bilinear_position));
+			result.prior_color += color * (linear_weight.x * linear_weight.y);
+			if (need_clamp)
+			{
+				const vec3 perceptual = KruToPerceptual (color);
+				result.clamp_min = min (result.clamp_min, perceptual);
+				result.clamp_max = max (result.clamp_max, perceptual);
+			}
+		}
+	const float luma_mean = luma_sum / 9.0;
+	result.variance = max (0.0, luma_sum_sq / 9.0 - luma_mean * luma_mean);
+	result.prior_color = max (result.prior_color, vec3 (0.0));
+	return result;
+}
+
+layout (local_size_x = 8, local_size_y = 8) in;
+void main ()
+{
+	const ivec2 position = ivec2 (gl_GlobalInvocationID.xy);
+	const vec2 scale = vec2 (kru.output_size) / vec2 (kru.render_size);
+	KruLoadTile (scale);
+	// Even lanes outside a partial edge group participate in the tile load.
+	if (any (greaterThanEqual (position, kru.output_size)))
+		return;
+
+	const vec2 pixel = vec2 (position) + 0.5;
+	const vec2 u = pixel / scale + kru.jitter;
+	const KruObservationGeometry geometry = KruObserveGeometry (KruClipRender (ivec2 (floor (u))), scale);
+	const float speed = length (geometry.motion);
+	const float weight_limit = 8.0 / (1.0 + 0.1 * speed + 2.0 * geometry.motion_range);
+	const vec2 motion_position = pixel + geometry.motion;
+	const vec2 output_size = vec2 (kru.output_size);
+	const bool have_history = kru.use_history != 0u && geometry.motion_valid;
+
+	float sigma = 0.4;
+	vec4 next_geometry = vec4 (geometry.depth, -geometry.motion, kru.use_history == 0u || geometry.motion_valid ? 1.0 : 0.0);
+	vec2 history_position = motion_position;
+	bool foreground = false;
+	vec4 motion_stats = vec4 (0.0);
+	if (have_history)
+	{
+		motion_stats = KruSampleStats (motion_position, KruPixelCentered (motion_position));
+		const float narrow = (1.0 - exp (-motion_stats.x)) * exp (-speed / 0.02);
+		sigma -= 0.2 * narrow;
+
+		const uint width = uint (kru.output_size.x);
+		const uint64_t winner = winners[uint (position.y) * width + uint (position.x)];
+		if (winner != KRU_NO_WINNER && uintBitsToFloat (uint (winner >> 32)) < geometry.depth - geometry.tolerance)
+		{
+			const uint index = uint (winner);
+			const vec4 previous = texelFetch (kru_history_geometry, ivec2 (index % width, index / width), 0);
+			foreground = true;
+			history_position = pixel - previous.yz;
+			next_geometry = vec4 (previous.xyz, previous.w * 0.6);
+		}
+	}
+	const bool inside = have_history &&
+		all (greaterThanEqual (history_position, vec2 (0.0))) && all (lessThan (history_position, output_size));
+	const bool edge = geometry.edge || foreground;
+	const KruObservation current = KruObserveColor (KruClipRender (ivec2 (floor (u))), u, pixel, scale, sigma, inside && !edge);
+	const float spatial_variance = current.variance * (edge ? 1.0 : 0.1);
+	const float observation = KruLuma (current.prior_color);
+
+	vec3 history_color = vec3 (0.0);
+	float history_weight = 0.0, same_surface = 0.0;
+	float slow = 0.0, fast = 0.0, residual = 0.0;
+	float variance = spatial_variance;
+	const bool centered = inside && KruPixelCentered (history_position);
+	if (inside)
+	{
+		const float minimum_depth = geometry.depth - geometry.tolerance;
+		if (foreground)
+			same_surface = 1.0;
+		else if (centered)
+			same_surface = float (texelFetch (kru_history_geometry, KruHistoryPixel (history_position), 0).x >= minimum_depth);
+		else
+			same_surface = KruSameSurface (history_position, minimum_depth);
+	}
+	// A fully rejected surface contributes neither history color nor statistics.
+	// The Gaussian width still used the motion candidate's earlier weight.
+	if (same_surface > 0.0)
+	{
+		history_color = centered ? max (texelFetch (kru_history_color, KruHistoryPixel (history_position), 0).rgb, vec3 (0.0))
+			: KruCatmullRom (history_position);
+		const vec4 previous = foreground ? KruSampleStats (history_position, centered) : motion_stats;
+		residual = observation - KruLuma (history_color);
+		slow = previous.y;
+		fast = mix (previous.z, residual, KRU_FAST_RESPONSE);
+		variance = max (0.0, previous.w);
+		const float band = (edge ? 3.0 : 0.75) *
+			sqrt ((variance + current.variance) * (KRU_FAST_RESPONSE / (2.0 - KRU_FAST_RESPONSE)) + 1.0e-5);
+		const float stable = clamp (2.0 - abs (fast - slow) / band, 0.0, 1.0);
+		history_weight = min (previous.x * same_surface * stable, weight_limit);
+
+		if (!edge)
+		{
+			const float widen = sqrt (variance);
+			history_color = KruFromPerceptual (clamp (KruToPerceptual (history_color),
+				current.clamp_min - widen, current.clamp_max + widen));
+		}
+	}
+
+	const float prior = 0.1 * clamp (1.0 - history_weight / 0.5, 0.0, 1.0);
+	const vec3 color = (history_weight * history_color + prior * current.prior_color + current.sum) /
+		(history_weight + prior + current.weight);
+	const float reliance = history_weight / (history_weight + 0.5);
+	const float out_residual = observation - KruLuma (color);
+	const float second_moment = min ((residual - slow) * (residual - slow), 6.25 * variance + 1.0e-6);
+	const vec4 stats = vec4 (min (history_weight + current.weight, weight_limit),
+		mix (out_residual, mix (slow, residual, KRU_SLOW_RESPONSE), reliance),
+		mix (out_residual, fast, reliance),
+		mix (spatial_variance, mix (variance, second_moment, KRU_SLOW_RESPONSE), same_surface));
+
+	imageStore (kru_output_color, position, vec4 (color, 1.0));
+	imageStore (kru_output_stats, position, stats);
+	imageStore (kru_output_geometry, position, next_geometry);
+}

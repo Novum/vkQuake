@@ -18,6 +18,8 @@ cvar_t r_godrays_reach = {"r_godrays_reach", "3072", CVAR_ARCHIVE};
 cvar_t r_godrays_shadow = {"r_godrays_shadow", "4096", CVAR_ARCHIVE};
 /* How many steps along each line of sight: more is finer and slower. */
 cvar_t r_godrays_steps = {"r_godrays_steps", "12", CVAR_ARCHIVE};
+/* On supported devices, 2 shades each 2x2 block using one depth input pixel. */
+static cvar_t r_godrays_shading_rate = {"r_godrays_shading_rate", "1", CVAR_ARCHIVE};
 /* How much more light goes on the way it came than back: 0 for the same all
  * round, toward 1 for a shaft seen against the sun. */
 cvar_t r_godrays_phase = {"r_godrays_phase", "0.6", CVAR_ARCHIVE};
@@ -54,6 +56,7 @@ void R_GodRays_Init (void)
 	Cvar_RegisterVariable (&r_godrays_reach);
 	Cvar_RegisterVariable (&r_godrays_shadow);
 	Cvar_RegisterVariable (&r_godrays_steps);
+	Cvar_RegisterVariable (&r_godrays_shading_rate);
 	Cvar_RegisterVariable (&r_godrays_phase);
 	Cvar_RegisterVariable (&r_godrays_debug);
 	built_layout = VK_NULL_HANDLE;
@@ -93,7 +96,7 @@ void R_GodRays_Draw (cb_context_t *cbx)
 	if (!(r_godrays.value > 0) || !cl.worldmodel) return;
 
 	/* The map's own sun, or the one the sky and its clouds are lit by. */
-	float	 toward[3], color[3];
+	float	 toward[3] = {0}, color[3] = {0};
 	qboolean from_clouds = false;
 	qboolean sun = R_RadianceSun (toward, color);
 	if (!sun)
@@ -113,7 +116,8 @@ void R_GodRays_Draw (cb_context_t *cbx)
 	VkDescriptorSetLayout scene_layout = VK_NULL_HANDLE;
 	const qboolean		 scene = R_RadianceSceneTrace (&scene_set, &scene_layout);
 
-	if (r_godrays_debug.value > 0 && realtime - godrays_told >= 1.0)
+	const bool report = r_godrays_debug.value > 0 && realtime - godrays_told >= 1.0;
+	if (report)
 	{
 		godrays_told = realtime;
 		Con_Printf ("God rays: sun=%d%s toward=(%.3f %.3f %.3f) color=(%.3f %.3f %.3f) scene=%d density=%.4f strength=%.3f steps=%.0f enabled=%.2f\n",
@@ -154,6 +158,21 @@ void R_GodRays_Draw (cb_context_t *cbx)
 
 	R_BeginDebugUtilsLabel (cbx, "God Rays");
 	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	const uint32_t requested_rate = r_godrays_shading_rate.value >= 2 ? 2u : 1u;
+	uint32_t active_rate = 1;
+#if defined(VK_KHR_fragment_shading_rate)
+	if (vulkan_globals.godray_dynamic_rate[cbx->pipeline_variant])
+	{
+		active_rate = requested_rate;
+		const VkExtent2D size = {active_rate, active_rate};
+		const VkFragmentShadingRateCombinerOpKHR combine[2] = {
+			VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+		};
+		vulkan_globals.vk_cmd_set_fragment_shading_rate (cbx->cb, &size, combine);
+	}
+#endif
+	if (report)
+		Con_Printf ("God rays: shading rate requested=%ux%u active=%ux%u\n", requested_rate, requested_rate, active_rate, active_rate);
 	const VkDescriptorSet sets[3] = {uniform_set, vulkan_globals.particle_depth_descriptor_set, scene_set};
 	vulkan_globals.vk_cmd_bind_descriptor_sets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout.handle, 0, 3, sets, 1, &offset);
 	vulkan_globals.vk_cmd_draw (cbx->cb, 3, 1, 0, 0);

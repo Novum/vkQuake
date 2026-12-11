@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_brush.c: brush model rendering. renamed from r_surf.c
 
 #include "quakedef.h"
+#include "r_kru.h"
 #include "radiance_graphics.h"
 #include "openpbr.h"
 #include "radiance_receiver_capture.h"
@@ -1429,6 +1430,7 @@ void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int *brushpoly
 		surface_cbx = cbx->receiver_brush_context;
 		surface_cbx->receiver_world_capture = brush_capture;
 		surface_cbx->receiver_mvp = mvp;
+		surface_cbx->kru_object = R_KRU_TrackObject (e, clmodel, model_matrix, 0, 0, 0);
 		R_PushConstants (surface_cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), mvp);
 	}
 	R_ClearTextureChains (clmodel, chain);
@@ -1471,6 +1473,7 @@ void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int *brushpoly
 	{
 		surface_cbx->receiver_world_capture = NULL;
 		surface_cbx->receiver_mvp = NULL;
+		surface_cbx->kru_object = 0;
 		R_PushConstants (surface_cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), vulkan_globals.view_projection_matrix);
 	}
 	if (clmodel->used_specials & SURF_DRAWTURB)

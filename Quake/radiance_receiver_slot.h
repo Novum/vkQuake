@@ -21,7 +21,7 @@ typedef struct {
 typedef struct {
 	VkPhysicalDevice physical; VkDevice device; const VkPhysicalDeviceMemoryProperties *memory;
 	uint64_t revision; uint32_t width,height; VkSampleCountFlagBits samples;
-	bool hardware,texture_filter,full_light,geometry_enabled,ray_query_enabled,soft_shadows,split;
+	bool hardware,texture_filter,full_light,geometry_enabled,ray_query_enabled,soft_shadows,split,light_records;
 	VkSampler nearest; VkBuffer viewport_buffer; VkDeviceSize viewport_offset,viewport_range;
 	VkDescriptorSetLayout world[5],radiance,cascade,light;
 	VkPipelineCache cache;

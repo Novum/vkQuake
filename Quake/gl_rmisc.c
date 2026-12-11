@@ -2322,7 +2322,7 @@ void R_CreatePipelineLayouts ()
 
 		ZEROED_STRUCT (VkPushConstantRange, push_constant_range);
 		push_constant_range.offset = 0;
-		push_constant_range.size = 3 * sizeof (uint32_t) + 18 * sizeof (float);
+		push_constant_range.size = sizeof (screen_effect_constants_t);
 		push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
 		ZEROED_STRUCT (VkPipelineLayoutCreateInfo, pipeline_layout_create_info);
@@ -3501,20 +3501,22 @@ bool R_ReceiverExperimentalPrepare(uint32_t slot,VkRenderPass pass,uint32_t widt
 	struct { int32_t viewport[4]; float threshold[4]; } data={{viewport[0],viewport[1],viewport[2],viewport[3]},
 		{.99f,.01f,divisor,R_RadianceUpscaleExtent()}};
 	memcpy(a->mapped,&data,sizeof(data));
+	const bool openpbr=OpenPBR_PipelineVariants ();
 	rc_receiver_slot_config_t c={.physical=GL_RadiancePhysicalDevice(),.device=vulkan_globals.device,.memory=&vulkan_globals.memory_properties,
 		.revision=(uint64_t)(uintptr_t)pass ^ ((uint64_t)(uintptr_t)bindings->graphics<<1) ^ (bindings->hardware ? UINT64_C(1)<<63 : 0) ^
 			(texture_filter ? UINT64_C(1)<<62 : 0) ^ (r_radiance_light_loop.value > 0 ? UINT64_C(1)<<61 : 0) ^
-				(OpenPBR_PipelineVariants () ? UINT64_C(1)<<60 : 0),
+				(openpbr ? UINT64_C(1)<<60 : 0),
 		.width=width,.height=height,.samples=(VkSampleCountFlagBits)R_ReceiverDepthSamples(),.hardware=bindings->hardware,
 		.texture_filter=texture_filter,
 		.full_light=texture_filter && r_radiance_full_light.value>0 && vulkan_globals.sample_count==VK_SAMPLE_COUNT_1_BIT,
+		.light_records=openpbr,
 		.soft_shadows=soft_shadows,
 		.split=r_radiance.value>=2,
 		.geometry_enabled=true,.ray_query_enabled=vulkan_globals.ray_query,.nearest=a->sampler,
 		.viewport_buffer=a->buffer,.viewport_range=32,.radiance=bindings->graphics,.cascade=bindings->cascade,.light=bindings->lighting,.cache=R_PipelineCache()};
 	if (!c.revision) c.revision=1;
 	RCReceiverShaders_SetLightLoop(r_radiance_light_loop.value > 0);
-	RCReceiverShaders_SetOpenPBR(OpenPBR_PipelineVariants ());
+	RCReceiverShaders_SetOpenPBR(openpbr);
 	RCReceiverLayouts_SetMaterialLayout(OpenPBR_SetLayout ());
 	for(int i=0;i<3;++i)c.world[i]=vulkan_globals.single_texture_set_layout.handle;
 	c.world[3]=vulkan_globals.mboit_input_attachment_set_layout.handle;
@@ -4484,6 +4486,13 @@ bool R_CreateGodRayPipelines (VkDescriptorSetLayout scene_layout)
 			.dataSize = sizeof (specialization_data),
 			.pData = specialization_data,
 	};
+#if defined(VK_KHR_fragment_shading_rate)
+	const VkPipelineFragmentShadingRateStateCreateInfoKHR shading_rate = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR,
+		.fragmentSize = {1, 1},
+		.combinerOps = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR},
+	};
+#endif
 	bool created = true;
 	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
 	{
@@ -4492,8 +4501,24 @@ bool R_CreateGodRayPipelines (VkDescriptorSetLayout scene_layout)
 		infos.shader_stages[0].module = vert;
 		infos.shader_stages[1].module = frag;
 		infos.shader_stages[1].pSpecializationInfo = &specialization;
-		if (!R_TryCreateGraphicsPipeline (&vulkan_globals.godray_pipelines[variant], &infos, vulkan_globals.godray_pipeline_layout,
-				variant ? "god_rays_main_oit" : "god_rays"))
+		vulkan_pipeline_t *pipeline = &vulkan_globals.godray_pipelines[variant];
+		const char *name = variant ? "god_rays_main_oit" : "god_rays";
+#if defined(VK_KHR_fragment_shading_rate)
+		if ((vulkan_globals.fragment_shading_rate_2x2_samples & infos.multisample_state.rasterizationSamples) &&
+			!infos.multisample_state.sampleShadingEnable)
+		{
+			infos.graphics_pipeline.pNext = &shading_rate;
+			infos.dynamic_states[infos.dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;
+			if (R_TryCreateGraphicsPipeline (pipeline, &infos, vulkan_globals.godray_pipeline_layout, name))
+			{
+				vulkan_globals.godray_dynamic_rate[variant] = true;
+				continue;
+			}
+			infos.graphics_pipeline.pNext = NULL;
+			--infos.dynamic_state.dynamicStateCount;
+		}
+#endif
+		if (!R_TryCreateGraphicsPipeline (pipeline, &infos, vulkan_globals.godray_pipeline_layout, name))
 			created = false;
 	}
 	vkDestroyShaderModule (vulkan_globals.device, vert, NULL);
@@ -4510,6 +4535,9 @@ void R_DestroyGodRayPipelines (void)
 		if (vulkan_globals.godray_pipelines[variant].handle != VK_NULL_HANDLE)
 			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.godray_pipelines[variant].handle, NULL);
 		memset (&vulkan_globals.godray_pipelines[variant], 0, sizeof (vulkan_globals.godray_pipelines[variant]));
+#if defined(VK_KHR_fragment_shading_rate)
+		vulkan_globals.godray_dynamic_rate[variant] = false;
+#endif
 	}
 	if (vulkan_globals.godray_pipeline_layout.handle != VK_NULL_HANDLE)
 		vkDestroyPipelineLayout (vulkan_globals.device, vulkan_globals.godray_pipeline_layout.handle, NULL);

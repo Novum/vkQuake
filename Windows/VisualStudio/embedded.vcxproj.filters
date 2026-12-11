@@ -27,6 +27,7 @@
     <CustomBuild Include="..\..\Shaders\radiance_receiver_filter.comp"><Filter>Shaders\World</Filter></CustomBuild>
     <CustomBuild Include="..\..\Shaders\radiance_receiver_soft.comp"><Filter>Shaders\World</Filter></CustomBuild>
     <None Include="..\..\Shaders\radiance_receiver_scale.glsl"><Filter>Shaders\World</Filter></None>
+    <None Include="..\..\Shaders\kru_common.glsl"><Filter>Shaders</Filter></None>
     <None Include="..\..\Shaders\radiance_receiver_shadows.glsl"><Filter>Shaders\World</Filter></None>
     <None Include="..\..\Shaders\radiance_receiver_shadow_metadata.glsl"><Filter>Shaders\World</Filter></None>
     <None Include="..\..\Shaders\radiance_receiver_shadow_source.glsl"><Filter>Shaders\World</Filter></None>
@@ -69,6 +70,15 @@
       <Filter>Shaders</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\scene_upscale.frag">
+      <Filter>Shaders</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_motion.comp">
+      <Filter>Shaders</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_splat.comp">
+      <Filter>Shaders</Filter>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\kru_resolve.comp">
       <Filter>Shaders</Filter>
     </CustomBuild>
     <CustomBuild Include="..\..\Shaders\ssao_composite.frag">

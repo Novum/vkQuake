@@ -17,8 +17,26 @@ def run(args):
     return result.stdout
 
 
+def check_compute(directory):
+    for source, extra in (('radiance_receiver_light.comp', []),
+                          ('radiance_receiver_light_miss.comp', []),
+                          ('radiance_receiver_light_miss.comp', ['-DRC_HARDWARE_RAY_QUERY=1'])):
+        output = Path(directory) / 'compute.spv'
+        command = ['glslangValidator', '-V', '--target-env', 'vulkan1.1', f'-I{SHADERS}',
+                   *extra, str(SHADERS / source), '-o', str(output)]
+        run(command)
+        assert '"lightRecord"' in run(['spirv-dis', str(output)])
+        run([*command, '-DRC_RECEIVER_LIGHT_NO_RECORD=1'])
+        run(['spirv-val', '--target-env', 'vulkan1.1', str(output)])
+        names = run(['spirv-dis', str(output)])
+        for name in ('halfRecord', 'lightRecord', 'RC_LightRecord'):
+            assert f'"{name}' not in names, f'{source} no-record variant still contains {name}'
+    print('PASS: full-light compute shaders omit OpenPBR records when unused')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='receiver-light-shaders-') as directory:
+        check_compute(directory)
         for source, extra in (('world.frag', []), ('alias.frag', ['-DRC_RECEIVER_MODEL_CULL=1']),
                               ('alias.frag', ['-DRC_RECEIVER_MODEL_CULL=1', '-DALIAS_ALPHA_TEST=1'])):
             output = Path(directory) / 'forward.spv'

@@ -1351,7 +1351,10 @@ static void _Host_Frame (double time)
 	if (host_speeds.value)
 		time1 = Sys_DoubleTime ();
 
-	SCR_UpdateScreen (true);
+	if (Editor_ShouldRenderFrame ())
+		SCR_UpdateScreen (true);
+	else
+		GL_SynchronizeEndRenderingTask ();
 
 	CL_RunParticles (); // johnfitz -- seperated from rendering
 
@@ -1543,6 +1546,10 @@ void Host_Init (void)
 			int edicts_arg = COM_CheckParm ("-quiver-playtest-edicts");
 			if (edicts_arg && edicts_arg + 1 < com_argc)
 				Cbuf_AddText (va ("max_edicts %d\n", CLAMP (MIN_EDICTS, atoi (com_argv[edicts_arg + 1]), MAX_EDICTS)));
+			/* Restore the editor's live render settings after startup scripts.
+			 * vid_restart only applies a mode if one of its cvars changed. */
+			if (COM_CheckParm (EDITOR_PLAYTEST_RENDER_OPTION))
+				Cbuf_AddText ("exec " EDITOR_PLAYTEST_RENDER_CONFIG "\nvid_restart\n");
 			if (valid) Cbuf_AddText (va ("map %s\n", map));
 		}
 	}

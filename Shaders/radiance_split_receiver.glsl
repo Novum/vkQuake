@@ -30,11 +30,6 @@ uvec2 RC_SplitTracePhase ()
 	uint phase = rcSplit.extent.w % (stride * stride);
 	return uvec2 (phase % stride, phase / stride);
 }
-bool RC_SplitPixelTraces (ivec2 pixel)
-{
-	uint stride = max (rcSplit.extent.z, 1u);
-	return all (equal (uvec2 (pixel) % stride, RC_SplitTracePhase ()));
-}
 #ifdef RC_SPLIT_RECEIVER_OUTPUT
 void RC_SplitWriteIndirect (ivec2 pixel, vec3 irradiance, bool valid)
 {

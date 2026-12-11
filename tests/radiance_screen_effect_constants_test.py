@@ -6,16 +6,17 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'Quake/r_passes.c').read_text()
-struct_start = source.index('typedef struct screen_effect_constants_s')
-struct_end = source.index('} screen_effect_constants_t;', struct_start) + len('} screen_effect_constants_t;')
 init_start = source.index('const screen_effect_constants_t push_constants = {')
 init_end = source.index('};', init_start) + 2
 program = r'''
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "r_passes.h"
-''' + source[struct_start:struct_end] + r'''
+_Static_assert(sizeof(screen_effect_constants_t) == 88, "screen effect push constant size");
+_Static_assert(offsetof(screen_effect_constants_t, saturation) == 84, "saturation offset");
+static const struct { float value; } r_saturation = {.value = 0.75f};
 static screen_effect_constants_t build(end_rendering_parms_t *parms) {
     uint32_t screen_effect_flags = 32;
 ''' + source[init_start:init_end] + r'''
@@ -31,6 +32,7 @@ int main(void) {
     parms.polyblend = false;
     screen_effect_constants_t c = build(&parms);
     assert(c.flags == 32 && c.poly_blend_a == 0.0f && c.poly_blend_r == 1.0f);
+    assert(c.saturation == 0.75f);
     parms.polyblend = true;
     c = build(&parms);
     assert(c.poly_blend_a > 0.50f && c.poly_blend_a < 0.51f);

@@ -30,6 +30,7 @@ static bool RCReceiverVk_Buffer (rc_receiver_vk_t *receiver, rc_vk_buffer_t *buf
 static bool RCReceiverVk_Layout (rc_receiver_vk_t *receiver, bool hardware, VkDescriptorSetLayout *layout)
 {
 	VkDescriptorSetLayoutBinding bindings[23] = {0};
+	VkDescriptorBindingFlags binding_flags[sizeof (bindings) / sizeof (bindings[0])] = {0};
 	uint32_t count = 0;
 	for (uint32_t binding = 0; binding <= 20; ++binding)
 	{
@@ -51,14 +52,14 @@ static bool RCReceiverVk_Layout (rc_receiver_vk_t *receiver, bool hardware, VkDe
 	}
 	/* Bindless material textures (base 14 + 8/9). */
 	for (uint32_t binding = 22; binding <= 23; ++binding)
+	{
+		binding_flags[count] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
 		bindings[count++] = (VkDescriptorSetLayoutBinding){.binding = binding,
 			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = RC_BINDLESS_MATERIALS,
 			.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT};
-	VkDescriptorBindingFlags binding_flags[24] = {0};
-	binding_flags[22] = binding_flags[23] =
-		VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+	}
 	VkDescriptorSetLayoutBindingFlagsCreateInfo flags = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-		.bindingCount = 24, .pBindingFlags = binding_flags};
+		.bindingCount = count, .pBindingFlags = binding_flags};
 	VkDescriptorSetLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
 		.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
 		.bindingCount = count, .pBindings = bindings, .pNext = &flags};

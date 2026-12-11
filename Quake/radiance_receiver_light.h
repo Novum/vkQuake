@@ -20,17 +20,18 @@ typedef struct rc_receiver_light_s {
 	VkDescriptorSet gather[2]; /* raw, then postprocessed fields */
 	VkDescriptorSet forward;
 	VkPipelineLayout pipeline_layout;
-	VkPipeline gather_pipeline, miss_pipeline;
+	VkPipeline gather_pipeline, plain_gather_pipeline, miss_pipeline;
 	float upscale_extent; /* refreshed every frame, like the viewport UBO */
 } rc_receiver_light_t;
 /* targets and descriptors must outlive this object. forward_layout is the
  * receiver forward set layout; the forward set keeps its ABI with the three
- * field bindings and the record binding pointing at these images. On failure
- * out is untouched. */
+ * field bindings and the record binding pointing at these images. Set
+ * light_records when the forward shader reads the record. On failure out is
+ * untouched. */
 bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,VkDevice device,
 	const VkPhysicalDeviceMemoryProperties *memory,const rc_receiver_targets_t *targets,VkDescriptorSetLayout forward_layout,
 	VkSampler nearest,VkBuffer viewport_buffer,VkDeviceSize viewport_offset,VkDeviceSize viewport_range,
-	VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware);
+	VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware,bool light_records);
 void RCReceiverLight_Destroy(rc_receiver_light_t *light);
 /* Records after every field is final, outside any render pass. postprocessed
  * selects the filter's output. Leaves the images ready for fragment reads. */

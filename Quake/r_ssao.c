@@ -518,8 +518,12 @@ void R_ComputeSSAO (cb_context_t *cbx)
 	constants.viewport[1] = ao_height;
 	constants.viewport[2] = 2.0f * ao_width * scale / r_scene_vrect.width / vulkan_globals.projection_matrix[0];
 	constants.viewport[3] = 2.0f * ao_height * scale / r_scene_vrect.height / vulkan_globals.projection_matrix[5];
-	constants.projection[0] = (-1.0f - (2.0f * r_scene_vrect.x + scale - 1) / r_scene_vrect.width) / vulkan_globals.projection_matrix[0];
-	constants.projection[1] = (-1.0f - (2.0f * r_scene_vrect.y + scale - 1) / r_scene_vrect.height) / vulkan_globals.projection_matrix[5];
+	constants.projection[0] =
+		(-1.0f - (2.0f * r_scene_vrect.x + scale - 1) / r_scene_vrect.width + vulkan_globals.projection_matrix[8]) /
+		vulkan_globals.projection_matrix[0];
+	constants.projection[1] =
+		(-1.0f - (2.0f * r_scene_vrect.y + scale - 1) / r_scene_vrect.height + vulkan_globals.projection_matrix[9]) /
+		vulkan_globals.projection_matrix[5];
 
 	// The evaluator uses settings.w for quality; the composite gets its own debug constants.
 	constants.settings[3] = q_max (quality, 2);

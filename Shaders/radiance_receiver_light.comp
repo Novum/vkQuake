@@ -20,9 +20,11 @@ layout(set=0,binding=6) uniform sampler2D sourceMinimum;
 #include "radiance_receiver_light_common.glsl"
 /* The pixel's light record blends those of the taps its direct light comes
  * from, with the same weights (radiance_light_record.glsl). */
+#if !RC_RECEIVER_LIGHT_NO_RECORD
 #define RC_LIGHT_RECORD_MERGE 1
 #include "radiance_light_record.glsl"
 #define RC_RECEIVER_DIRECT_TAP(p,weight) RC_LightRecordMergeTap(texelFetch(halfRecord,p,0),weight)
+#endif
 struct ReceiverViewport { ivec4 viewport; vec4 normalThreshold; } rcReceiver;
 uint RC_ResolveStatus(ivec2 p) { return texelFetch(halfStatus,p,0).r&3u; }
 uvec2 RC_ResolveID(ivec2 p) { return texelFetch(fullReceiverID,p,0).rg; }
@@ -37,6 +39,8 @@ ivec2 RC_ReceiverRepresentative(float packed) { int offset=max(int(packed)-1,0);
 #define RC_RECEIVER_REPRESENTATIVE(p) RC_ReceiverRepresentative(texelFetch(halfPosition,p,0).w)
 #define RC_RECEIVER_RESOLVE_TEST 1
 #define RC_RECEIVER_TEXTURE_FILTER 1
+layout(constant_id=0) const bool rcPlainUpscale=false;
+#define RC_RECEIVER_FIXED_RADIUS rcPlainUpscale
 #define RC_RECEIVER_MINIMUM_LIGHTS ((rcLighting.counts.w&128u)!=0u)
 #include "radiance_receiver_resolve.glsl"
 void main() {
@@ -47,7 +51,9 @@ void main() {
     uvec2 id=RC_ResolveID(pixel);
     vec3 indirect=vec3(0),direct=vec3(0),minimum=vec3(0),position,normal;
     bool indirectValid=false,directValid=false;
+#if !RC_RECEIVER_LIGHT_NO_RECORD
     RC_LightRecordMergeReset();
+#endif
     float gain=rcLighting.bounce_parameters.x;
     bool wantIndirect=(rcLighting.counts.w&8u)==0u || isnan(gain) || isinf(gain) || gain>0.0;
     if(RC_LightSurface(pixel,position,normal)) {
@@ -66,6 +72,8 @@ void main() {
     }
     imageStore(lightIndirect,pixel,vec4(indirect,indirectValid?1:0));
     imageStore(lightDirect,pixel,vec4(direct,directValid?1:0));
+#if !RC_RECEIVER_LIGHT_NO_RECORD
     imageStore(lightRecord,pixel,directValid?RC_LightRecordMergePack():uvec4(0));
+#endif
     if((rcLighting.counts.w&128u)!=0u) imageStore(lightMinimum,pixel,vec4(minimum,directValid?1:0));
 }

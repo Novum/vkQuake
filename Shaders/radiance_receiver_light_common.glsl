@@ -9,8 +9,10 @@ layout(rgba16f,set=0,binding=10) uniform writeonly image2D lightDirect;
 layout(rgba16f,set=0,binding=11) uniform writeonly image2D lightMinimum;
 layout(std430,set=0,binding=12) buffer RCLightMisses { uvec3 dispatchGroups; uint missCount; uint misses[]; };
 /* Light records (radiance_light_record.glsl): the receivers', and one per pixel. */
+#if !RC_RECEIVER_LIGHT_NO_RECORD
 layout(set=0,binding=13) uniform usampler2D halfRecord;
 layout(rgba32ui,set=0,binding=14) uniform writeonly uimage2D lightRecord;
+#endif
 layout(push_constant) uniform RCLightParams {
     mat4 inverseViewProjection;
     ivec4 viewport;

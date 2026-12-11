@@ -173,6 +173,11 @@ thickest near the ground, thinning over `r_godrays_height` units.
 `r_godrays_density` is how thick a unit of it is, `r_godrays_strength` how
 bright the result is, and `r_godrays 0` draws none of it.
 
+`r_godrays_shading_rate 2` shades one fragment per 2×2 block on Vulkan
+devices that support it with the current antialiasing mode. The ray march
+still takes the selected number of steps. A block shares one depth sample,
+which can soften shaft edges at silhouettes. The default rate is `1`.
+
 The sun is the map's directional light (`_sunlight`); a map without one uses
 the sun the sky and its clouds are lit by, so the shafts agree with the sky
 when there is one to see. `r_godrays_debug 1` says in the console what the

@@ -21,6 +21,20 @@ const uint RC_SPLIT_OFFSETS = 5u;         /* probes of `cascade` take contiguous
 const uint RC_SPLIT_NEIGHBOURS = 6u;      /* cascade 0 probes record their 27 neighbours */
 const uint RC_SPLIT_SELECT_PIXELS = 7u;   /* tracing pixels of capped probes keep their ray at random */
 
+/* VkDispatchIndirectCommand entries after the diagnostic counters.
+ * Stages are 64 lanes wide. A block of 64 probes contributes one group
+ * per work item required by each probe, even for a partial last block. */
+void RC_SplitDispatchGroups (uint command, uint groups, bool first)
+{
+	const uint base = 16u + 3u * command;
+	atomicMax (rcSplitCounters[base], groups);
+	if (first)
+	{
+		rcSplitCounters[base + 1u] = 1u;
+		rcSplitCounters[base + 2u] = 1u;
+	}
+}
+
 uint RC_SplitPixelKey (ivec2 pixel)
 {
 	vec3 position, normal;
@@ -46,7 +60,7 @@ uint RC_SplitParentKey (uint cascade, uint probe)
 void main ()
 {
 	uint id = RC_SplitInvocation (), cascade = rcStage.cascade;
-	if (rcStage.stage == RC_SPLIT_SELECT_PIXELS)
+	if (rcStage.stage == RC_SPLIT_LOOKUP_PIXELS || rcStage.stage == RC_SPLIT_SELECT_PIXELS)
 	{
 		/* Dispatched over ray-stride squares in 8x8 tiles. LOOKUP counted every
 		 * tracing pixel in `rays`. A probe above the cap keeps each pixel's ray
@@ -58,6 +72,13 @@ void main ()
 		ivec2 pixel = ivec2 (square * stride + RC_SplitTracePhase ());
 		if (any (greaterThanEqual (uvec2 (pixel), rcSplit.extent.xy))) return;
 		id = uint (pixel.y) * rcSplit.extent.x + uint (pixel.x);
+		if (rcStage.stage == RC_SPLIT_LOOKUP_PIXELS)
+		{
+			uint probe = RC_SplitFind (0u, RC_SplitPixelKey (pixel));
+			rcSplitPixelProbe[id] = probe;
+			if (probe != 0u) atomicAdd (rcSplitProbes[rcSplitProbeBase[0] + probe - 1u].rays, 1u);
+			return;
+		}
 		uint probe = rcSplitPixelProbe[id];
 		if (probe == 0u) return;
 		uint self = rcSplitProbeBase[0] + probe - 1u, count = rcSplitProbes[self].rays;
@@ -67,25 +88,15 @@ void main ()
 		else rcSplitPixelProbe[id] = 0u;
 		return;
 	}
-	if (rcStage.stage == RC_SPLIT_INSERT_PIXELS || rcStage.stage == RC_SPLIT_LOOKUP_PIXELS)
+	if (rcStage.stage == RC_SPLIT_INSERT_PIXELS)
 	{
 		/* Pixel stages are dispatched as (width / 64, height) groups. */
 		ivec2 pixel = ivec2 (gl_GlobalInvocationID.xy);
 		if (any (greaterThanEqual (uvec2 (pixel), rcSplit.extent.xy))) return;
-		id = uint (pixel.y) * rcSplit.extent.x + uint (pixel.x);
-		if (rcStage.stage == RC_SPLIT_INSERT_PIXELS)
-		{
-			/* A run of pixels in one cell inserts once, from its first pixel. */
-			uint key = RC_SplitPixelKey (pixel);
-			if (key == RC_SPLIT_EMPTY || (pixel.x > 0 && RC_SplitPixelKey (pixel - ivec2 (1, 0)) == key)) return;
-			if (!RC_SplitInsert (0u, key)) atomicAdd (rcSplitCounters[5], 1u);
-			return;
-		}
-		/* Only tracing pixels need their probe (the trace pass reads it). */
-		if (!RC_SplitPixelTraces (pixel)) return;
-		uint probe = RC_SplitFind (0u, RC_SplitPixelKey (pixel));
-		rcSplitPixelProbe[id] = probe;
-		if (probe != 0u) atomicAdd (rcSplitProbes[rcSplitProbeBase[0] + probe - 1u].rays, 1u);
+		/* A run of pixels in one cell inserts once, from its first pixel. */
+		uint key = RC_SplitPixelKey (pixel);
+		if (key == RC_SPLIT_EMPTY || (pixel.x > 0 && RC_SplitPixelKey (pixel - ivec2 (1, 0)) == key)) return;
+		if (!RC_SplitInsert (0u, key)) atomicAdd (rcSplitCounters[5], 1u);
 		return;
 	}
 	if (rcStage.stage == RC_SPLIT_COMPACT)
@@ -97,6 +108,18 @@ void main ()
 		if (probe >= rcSplitProbeLimit[cascade]) { rcSplitSlotProbe[slot] = 0u; atomicAdd (rcSplitCounters[5], 1u); return; }
 		rcSplitSlotProbe[slot] = probe + 1u;
 		rcSplitProbes[rcSplitProbeBase[cascade] + probe] = RCSplitProbe (key, RC_SPLIT_NONE, 0u, 0u);
+		if ((probe & 63u) == 0u)
+		{
+			const uint blocks = probe / 64u + 1u;
+			const bool first = probe == 0u;
+			RC_SplitDispatchGroups (cascade, blocks, first);
+			RC_SplitDispatchGroups (RC_SPLIT_CASCADES + cascade, blocks * RC_SplitDirections (cascade), first);
+			if (cascade == 0u)
+			{
+				RC_SplitDispatchGroups (2u * RC_SPLIT_CASCADES, blocks * RC_SPLIT_NEIGHBOURHOOD, first);
+				RC_SplitDispatchGroups (2u * RC_SPLIT_CASCADES + 1u, blocks * RC_SPLIT_IRRADIANCE_SIDE * RC_SPLIT_IRRADIANCE_SIDE, first);
+			}
+		}
 		return;
 	}
 	if (rcStage.stage == RC_SPLIT_INSERT_PARENTS || rcStage.stage == RC_SPLIT_LINK_PARENTS)

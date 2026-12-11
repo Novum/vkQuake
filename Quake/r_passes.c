@@ -14,6 +14,7 @@ See the GNU General Public License for more details.
 */
 
 #include "quakedef.h"
+#include "r_kru.h"
 #include "r_ssao.h"
 #include "radiance_receiver_frame.h"
 #include "radiance_receiver_select.h"
@@ -606,31 +607,7 @@ void R_CreateFrameBuffers (const render_framebuffer_images_t *images)
 	if (result != VK_SUCCESS) Sys_Error ("Couldn't create framebuffers: %d", result);
 }
 
-typedef struct screen_effect_constants_s
-{
-	uint32_t clamp_size_x;
-	uint32_t clamp_size_y;
-	float	 screen_size_rcp_x;
-	float	 screen_size_rcp_y;
-	float	 aspect_ratio;
-	float	 time;
-	uint32_t flags;
-	float	 poly_blend_r;
-	float	 poly_blend_g;
-	float	 poly_blend_b;
-	float	 poly_blend_a;
-	float	 menu_alpha;
-	float    hdr_contrast;
-	float	 bloom;
-	float	 exposure;
-	float	 headroom;
-	float	 ghost;
-	float	 ghost_least;
-	float	 ghost_blur;
-	float	 ghost_panini;
-	float	 ghost_tan;
-	float	 saturation;
-} screen_effect_constants_t;
+_Static_assert (sizeof (screen_effect_constants_t) == 88, "screen effect push constants must match screen_effects.inc");
 
 typedef struct ray_debug_constants_s
 {
@@ -661,6 +638,8 @@ typedef struct ray_debug_constants_s
 #define SCREEN_EFFECT_FLAG_DOF		   0x200
 #define SCREEN_EFFECT_FLAG_HDR_OUT	   0x400
 #define SCREEN_EFFECT_FLAG_GHOST	   0x800
+
+VkQueryPool GL_GPUPostQueries (uint32_t *first_query);
 
 /*
 ===============
@@ -709,10 +688,15 @@ static void R_ScreenEffects (cb_context_t *cbx, qboolean enabled, end_rendering_
 
 		GL_SetCanvas (cbx, CANVAS_NONE); // Invalidate canvas so push constants get set later
 
+		uint32_t first_query = 0;
+		const VkQueryPool queries = GL_GPUPostQueries (&first_query);
+		if (queries) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query);
 		/* The picture can be read now: the glow about what is bright in it is made first. */
 		if (parms->dof) R_Post_RecordDof (cbx, (int)parms->render_width, (int)parms->render_height);
+		if (queries) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 1);
 		/* What the lens throws back is made of the same image as the glow. */
 		if (parms->bloom > 0 || parms->ghost > 0) R_Post_RecordBloom (cbx, (int)parms->render_width, (int)parms->render_height);
+		if (queries) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 2);
 
 		vulkan_pipeline_t *pipeline = NULL;
 #if defined(_DEBUG)
@@ -819,6 +803,7 @@ static void R_ScreenEffects (cb_context_t *cbx, qboolean enabled, end_rendering_
 #endif
 
 		vkCmdDispatch (cbx->cb, (parms->render_width + 7) / 8, (parms->render_height + 7) / 8, 1);
+		if (queries) vkCmdWriteTimestamp (cbx->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, first_query + 3);
 
 		image_barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 		image_barriers[0].pNext = NULL;
@@ -911,6 +896,7 @@ uint32_t R_RecordFrame (
 	VkCommandBuffer					 command_buffer = vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES].cb;
 	const bool	 screen_effects = parms->hdr_tonemap || parms->tonemap || parms->bloom > 0 || parms->ghost > 0 || parms->dof || parms->render_warp || parms->vid_palettize || (parms->polyblend && parms->v_blend[3]) || parms->menu || parms->ray_debug;
 	const bool	 msaa = current_layout.samples != VK_SAMPLE_COUNT_1_BIT;
+	const bool	 temporal = R_KRU_Active ();
 	const physical_pass_t *scene_pass=&physical_passes[variant][0];
 	uint32_t scene_image=screen_effects ? 1u : 0u;
 	rc_experimental_pass=scene_pass->handles[Sky_NeedStencil () ? MAIN_RENDER_PASS_STENCIL_CLEAR : MAIN_RENDER_PASS_NO_STENCIL];
@@ -975,18 +961,21 @@ uint32_t R_RecordFrame (
 				 * pass can include an unused resolve attachment whose final layout
 				 * transition still writes the image. With no subpass use to anchor
 				 * it, that transition needs ALL_COMMANDS in the destination scope. */
+				const VkPipelineStageFlags scene_begin = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+					(temporal ? VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0);
 				const VkMemoryBarrier previous_frame = {
 					.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
 					.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
 					.dstAccessMask = physical->unanchored_layout_transition ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT :
-						VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+						VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+						(temporal ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0),
 				};
 				vkCmdPipelineBarrier (command_buffer,
 					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-					physical->unanchored_layout_transition ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+					physical->unanchored_layout_transition ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : scene_begin,
 					0, 1, &previous_frame, 0, NULL, 0, NULL);
 			}
-			if (ui && current_layout.upscale)
+			if (ui && current_layout.upscale && !temporal)
 			{
 				// The fullscreen triangle samples the scene before the native-resolution GUI.
 				const VkImageMemoryBarrier barrier = {
@@ -1040,8 +1029,13 @@ uint32_t R_RecordFrame (
 			break;
 		case FRAME_SCREEN_EFFECTS:
 			R_ScreenEffects (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES], screen_effects, parms);
-			/* The picture is done. If it was drawn larger for the tent, it is brought down to its size now. */
-			R_Post_RecordTent (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
+			if (temporal)
+				R_KRU_Record (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES], vulkan_globals.color_buffers[0],
+					(uint32_t)RCReceiverFrame_CompletedSerial ((uint32_t)r_framecount),
+					!parms->render_warp && !parms->vid_palettize && !parms->ray_debug && !parms->menu &&
+					!(parms->polyblend && parms->v_blend[3]));
+			else
+				R_Post_RecordTent (&vulkan_globals.primary_cb_contexts[PCBX_RENDER_PASSES]);
 			break;
 		case FRAME_READBACK:
 			if (record_readback)
@@ -1089,7 +1083,7 @@ static VkResult R_CreateScenePasses (main_render_pass_variant_t variant)
 	attachment_descriptions[1].samples = vulkan_globals.sample_count;
 	attachment_descriptions[1].format = vulkan_globals.depth_format;
 	attachment_descriptions[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	attachment_descriptions[1].storeOp = use_oit ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachment_descriptions[1].storeOp = use_oit || R_KRU_Active () ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 	attachment_descriptions[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	attachment_descriptions[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 

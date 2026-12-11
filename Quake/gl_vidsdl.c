@@ -30,10 +30,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 _Static_assert (DOUBLE_BUFFERED == RC_RECEIVER_LIVE_SLOTS, "receiver slot count must match frame fences");
 #include "bsp_meshlet.h"
 #include "r_ssao.h"
+#include "r_kru.h"
 #include "radiance_runtime.h"
 #define NO_SDL_VULKAN_TYPEDEFS
 #include "cfgfile.h"
 #include "bgmusic.h"
+#include "editor.h"
 #include "resource.h"
 #include "palette.h"
 #include "menu.h"
@@ -114,6 +116,13 @@ static cvar_t vid_width = {"vid_width", "1280", CVAR_ARCHIVE};		  // QuakeSpasm,
 static cvar_t r_width = {"r_width", "-1", CVAR_ARCHIVE};
 static cvar_t r_height = {"r_height", "-1", CVAR_ARCHIVE};
 static cvar_t r_upscalefilter = {"r_upscalefilter", "0", CVAR_ARCHIVE};
+static qboolean kru_requested;
+static qboolean kru_sample_depth;
+
+static int GL_SceneUpscaleFilter (void)
+{
+	return r_upscalefilter.value >= 2 ? 2 : r_upscalefilter.value >= 1 ? 1 : 0;
+}
 /* In place of multisampling: the picture is drawn this many times its size each way and brought down to it through
  * a 2x2 tent (Shaders/tent_resolve.glsl). Its size is the screen's, or r_width by r_height: from that it is put on
  * the screen as it would be without the tent. 1 or less is not at all. See docs/tent.md. */
@@ -178,7 +187,7 @@ static float            gpu_measure_history[GPU_MEASURE_HISTORY_CAPACITY];
 /* Optional graphics-stage timing. Queries live in the same fenced slots as
  * whole-frame timing. World/entity ranges can overlap GPU work and must not
  * be summed as though they partition the frame. */
-#define GPU_QUERY_STRIDE 15u
+#define GPU_QUERY_STRIDE 22u
 static bool             gpu_stage_active, gpu_stage_frame_enabled, gpu_stage_written[DOUBLE_BUFFERED];
 static double           gpu_stage_ms[2];
 static unsigned int     gpu_stage_samples;
@@ -190,6 +199,12 @@ static float            gpu_receiver_history[4][GPU_MEASURE_HISTORY_CAPACITY];
 static double           gpu_filter_pass_ms[3];
 static unsigned int     gpu_filter_pass_samples;
 static float            gpu_filter_pass_history[3][GPU_MEASURE_HISTORY_CAPACITY];
+static double           gpu_kru_ms[2];
+static unsigned int     gpu_kru_samples;
+static float            gpu_kru_history[2][GPU_MEASURE_HISTORY_CAPACITY];
+static double           gpu_post_ms[3];
+static unsigned int     gpu_post_samples;
+static float            gpu_post_history[3][GPU_MEASURE_HISTORY_CAPACITY];
 static VkSemaphore		image_aquired_semaphores[DOUBLE_BUFFERED];
 static VkSemaphore		draw_complete_semaphores[MAX_SWAP_CHAIN_IMAGES];
 static VkImage			swapchain_images[MAX_SWAP_CHAIN_IMAGES];
@@ -1187,6 +1202,29 @@ static const char *GetDeviceVendorFromDeviceProperties (void)
 	return NULL;
 }
 
+#if defined(VK_KHR_fragment_shading_rate)
+static VkSampleCountFlags GL_FragmentShadingRate2x2Samples (void)
+{
+	const PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR get_rates =
+		(PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR)fpGetInstanceProcAddr (vulkan_instance, "vkGetPhysicalDeviceFragmentShadingRatesKHR");
+	uint32_t count = 0;
+	if (!get_rates || get_rates (vulkan_physical_device, &count, NULL) != VK_SUCCESS || !count)
+		return 0;
+	VkPhysicalDeviceFragmentShadingRateKHR *rates = Mem_Alloc (count * sizeof (*rates));
+	if (!rates)
+		return 0;
+	for (uint32_t i = 0; i < count; ++i)
+		rates[i] = (VkPhysicalDeviceFragmentShadingRateKHR){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR};
+	VkSampleCountFlags samples = 0;
+	if (get_rates (vulkan_physical_device, &count, rates) == VK_SUCCESS)
+		for (uint32_t i = 0; i < count; ++i)
+			if (rates[i].fragmentSize.width == 2 && rates[i].fragmentSize.height == 2)
+				samples |= rates[i].sampleCounts;
+	Mem_Free (rates);
+	return samples;
+}
+#endif
+
 /*
 ===============
 GL_InitDevice
@@ -1246,10 +1284,17 @@ static void GL_InitDevice (void)
 	vkGetPhysicalDeviceProperties (vulkan_physical_device, &vulkan_globals.device_properties);
 
 	qboolean shader_float16_available = false;
+	qboolean shader_atomic_int64_available = false;
 	qboolean driver_properties_available = false;
 	qboolean present_id = false;
 	qboolean present_wait = false;
 	qboolean descriptor_indexing_available = false;
+#if defined(VK_KHR_fragment_shading_rate)
+	qboolean fragment_shading_rate_available = false;
+	qboolean create_renderpass2_available = false;
+	vulkan_globals.fragment_shading_rate_2x2_samples = 0;
+	vulkan_globals.vk_cmd_set_fragment_shading_rate = NULL;
+#endif
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	qboolean mesh_shader_extension = false;
 	qboolean spirv_1_4_extension = false;
@@ -1283,12 +1328,20 @@ static void GL_InitDevice (void)
 #endif
 			if (strcmp (VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				shader_float16_available = true;
+			if (strcmp (VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				shader_atomic_int64_available = true;
 			if (strcmp (VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				push_descriptor = true;
 			if (strcmp (VK_KHR_RAY_QUERY_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				vulkan_globals.ray_query = true;
 			if (strcmp (VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				descriptor_indexing_available = true;
+#if defined(VK_KHR_fragment_shading_rate)
+			if (strcmp (VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				fragment_shading_rate_available = true;
+			if (strcmp (VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				create_renderpass2_available = true;
+#endif
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 			if (strcmp (VK_EXT_MESH_SHADER_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				mesh_shader_extension = true;
@@ -1388,6 +1441,10 @@ static void GL_InitDevice (void)
 	ZEROED_STRUCT (VkPhysicalDeviceRayQueryFeaturesKHR, ray_query_features);
 	ZEROED_STRUCT (VkPhysicalDeviceDescriptorIndexingFeatures, descriptor_indexing_features);
 	ZEROED_STRUCT (VkPhysicalDeviceShaderFloat16Int8Features, shader_float16_features);
+	ZEROED_STRUCT (VkPhysicalDeviceShaderAtomicInt64Features, shader_atomic_int64_features);
+#if defined(VK_KHR_fragment_shading_rate)
+	ZEROED_STRUCT (VkPhysicalDeviceFragmentShadingRateFeaturesKHR, fragment_shading_rate_features);
+#endif
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	ZEROED_STRUCT (VkPhysicalDeviceMeshShaderFeaturesEXT, mesh_shader_features);
 	ZEROED_STRUCT (VkPhysicalDeviceMeshShaderPropertiesEXT, mesh_shader_properties);
@@ -1444,6 +1501,18 @@ static void GL_InitDevice (void)
 			shader_float16_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
 			CHAIN_PNEXT (device_features_next, shader_float16_features);
 		}
+		if (shader_atomic_int64_available)
+		{
+			shader_atomic_int64_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES;
+			CHAIN_PNEXT (device_features_next, shader_atomic_int64_features);
+		}
+#if defined(VK_KHR_fragment_shading_rate)
+		if (fragment_shading_rate_available && create_renderpass2_available)
+		{
+			fragment_shading_rate_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR;
+			CHAIN_PNEXT (device_features_next, fragment_shading_rate_features);
+		}
+#endif
 
 		if (subgroup_size_control)
 		{
@@ -1556,6 +1625,19 @@ static void GL_InitDevice (void)
 
 	const char *device_extensions[32] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 	uint32_t	numEnabledExtensions = 1;
+	vulkan_globals.kru_supported = shader_atomic_int64_features.shaderBufferInt64Atomics &&
+		vulkan_globals.device_features.shaderInt64 && vulkan_globals.device_features.shaderStorageImageExtendedFormats;
+	const VkFormat kru_formats[] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT};
+	for (size_t i = 0; vulkan_globals.kru_supported && i < countof (kru_formats); ++i)
+	{
+		VkFormatProperties format;
+		vkGetPhysicalDeviceFormatProperties (vulkan_physical_device, kru_formats[i], &format);
+		const VkFormatFeatureFlags features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+			(kru_formats[i] == VK_FORMAT_R16G16B16A16_SFLOAT ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT : 0);
+		vulkan_globals.kru_supported = (format.optimalTilingFeatures & features) == features;
+	}
+	if (vulkan_globals.kru_supported)
+		device_extensions[numEnabledExtensions++] = VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME;
 	if (vulkan_globals.shader_float16)
 		device_extensions[numEnabledExtensions++] = VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME;
 	if (vulkan_globals.dedicated_allocation)
@@ -1607,6 +1689,17 @@ static void GL_InitDevice (void)
 		device_extensions[numEnabledExtensions++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
 	}
 #endif
+#if defined(VK_KHR_fragment_shading_rate)
+	const uint32_t extensions_without_shading_rate = numEnabledExtensions;
+	if (vulkan_globals.ray_query && fragment_shading_rate_features.pipelineFragmentShadingRate)
+		vulkan_globals.fragment_shading_rate_2x2_samples = GL_FragmentShadingRate2x2Samples ();
+	if (vulkan_globals.fragment_shading_rate_2x2_samples)
+	{
+		// The engine requests Vulkan 1.1, so renderpass2 is an extension dependency.
+		device_extensions[numEnabledExtensions++] = VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME;
+		device_extensions[numEnabledExtensions++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
+	}
+#endif
 
 	const VkBool32 extended_format_support = vulkan_globals.device_features.shaderStorageImageExtendedFormats;
 	const VkBool32 independent_blend = vulkan_globals.device_features.independentBlend;
@@ -1614,6 +1707,7 @@ static void GL_InitDevice (void)
 
 	ZEROED_STRUCT (VkPhysicalDeviceFeatures, device_features);
 	device_features.shaderStorageImageExtendedFormats = extended_format_support;
+	device_features.shaderInt64 = vulkan_globals.kru_supported;
 	device_features.independentBlend = independent_blend;
 	device_features.samplerAnisotropy = sampler_anisotropic;
 	device_features.sampleRateShading = vulkan_globals.device_features.sampleRateShading;
@@ -1629,6 +1723,12 @@ static void GL_InitDevice (void)
 	ZEROED_STRUCT (VkDeviceCreateInfo, device_create_info);
 	device_create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	void **device_create_info_next = (void **)&device_create_info.pNext;
+	if (vulkan_globals.kru_supported)
+	{
+		shader_atomic_int64_features.pNext = NULL;
+		shader_atomic_int64_features.shaderSharedInt64Atomics = VK_FALSE;
+		CHAIN_PNEXT (device_create_info_next, shader_atomic_int64_features);
+	}
 	if (vulkan_globals.shader_float16)
 	{
 		shader_float16_features.pNext = NULL;
@@ -1653,8 +1753,7 @@ static void GL_InitDevice (void)
 	}
 #endif
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
-	// Keep this last so failed optional device creation can retry the same
-	// configuration without the mesh extension and feature chain.
+	// Device creation can retry without the mesh extension and feature chain.
 	void **mesh_feature_link = device_create_info_next;
 	if (vulkan_globals.mesh_shader)
 	{
@@ -1667,6 +1766,16 @@ static void GL_InitDevice (void)
 		CHAIN_PNEXT (device_create_info_next, mesh_shader_features);
 	}
 #endif
+#if defined(VK_KHR_fragment_shading_rate)
+	void **shading_rate_feature_link = device_create_info_next;
+	if (vulkan_globals.fragment_shading_rate_2x2_samples)
+	{
+		fragment_shading_rate_features.pNext = NULL;
+		fragment_shading_rate_features.primitiveFragmentShadingRate = VK_FALSE;
+		fragment_shading_rate_features.attachmentFragmentShadingRate = VK_FALSE;
+		CHAIN_PNEXT (device_create_info_next, fragment_shading_rate_features);
+	}
+#endif
 	device_create_info.queueCreateInfoCount = 1;
 	device_create_info.pQueueCreateInfos = &queue_create_info;
 	device_create_info.enabledExtensionCount = numEnabledExtensions;
@@ -1674,6 +1783,17 @@ static void GL_InitDevice (void)
 	device_create_info.pEnabledFeatures = &device_features;
 
 	err = vkCreateDevice (vulkan_physical_device, &device_create_info, NULL, &vulkan_globals.device);
+#if defined(VK_KHR_fragment_shading_rate)
+	if (err != VK_SUCCESS && vulkan_globals.fragment_shading_rate_2x2_samples)
+	{
+		Con_Warning ("Fragment shading rate device creation failed (%i); retrying without it\n", (int)err);
+		vulkan_globals.fragment_shading_rate_2x2_samples = 0;
+		*shading_rate_feature_link = NULL;
+		numEnabledExtensions = extensions_without_shading_rate;
+		device_create_info.enabledExtensionCount = numEnabledExtensions;
+		err = vkCreateDevice (vulkan_physical_device, &device_create_info, NULL, &vulkan_globals.device);
+	}
+#endif
 #if defined(VK_EXT_mesh_shader) && defined(VK_KHR_spirv_1_4) && defined(VK_KHR_shader_float_controls) && defined(HAVE_WORLD_MESH_SHADER)
 	if (err != VK_SUCCESS && vulkan_globals.task_shader)
 	{
@@ -1699,6 +1819,15 @@ static void GL_InitDevice (void)
 	if (err != VK_SUCCESS)
 		Sys_Error ("Couldn't create Vulkan device with code %i", (int)err);
 
+#if defined(VK_KHR_fragment_shading_rate)
+	if (vulkan_globals.fragment_shading_rate_2x2_samples)
+	{
+		vulkan_globals.vk_cmd_set_fragment_shading_rate =
+			(PFN_vkCmdSetFragmentShadingRateKHR)fpGetDeviceProcAddr (vulkan_globals.device, "vkCmdSetFragmentShadingRateKHR");
+		if (!vulkan_globals.vk_cmd_set_fragment_shading_rate)
+			vulkan_globals.fragment_shading_rate_2x2_samples = 0;
+	}
+#endif
 #if defined(VK_EXT_mesh_shader)
 	if (vulkan_globals.mesh_shader)
 	{
@@ -1980,7 +2109,7 @@ static VkResult GL_TryCreateDepthImage (void)
 		.tiling = VK_IMAGE_TILING_OPTIMAL,
 		.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
 	};
-	if (r_ssao.value > 0) info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+	if (r_ssao.value > 0 || kru_sample_depth) info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	return GL_TryCreateAttachment (&depth_buffer, &depth_buffer_memory, &depth_buffer_view, &info,
 		VK_IMAGE_ASPECT_DEPTH_BIT, "Depth Buffer");
 }
@@ -3108,8 +3237,26 @@ static VkResult GL_TryCreateSceneResources (void)
 	if (R_UseOIT ()) { err = GL_TryCreateOITBuffers (); if (err != VK_SUCCESS) goto fail; }
 	if (vulkan_globals.scene_hdr_active || vid.render_width != vid.width || vid.render_height != vid.height)
 	{ err = GL_TryCreateUIColorBuffer (); if (err != VK_SUCCESS) goto fail; }
+	kru_requested = r_upscalefilter.value >= 2;
+	kru_sample_depth = false;
+	const bool upscaling = vid.render_width <= vid.width && vid.render_height <= vid.height &&
+		(vid.render_width < vid.width || vid.render_height < vid.height);
+	if (kru_requested && upscaling && vid.render_width == internal_width && vid.render_height == internal_height)
+	{
+		VkImageFormatProperties format;
+		kru_sample_depth = vulkan_globals.kru_supported && vulkan_globals.sample_count == VK_SAMPLE_COUNT_1_BIT &&
+			vkGetPhysicalDeviceImageFormatProperties (vulkan_physical_device, vulkan_globals.depth_format, VK_IMAGE_TYPE_2D,
+				VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+				0, &format) == VK_SUCCESS;
+	}
 	Sys_Printf ("Creating depth buffer\n");
-	err = GL_TryCreateDepthBuffer (); if (err != VK_SUCCESS) goto fail;
+	err = GL_TryCreateDepthBuffer ();
+	if (err != VK_SUCCESS && kru_sample_depth && r_ssao.value <= 0)
+	{
+		kru_sample_depth = false;
+		err = GL_TryCreateDepthBuffer ();
+	}
+	if (err != VK_SUCCESS) goto fail;
 	err = GL_TryCreateUIDepthBuffer (); if (err != VK_SUCCESS) goto fail;
 	err = R_TryCreateSSAO (depth_buffer); if (err != VK_SUCCESS) goto fail;
 	R_Post_Create (color_buffers_view[1], vid.render_width, vid.render_height); /* without it there is no glow, and no harm */
@@ -3120,6 +3267,10 @@ static VkResult GL_TryCreateSceneResources (void)
 		err = VK_ERROR_OUT_OF_DEVICE_MEMORY;
 		goto fail;
 	}
+	if (kru_sample_depth && R_KRU_Create (color_buffers_view[0], depth_buffer, depth_buffer_view, vid.render_width, vid.render_height, vid.width, vid.height))
+		Con_Printf ("KRU temporal upscale: %dx%d to %dx%d\n", vid.render_width, vid.render_height, vid.width, vid.height);
+	else if (kru_requested && upscaling)
+		Con_Printf ("KRU unavailable for this video mode; using smooth upscale\n");
 	err = R_TryCreateRenderPasses (); if (err != VK_SUCCESS) goto fail;
 	passes = true;
 	err = GL_TryCreateFrameBuffers (); if (err != VK_SUCCESS) goto fail;
@@ -3132,6 +3283,7 @@ static VkResult GL_TryCreateSceneResources (void)
 	return VK_SUCCESS;
 fail:
 	render_resources_created = false;
+	R_KRU_Destroy ();
 	if (pipelines) R_DestroyPipelines ();
 	R_DestroyFrameBuffers ();
 	if (passes) R_DestroyRenderPasses ();
@@ -3270,6 +3422,7 @@ static void GL_DestroyRenderResources (void)
 	if (!RCReceiverLive_Shutdown ()) Sys_Error ("Receiver slots still in use during renderer shutdown");
 	R_ReceiverExperimentalShutdown ();
 	R_RadianceFrameShutdown ();
+	R_KRU_Destroy ();
 	R_DestroyPipelines ();
 
 	if (postprocess_descriptor_set != VK_NULL_HANDLE)
@@ -3371,6 +3524,22 @@ VkQueryPool GL_GPUReceiverStageQueries (uint32_t *first_query)
 	return timestamp_query_pool;
 }
 
+VkQueryPool GL_GPUKRUQueries (uint32_t *first_query)
+{
+	if (!gpu_stage_frame_enabled || !timestamp_query_pool)
+		return VK_NULL_HANDLE;
+	*first_query = current_cb_index * GPU_QUERY_STRIDE + 15;
+	return timestamp_query_pool;
+}
+
+VkQueryPool GL_GPUPostQueries (uint32_t *first_query)
+{
+	if (!gpu_stage_frame_enabled || !timestamp_query_pool)
+		return VK_NULL_HANDLE;
+	*first_query = current_cb_index * GPU_QUERY_STRIDE + 18;
+	return timestamp_query_pool;
+}
+
 /*
 =================
 GL_QueryMemoryBudget
@@ -3464,6 +3633,32 @@ void GL_BeginRenderingTask (void *unused)
 		}
 		if (gpu_stage_active && gpu_stage_written[current_cb_index])
 		{
+			uint64_t post_times[4];
+			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 18, 4,
+				sizeof (post_times), post_times, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+			{
+				const double ms_per_tick = vulkan_globals.device_properties.limits.timestampPeriod / 1000000.0;
+				for (unsigned i = 0; i < countof (gpu_post_ms); ++i)
+				{
+					const double ms = (double)((post_times[i + 1] - post_times[i]) & timestamp_mask) * ms_per_tick;
+					gpu_post_ms[i] += ms;
+					if (gpu_post_samples < GPU_MEASURE_HISTORY_CAPACITY) gpu_post_history[i][gpu_post_samples] = (float)ms;
+				}
+				++gpu_post_samples;
+			}
+			uint64_t kru_times[3];
+			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 15, 3,
+				sizeof (kru_times), kru_times, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+			{
+				for (unsigned i = 0; i < countof (gpu_kru_ms); ++i)
+				{
+					double ms = (double)((kru_times[2] - kru_times[i]) & timestamp_mask) *
+						vulkan_globals.device_properties.limits.timestampPeriod / 1000000.0;
+					gpu_kru_ms[i] += ms;
+					if (gpu_kru_samples < GPU_MEASURE_HISTORY_CAPACITY) gpu_kru_history[i][gpu_kru_samples] = (float)ms;
+				}
+				++gpu_kru_samples;
+			}
 			uint64_t stage[4];
 			if (vkGetQueryPoolResults (vulkan_globals.device, timestamp_query_pool, current_cb_index * GPU_QUERY_STRIDE + 2, 4,
 				sizeof (stage), stage, sizeof (uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
@@ -3695,16 +3890,18 @@ void GL_DrawSceneUpscale (cb_context_t *cbx)
 	if (!ui_color_buffer)
 		return;
 
-	R_BeginDebugUtilsLabel (cbx, "Scene Upscale");
+	const qboolean temporal = R_KRU_Active ();
+	R_BeginDebugUtilsLabel (cbx, temporal ? "KRU Display" : "Scene Upscale");
 	const VkViewport viewport = {0, 0, vid.width, vid.height, 0, 1};
 	const struct
 	{
 		float	 output_size_rcp[2];
 		uint32_t upscale_filter;
-	} constants = {{1.0f / vid.width, 1.0f / vid.height}, r_upscalefilter.value >= 1 ? 1 : 0};
+	} constants = {{1.0f / vid.width, 1.0f / vid.height}, temporal ? 2 : q_min (GL_SceneUpscaleFilter (), 1)};
 	vkCmdSetViewport (cbx->cb, 0, 1, &viewport);
 	R_BindGraphicsPipeline (cbx, PIPELINE_SCENE_UPSCALE);
-	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cbx->current_pipeline.layout.handle, 0, 1, &scene_upscale_descriptor_set, 0, NULL);
+	const VkDescriptorSet upscale_set = temporal ? R_KRU_DisplaySet ((uint32_t)r_framecount) : scene_upscale_descriptor_set;
+	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cbx->current_pipeline.layout.handle, 0, 1, &upscale_set, 0, NULL);
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), &constants);
 	vkCmdDraw (cbx->cb, 3, 1, 0, 0);
 	GL_SetCanvas (cbx, CANVAS_NONE); // The next GUI draw must restore its projection constants.
@@ -3732,7 +3929,9 @@ qboolean GL_BeginRendering (qboolean use_tasks, task_handle_t *begin_rendering_t
 	VID_GetInternalSize (&wanted_width, &wanted_height);
 	const qboolean render_size_changed =
 		render_width != vid.render_width || render_height != vid.render_height || wanted_width != internal_width || wanted_height != internal_height;
-	if (vid.restart_next_frame || (render_resources_created && (oit_mode_changed || hdr_mode_changed || render_pass_setup_changed || render_size_changed)))
+	const bool upscale_mode_changed = kru_requested != (r_upscalefilter.value >= 2);
+	if (vid.restart_next_frame || (render_resources_created &&
+		(oit_mode_changed || hdr_mode_changed || render_pass_setup_changed || render_size_changed || upscale_mode_changed)))
 	{
 		VID_Restart (false);
 		vid.restart_next_frame = false;
@@ -4631,6 +4830,10 @@ static void VID_GPUStageTime_f (void)
 		memset (gpu_receiver_ms, 0, sizeof (gpu_receiver_ms));
 		gpu_filter_pass_samples = 0;
 		memset (gpu_filter_pass_ms, 0, sizeof (gpu_filter_pass_ms));
+		gpu_kru_samples = 0;
+		memset (gpu_kru_ms, 0, sizeof (gpu_kru_ms));
+		gpu_post_samples = 0;
+		memset (gpu_post_ms, 0, sizeof (gpu_post_ms));
 	}
 	else
 	{
@@ -4641,6 +4844,24 @@ static void VID_GPUStageTime_f (void)
 			return;
 		}
 		const unsigned count = q_min (gpu_stage_samples, GPU_MEASURE_HISTORY_CAPACITY);
+		const unsigned post_count = q_min (gpu_post_samples, GPU_MEASURE_HISTORY_CAPACITY);
+		static const char *post_names[] = {"depth of field", "bloom", "screen grade"};
+		for (unsigned i = 0; post_count && i < countof (post_names); ++i)
+		{
+			qsort (gpu_post_history[i], post_count, sizeof (gpu_post_history[i][0]), VID_CompareGPUFrameTimes);
+			const unsigned p95_index = (post_count * 95u + 99u) / 100u - 1u;
+			Con_Printf ("GPU %s stage: %u samples, %.4f ms mean, %.4f ms p95 (%u/%u samples)\n",
+				post_names[i], gpu_post_samples, gpu_post_ms[i] / gpu_post_samples, gpu_post_history[i][p95_index], post_count, gpu_post_samples);
+		}
+		const unsigned kru_count = q_min (gpu_kru_samples, GPU_MEASURE_HISTORY_CAPACITY);
+		static const char *kru_names[] = {"KRU", "KRU resolve"};
+		for (unsigned i = 0; kru_count && i < countof (kru_names); ++i)
+		{
+			qsort (gpu_kru_history[i], kru_count, sizeof (gpu_kru_history[i][0]), VID_CompareGPUFrameTimes);
+			const unsigned p95_index = (kru_count * 95u + 99u) / 100u - 1u;
+			Con_Printf ("GPU %s stage: %u samples, %.4f ms mean, %.4f ms p95 (%u/%u samples)\n",
+				kru_names[i], gpu_kru_samples, gpu_kru_ms[i] / gpu_kru_samples, gpu_kru_history[i][p95_index], kru_count, gpu_kru_samples);
+		}
 		static const char *names[] = {"world", "entities"};
 		for (unsigned i = 0; i < countof (names); ++i)
 		{
@@ -4769,6 +4990,14 @@ void VID_Init (void)
 		CFG_CloseConfig ();
 	}
 	CFG_ReadCvarOverrides (read_vars, num_readvars);
+	if (COM_CheckParm (EDITOR_PLAYTEST_RENDER_OPTION) && CFG_OpenConfig (EDITOR_PLAYTEST_RENDER_CONFIG) == 0)
+	{
+		const char *scene_vars[] = {"vid_maxframelatency", "vid_filter", "vid_anisotropic", "vid_hdr", "vid_hdr_white",
+			"vid_hdr_peak", "r_width", "r_height", "r_upscalefilter", "r_tent", "r_tent_lighting", "r_radiance_hdr"};
+		CFG_ReadCvars (read_vars, num_readvars);
+		CFG_ReadCvars (scene_vars, countof (scene_vars));
+		CFG_CloseConfig ();
+	}
 
 	VID_InitModelist ();
 
@@ -5054,7 +5283,7 @@ enum
 	VID_OPT_REFRESHRATE,
 	VID_OPT_VSYNC,
 	VID_OPT_RENDER_RESOLUTION,
-	VID_OPT_FILTER,
+	VID_OPT_UPSCALER,
 	VID_OPT_PADDING,
 	VID_OPT_TEST,
 	VID_OPT_APPLY,
@@ -5112,11 +5341,44 @@ static vid_menu_mode VID_Menu_RenderMode (void)
 	return mode;
 }
 
+static vid_menu_mode VID_Menu_KRUResolution (vid_menu_mode output)
+{
+	return (vid_menu_mode){
+		CLAMP (q_min (320, output.width), output.width * 2 / 5, output.width),
+		CLAMP (q_min (200, output.height), output.height * 2 / 5, output.height),
+	};
+}
+
+static void VID_Menu_ChooseNextUpscaler (int dir)
+{
+	const int filter = (GL_SceneUpscaleFilter () + 3 + dir) % 3;
+	bool use_kru = false;
+	if (filter == 2)
+	{
+		const vid_menu_mode output = VID_Menu_OutputMode ();
+		vid_menu_mode render = VID_Menu_RenderMode ();
+		if (render.width < 0)
+		{
+			render = VID_Menu_KRUResolution (output);
+			if (render.width < output.width || render.height < output.height)
+			{
+				Cvar_SetValueQuick (&r_width, (float)render.width);
+				Cvar_SetValueQuick (&r_height, (float)render.height);
+			}
+		}
+		use_kru = vulkan_globals.kru_supported && (render.width < output.width || render.height < output.height);
+		if (use_kru && r_tent.value > 1.0f)
+			Cvar_SetValueQuick (&r_tent, 0.0f);
+	}
+	Cvar_SetValueQuick (&r_upscalefilter, (float)filter);
+	/* Changing MSAA already restarts video resources. Apply it after the other settings. */
+	if (use_kru && vid_fsaa.value != 0.0f)
+		Cvar_SetValueQuick (&vid_fsaa, 0.0f);
+}
+
 static qboolean VID_Menu_OptionSelectable (int option)
 {
 	if (option == VID_OPT_PADDING)
-		return false;
-	if (option == VID_OPT_FILTER && VID_Menu_RenderMode ().width < 0)
 		return false;
 	if (vid_fullscreen.value == 1 && vid_desktopfullscreen.value && (option == VID_OPT_MODE || option == VID_OPT_REFRESHRATE))
 		return false;
@@ -5187,6 +5449,8 @@ static void VID_Menu_BuildModeList (qboolean render_resolution)
 		const int			max_width = output.width;
 		const int			max_height = output.height;
 		VID_Menu_AddMode (-1, -1); // Native occupies the highest-resolution position in the cycle.
+		const vid_menu_mode kru = VID_Menu_KRUResolution (output);
+		VID_Menu_AddMode (kru.width, kru.height);
 		if (max_width / 2 >= 320 && max_height / 2 >= 200)
 		{
 			VID_Menu_AddMode (max_width / 2, max_height / 2);
@@ -5459,9 +5723,8 @@ void M_Video_Key (int key)
 		case VID_OPT_RENDER_RESOLUTION:
 			VID_Menu_ChooseNextMode (1, true);
 			break;
-		case VID_OPT_FILTER:
-			if (VID_Menu_OptionSelectable (VID_OPT_FILTER))
-				Cvar_SetValueQuick (&r_upscalefilter, r_upscalefilter.value >= 1 ? 0 : 1);
+		case VID_OPT_UPSCALER:
+			VID_Menu_ChooseNextUpscaler (-1);
 			break;
 		case VID_OPT_REFRESHRATE:
 			VID_Menu_ChooseNextRate (1);
@@ -5487,9 +5750,8 @@ void M_Video_Key (int key)
 		case VID_OPT_RENDER_RESOLUTION:
 			VID_Menu_ChooseNextMode (-1, true);
 			break;
-		case VID_OPT_FILTER:
-			if (VID_Menu_OptionSelectable (VID_OPT_FILTER))
-				Cvar_SetValueQuick (&r_upscalefilter, r_upscalefilter.value >= 1 ? 0 : 1);
+		case VID_OPT_UPSCALER:
+			VID_Menu_ChooseNextUpscaler (1);
 			break;
 		case VID_OPT_REFRESHRATE:
 			VID_Menu_ChooseNextRate (-1);
@@ -5518,9 +5780,8 @@ void M_Video_Key (int key)
 		case VID_OPT_RENDER_RESOLUTION:
 			VID_Menu_ChooseNextMode (-1, true);
 			break;
-		case VID_OPT_FILTER:
-			if (VID_Menu_OptionSelectable (VID_OPT_FILTER))
-				Cvar_SetValueQuick (&r_upscalefilter, r_upscalefilter.value >= 1 ? 0 : 1);
+		case VID_OPT_UPSCALER:
+			VID_Menu_ChooseNextUpscaler (1);
 			break;
 		case VID_OPT_REFRESHRATE:
 			VID_Menu_ChooseNextRate (-1);
@@ -5594,10 +5855,13 @@ void M_Video_Draw (cb_context_t *cbx)
 			M_Print (cbx, MENU_VALUE_X, y, mode.width < 0 ? "Native" : va ("%ix%i", mode.width, mode.height));
 			break;
 		}
-		case VID_OPT_FILTER:
-			M_Print (cbx, MENU_LABEL_X, y, "Filter");
-			M_Print (cbx, MENU_VALUE_X, y, r_upscalefilter.value >= 1 ? "smooth" : "classic");
+		case VID_OPT_UPSCALER:
+		{
+			static const char *filters[] = {"Classic", "Smooth", "KRU temporal"};
+			M_Print (cbx, MENU_LABEL_X, y, "Upscaler");
+			M_Print (cbx, MENU_VALUE_X, y, filters[GL_SceneUpscaleFilter ()]);
 			break;
+		}
 		case VID_OPT_REFRESHRATE:
 			M_Print (cbx, MENU_LABEL_X, y, "Refresh rate");
 			M_Print (cbx, MENU_VALUE_X, y, va ("%g", vid_refreshrate.value));
@@ -5627,6 +5891,17 @@ void M_Video_Draw (cb_context_t *cbx)
 			Draw_Character (cbx, MENU_CURSOR_X, y, 12 + ((int)(realtime * 4) & 1));
 
 		y += 8;
+	}
+
+	if (GL_SceneUpscaleFilter () == 2)
+	{
+		const char *status = NULL;
+		if (VID_Menu_RenderMode ().width < 0)
+			status = "Upscaler inactive at native resolution";
+		else if (!vulkan_globals.kru_supported || (render_resources_created && kru_requested && !R_KRU_Active ()))
+			status = "KRU unavailable. Using Smooth.";
+		if (status)
+			M_Print (cbx, 160 - 4 * (int)strlen (status), y + 8, status);
 	}
 }
 

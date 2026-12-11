@@ -17,6 +17,7 @@ void RCReceiverLight_Destroy(rc_receiver_light_t *l)
 {
 	if(!l || !l->device)return;
 	if(l->gather_pipeline)vkDestroyPipeline(l->device,l->gather_pipeline,NULL);
+	if(l->plain_gather_pipeline)vkDestroyPipeline(l->device,l->plain_gather_pipeline,NULL);
 	if(l->miss_pipeline)vkDestroyPipeline(l->device,l->miss_pipeline,NULL);
 	if(l->pipeline_layout)vkDestroyPipelineLayout(l->device,l->pipeline_layout,NULL);
 	if(l->pool)vkDestroyDescriptorPool(l->device,l->pool,NULL);
@@ -54,12 +55,14 @@ static bool create_module(VkDevice device,VkShaderModule *out,const unsigned cha
 	VkResult result=vkCreateShaderModule(device,&info,NULL,out); free(aligned);
 	return result==VK_SUCCESS && *out;
 }
-static bool create_pipeline(const rc_receiver_light_t *l,VkPipelineCache cache,const unsigned char *bytes,int size,VkPipeline *out)
+static bool create_pipeline(const rc_receiver_light_t *l,VkPipelineCache cache,const unsigned char *bytes,int size,
+	const VkSpecializationInfo *specialization,VkPipeline *out)
 {
 	VkShaderModule module=VK_NULL_HANDLE;
 	if(!create_module(l->device,&module,bytes,size))return false;
 	VkComputePipelineCreateInfo info={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.layout=l->pipeline_layout,
-		.stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=module,.pName="main"}};
+		.stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=module,.pName="main",
+			.pSpecializationInfo=specialization}};
 	VkResult result=vkCreateComputePipelines(l->device,cache,1,&info,NULL,out);
 	vkDestroyShaderModule(l->device,module,NULL);
 	return result==VK_SUCCESS && *out;
@@ -117,7 +120,7 @@ static bool write_sets(rc_receiver_light_t *l,const rc_receiver_targets_t *t,VkS
 bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,VkDevice device,
 	const VkPhysicalDeviceMemoryProperties *memory,const rc_receiver_targets_t *t,VkDescriptorSetLayout forward_layout,
 	VkSampler nearest,VkBuffer viewport_buffer,VkDeviceSize viewport_offset,VkDeviceSize viewport_range,
-	VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware)
+	VkDescriptorSetLayout radiance,VkPipelineCache cache,bool hardware,bool light_records)
 {
 	if(!out || !physical || !device || !memory || !t || !forward_layout || !nearest || !viewport_buffer || !radiance)return false;
 	rc_receiver_light_t l={.device=device};
@@ -151,9 +154,20 @@ bool RCReceiverLight_Create(rc_receiver_light_t *out,VkPhysicalDevice physical,V
 	VkPipelineLayoutCreateInfo pipeline_layout={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,.setLayoutCount=2,.pSetLayouts=pipeline_sets,
 		.pushConstantRangeCount=1,.pPushConstantRanges=&range};
 	if(vkCreatePipelineLayout(device,&pipeline_layout,NULL,&l.pipeline_layout)!=VK_SUCCESS)goto fail;
-	if(!create_pipeline(&l,cache,radiance_receiver_light_comp_spv,radiance_receiver_light_comp_spv_size,&l.gather_pipeline) ||
-		!create_pipeline(&l,cache,hardware?radiance_receiver_light_miss_rt_comp_spv:radiance_receiver_light_miss_sw_comp_spv,
-			hardware?radiance_receiver_light_miss_rt_comp_spv_size:radiance_receiver_light_miss_sw_comp_spv_size,&l.miss_pipeline))goto fail;
+	const unsigned char *gather=light_records?radiance_receiver_light_comp_spv:radiance_receiver_light_no_record_comp_spv;
+	int gather_size=light_records?radiance_receiver_light_comp_spv_size:radiance_receiver_light_no_record_comp_spv_size;
+	const unsigned char *miss=hardware?radiance_receiver_light_miss_rt_comp_spv:radiance_receiver_light_miss_sw_comp_spv;
+	int miss_size=hardware?radiance_receiver_light_miss_rt_comp_spv_size:radiance_receiver_light_miss_sw_comp_spv_size;
+	if(!light_records) {
+		miss=hardware?radiance_receiver_light_miss_no_record_rt_comp_spv:radiance_receiver_light_miss_no_record_sw_comp_spv;
+		miss_size=hardware?radiance_receiver_light_miss_no_record_rt_comp_spv_size:radiance_receiver_light_miss_no_record_sw_comp_spv_size;
+	}
+	if(!create_pipeline(&l,cache,gather,gather_size,NULL,&l.gather_pipeline) ||
+		!create_pipeline(&l,cache,miss,miss_size,NULL,&l.miss_pipeline))goto fail;
+	const VkBool32 plain_upscale=VK_TRUE;
+	const VkSpecializationMapEntry plain_entry={0,0,sizeof(plain_upscale)};
+	const VkSpecializationInfo plain={1,&plain_entry,sizeof(plain_upscale),&plain_upscale};
+	create_pipeline(&l,cache,gather,gather_size,&plain,&l.plain_gather_pipeline);
 	RCReceiverLight_Destroy(out); *out=l; return true;
 fail:
 	RCReceiverLight_Destroy(&l); return false;
@@ -185,7 +199,8 @@ void RCReceiverLight_Record(VkCommandBuffer command,const rc_receiver_light_t *l
 	memcpy(push.ndc_transform,p->ndc_transform,sizeof(push.ndc_transform));
 	push.threshold[0]=p->normal_cosine; push.threshold[1]=p->plane_tolerance; push.threshold[2]=p->divisor; push.threshold[3]=l->upscale_extent;
 	VkDescriptorSet sets[2]={l->gather[postprocessed?1:0],radiance_set};
-	vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,l->gather_pipeline);
+	const bool plain=l->plain_gather_pipeline && (p->divisor<=1.0f || l->upscale_extent<=0.0f);
+	vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,plain?l->plain_gather_pipeline:l->gather_pipeline);
 	vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,l->pipeline_layout,0,2,sets,0,NULL);
 	vkCmdPushConstants(command,l->pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
 	vkCmdDispatch(command,((uint32_t)p->viewport[2]+7)/8,((uint32_t)p->viewport[3]+7)/8,1);

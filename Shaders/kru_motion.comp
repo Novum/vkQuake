@@ -1,0 +1,91 @@
+#version 460
+
+layout (local_size_x = 8, local_size_y = 8) in;
+layout (set = 0, binding = 0) uniform sampler2D scene_depth;
+layout (set = 0, binding = 1, rg16f) uniform writeonly image2D motion_output;
+#if KRU_OBJECT_MOTION
+layout (set = 0, binding = 2) uniform usampler2D receiver_id;
+layout (set = 0, binding = 3) uniform sampler2D receiver_depth;
+struct ObjectMotion { mat4 current_to_previous; uvec4 key; };
+layout (std430, set = 0, binding = 4) readonly buffer ObjectMotions { ObjectMotion objects[]; };
+#endif
+
+layout (push_constant) uniform KruMotionParameters
+{
+	mat4  current_to_previous;
+	vec2  jitter;
+	ivec2 render_size;
+	ivec4 viewport;
+	uint  previous_valid; // 0: no history, 1: moving camera, 2: stationary camera
+#if KRU_OBJECT_MOTION
+	uint  object_count;
+	uint  first_dynamic_token;
+#endif
+} motion;
+
+const vec2 no_history = vec2 (65504.0);
+
+#if KRU_OBJECT_MOTION
+uint KruObjectIndex (uint token)
+{
+	uint begin = 0u, end = motion.object_count;
+	while (begin < end)
+	{
+		const uint mid = begin + (end - begin) / 2u;
+		const uint key = objects[mid].key.x;
+		if (key == token) return mid;
+		if (key < token) begin = mid + 1u;
+		else end = mid;
+	}
+	return motion.object_count;
+}
+#endif
+
+vec2 KruProjectMotion (mat4 transform, float depth, vec2 sample_position, vec2 extent)
+{
+	// Reverse depth zero is a direction at infinity, so sky reprojection
+	// depends only on the camera orientation.
+	const vec4 previous = transform * vec4 (2.0 * sample_position / extent - 1.0, depth, 1.0);
+	if (!(previous.w > 0.0)) return no_history;
+	const vec2 previous_position = (previous.xy / previous.w * 0.5 + 0.5) * extent;
+	const vec2 offset = previous_position - (sample_position - motion.jitter);
+	return all (lessThan (abs (offset), vec2 (32768.0))) ? offset : no_history;
+}
+
+vec2 KruPixelMotion (ivec2 pixel, vec2 sample_position, vec2 extent)
+{
+	if (motion.previous_valid == 0u) return vec2 (0.0);
+#if !KRU_OBJECT_MOTION
+	if (motion.previous_valid == 2u) return vec2 (0.0);
+#endif
+	const float depth = texelFetch (scene_depth, pixel, 0).r;
+#if KRU_OBJECT_MOTION
+	if (depth > 0.0)
+	{
+		const uint token = texelFetch (receiver_id, pixel, 0).r;
+		const float captured = texelFetch (receiver_depth, pixel, 0).r;
+		/* Small differences in bias and raster interpolation are allowed. A
+		 * missing receiver or a different surface cannot vouch for history. */
+		if (token == 0u || !(abs (depth - captured) <= max (1e-6, depth * 0.001))) return no_history;
+		if (token >= motion.first_dynamic_token)
+		{
+			const uint object = KruObjectIndex (token);
+			return object == motion.object_count ? no_history : KruProjectMotion (objects[object].current_to_previous, captured, sample_position, extent);
+		}
+	}
+	if (motion.previous_valid == 2u) return vec2 (0.0);
+#endif
+	return KruProjectMotion (motion.current_to_previous, depth, sample_position, extent);
+}
+
+void main ()
+{
+	const ivec2 pixel = ivec2 (gl_GlobalInvocationID.xy);
+	if (any (greaterThanEqual (pixel, motion.render_size))) return;
+
+	const ivec2 local_pixel = pixel - motion.viewport.xy;
+	vec2 velocity = no_history;
+	if (all (greaterThanEqual (local_pixel, ivec2 (0))) && all (lessThan (local_pixel, motion.viewport.zw)))
+		velocity = KruPixelMotion (pixel, vec2 (local_pixel) + 0.5, vec2 (motion.viewport.zw));
+	imageStore (motion_output, pixel, vec4 (velocity, 0.0, 0.0));
+}

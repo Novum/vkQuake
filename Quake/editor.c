@@ -1716,6 +1716,61 @@ static char *Editor_PlaytestNodes (size_t *size)
 	if (!EditorNodeUI_Document ()->num_nodes || !EditorNodeUI_GetText (&data, size)) return NULL;
 	return data;
 }
+
+static qboolean Editor_IsPlaytestRenderSetting (const cvar_t *var)
+{
+	static const char *const families[] = {
+		"vid", "r_radiance", "r_godrays", "r_lensflare", "r_dof", "r_ssao", "r_bloom", "r_tent"
+	};
+	static const char *const settings[] = {
+		"host_maxfps", "r_width", "r_height", "r_upscalefilter", "gamma", "contrast"
+	};
+	if (!(var->flags & (CVAR_ARCHIVE | CVAR_ARCHIVE_GAME)) || (var->flags & CVAR_USERDEFINED))
+		return false;
+	for (size_t i = 0; i < countof (families); ++i)
+	{
+		const size_t length = strlen (families[i]);
+		if (!strncmp (var->name, families[i], length) && (var->name[length] == '\0' || var->name[length] == '_'))
+			return true;
+	}
+	for (size_t i = 0; i < countof (settings); ++i)
+		if (!strcmp (var->name, settings[i]))
+			return true;
+	return false;
+}
+
+static qboolean Editor_WritePlaytestRenderSettings (void)
+{
+	char path[MAX_OSPATH];
+	if (q_snprintf (path, sizeof (path), "%s/%s", editor.script_package, EDITOR_PLAYTEST_RENDER_CONFIG) >= (int)sizeof (path))
+		return false;
+	FILE *file = Sys_fopen (path, "wb");
+	if (!file)
+		return false;
+
+	for (const cvar_t *var = Cvar_FindVarAfter ("", 0); var; var = var->next)
+	{
+		if (!Editor_IsPlaytestRenderSetting (var))
+			continue;
+		const char *value = var->string;
+		char numeric[64];
+		/* These settings are numeric. Keep their spelling when it fits a config line. */
+		if (strlen (value) >= 256 || strpbrk (value, "\"\r\n"))
+		{
+			q_snprintf (numeric, sizeof (numeric), "%.9g", var->value);
+			value = numeric;
+		}
+		if (fprintf (file, "%s \"%s\"\n", var->name, value) < 0)
+			break;
+	}
+	qboolean ok = !ferror (file);
+	if (fclose (file) != 0)
+		ok = false;
+	if (!ok)
+		Sys_remove (path);
+	return ok;
+}
+
 static qboolean Editor_LaunchScriptPlaytest (void)
 {
 	char self[MAX_OSPATH], maps[MAX_OSPATH], destination[MAX_OSPATH], error[256] = "";
@@ -1743,11 +1798,14 @@ static qboolean Editor_LaunchScriptPlaytest (void)
 	/* Reserve final package, playtest controls, optional flags and terminator.
 	 * Earlier mods retain their normal search order; generated progs.dat wins. */
 	const char *game_error=Editor_AppendGameDirectories(COM_GetGameNames(false),original_games,sizeof(original_games),
-		args,countof(args)-9,&argc);
+		args,countof(args)-10,&argc);
 	if(game_error){Editor_Status(game_error);return false;}
+	if (!Editor_WritePlaytestRenderSettings ())
+	{ Editor_Status ("Could not save playtest render settings"); return false; }
 	args[argc++] = "-game"; args[argc++] = editor.build_name;
 	args[argc++] = "-quiver-editor-playtest"; args[argc++] = editor.build_name;
 	args[argc++] = "-quiver-playtest-edicts"; args[argc++] = max_edicts.string;
+	args[argc++] = EDITOR_PLAYTEST_RENDER_OPTION;
 	if (COM_CheckParm ("-nosound")) args[argc++] = "-nosound";
 	if (COM_CheckParm ("-nojoy")) args[argc++] = "-nojoy";
 	args[argc] = NULL;
@@ -3241,6 +3299,11 @@ void Editor_Init (void)
 	adapter.sector_link_portal = Editor_SectorLink; adapter.sector_unlink_portal = Editor_SectorUnlink; adapter.sector_apply_material = Editor_SectorApplyMaterial;
 	EditorUI_SetAdapter (&adapter);
 }
+qboolean Editor_ShouldRenderFrame (void)
+{
+	return !editor.play_process || SDL_GetKeyboardFocus () == VID_GetWindow ();
+}
+
 void Editor_Frame (void)
 {
 	EditorUI_SetScale (editor_ui_scale.value);

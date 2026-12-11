@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_world.c: world model rendering
 
 #include "quakedef.h"
+#include "r_kru.h"
 #include "atomics.h"
 #include "radiance_graphics.h"
 #include "openpbr.h"
@@ -1237,7 +1238,11 @@ static void R_FlushBatch (
 			for (int i = 0; i < 3; ++i) material.fog_color[i] = CLAMP (0.0f, fog[i], 1.0f);
 			material.fog_density = Fog_GetDensity () / 64.0f; material.alpha = 1.0f;
 			/* The caller supplies the per-frame reuse descriptor before staging. */
-			RCReceiverCapture_Add (cbx->receiver_world_capture, &draw, &material);
+			if (RCReceiverCapture_Add (cbx->receiver_world_capture, &draw, &material) && cbx->kru_object)
+			{
+				const rc_receiver_world_capture_t *capture = cbx->receiver_world_capture;
+				R_KRU_RecordObjectDraw (cbx->kru_object, capture->draws[capture->count - 1u].token);
+			}
 		}
 
 		vulkan_globals.vk_cmd_bind_index_buffer (cbx->cb, buffer, buffer_offset, VK_INDEX_TYPE_UINT32);
