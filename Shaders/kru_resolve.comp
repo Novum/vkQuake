@@ -52,6 +52,8 @@ shared vec2 tile_motion[KRU_TILE_CAPACITY];
 ivec2 tile_origin;
 int tile_stride;
 bool tile_enabled;
+ivec2 geometry_origin, geometry_extent;
+bool geometry_enabled;
 
 void KruLoadTile (vec2 scale)
 {
@@ -59,12 +61,18 @@ void KruLoadTile (vec2 scale)
 	const ivec2 group_end = min (group_begin + 7, kru.output_size - 1);
 	const vec2 first = (vec2 (group_begin) + 0.5) / scale + kru.jitter;
 	const vec2 last = (vec2 (group_end) + 0.5) / scale + kru.jitter;
-	tile_origin = KruClipRender (ivec2 (floor (first)) - 1);
-	const ivec2 end = KruClipRender (ivec2 (floor (last)) + 1);
+	geometry_origin = KruClipRender (ivec2 (floor (first)));
+	const ivec2 geometry_end = KruClipRender (ivec2 (floor (last)));
+	geometry_extent = geometry_end - geometry_origin + 1;
+	// Clamp centers first, since jitter can put the entire group outside an input edge.
+	tile_origin = KruClipRender (geometry_origin - 1);
+	const ivec2 end = KruClipRender (geometry_end + 1);
 	const ivec2 extent = end - tile_origin + 1;
 	tile_stride = extent.x;
 	const int texel_count = extent.x * extent.y;
 	tile_enabled = all (lessThanEqual (extent, ivec2 (10)));
+	// At 2x and above several output pixels share each render center.
+	geometry_enabled = tile_enabled && all (greaterThanEqual (kru.output_size / 2, kru.render_size));
 	if (!tile_enabled)
 		return; // All lanes agree. Keep the direct path valid for downscaling.
 
@@ -167,6 +175,27 @@ KruObservationGeometry KruObserveGeometry (ivec2 center, vec2 scale)
 	const float slope = length (gradients);
 	return KruObservationGeometry (depth, motion, KRU_DEPTH_TOLERANCE * depth + 1.5 * slope, motion_range,
 		max_difference > KRU_DEPTH_TOLERANCE * center_depth + 2.0 * slope, motion_valid);
+}
+
+shared KruObservationGeometry tile_geometry[64];
+
+void KruLoadGeometryTile (vec2 scale)
+{
+	if (!geometry_enabled)
+		return;
+
+	const ivec2 local = ivec2 (gl_LocalInvocationID.xy);
+	if (all (lessThan (local, geometry_extent)))
+		tile_geometry[gl_LocalInvocationIndex] = KruObserveGeometry (geometry_origin + local, scale);
+	barrier ();
+}
+
+KruObservationGeometry KruGeometryAt (ivec2 center, vec2 scale)
+{
+	if (!geometry_enabled)
+		return KruObserveGeometry (center, scale);
+	const ivec2 local = center - geometry_origin;
+	return tile_geometry[local.y * 8 + local.x];
 }
 
 // Pair the positive middle Catmull-Rom weights in one bilinear fetch per
@@ -286,13 +315,15 @@ void main ()
 	const ivec2 position = ivec2 (gl_GlobalInvocationID.xy);
 	const vec2 scale = vec2 (kru.output_size) / vec2 (kru.render_size);
 	KruLoadTile (scale);
-	// Even lanes outside a partial edge group participate in the tile load.
+	KruLoadGeometryTile (scale);
+	// Even lanes outside a partial edge group participate in both tile loads.
 	if (any (greaterThanEqual (position, kru.output_size)))
 		return;
 
 	const vec2 pixel = vec2 (position) + 0.5;
 	const vec2 u = pixel / scale + kru.jitter;
-	const KruObservationGeometry geometry = KruObserveGeometry (KruClipRender (ivec2 (floor (u))), scale);
+	const ivec2 center = KruClipRender (ivec2 (floor (u)));
+	const KruObservationGeometry geometry = KruGeometryAt (center, scale);
 	const float speed = length (geometry.motion);
 	const float weight_limit = 8.0 / (1.0 + 0.1 * speed + 2.0 * geometry.motion_range);
 	const vec2 motion_position = pixel + geometry.motion;
@@ -324,7 +355,7 @@ void main ()
 	const bool inside = have_history &&
 		all (greaterThanEqual (history_position, vec2 (0.0))) && all (lessThan (history_position, output_size));
 	const bool edge = geometry.edge || foreground;
-	const KruObservation current = KruObserveColor (KruClipRender (ivec2 (floor (u))), u, pixel, scale, sigma, inside && !edge);
+	const KruObservation current = KruObserveColor (center, u, pixel, scale, sigma, inside && !edge);
 	const float spatial_variance = current.variance * (edge ? 1.0 : 0.1);
 	const float observation = KruLuma (current.prior_color);
 

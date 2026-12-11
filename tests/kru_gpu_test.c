@@ -696,6 +696,29 @@ typedef struct
 } object_motion_push_t;
 _Static_assert (sizeof (object_motion_push_t) == 108, "KRU object motion push constants");
 
+
+static void check_clamped_tile (const char *splat, const char *resolve)
+{
+	enum { TEST_WIDTH = WIDTH * 18, TEST_HEIGHT = HEIGHT * 2 };
+	fixture_t f = make_fixture (TEST_WIDTH, TEST_HEIGHT, splat, resolve);
+	f.parameters.jitter[0] = -0.5f;
+	frame_t scene = constant_frame (0.25f, 0.5f, 0.75f, 32);
+	for (int y = 0; y < HEIGHT; ++y)
+		scene.depth[y * WIDTH + 1] = 4;
+
+	upload_frame (&f, &scene);
+	run_frame (&f, true);
+	float geometry[TEST_WIDTH * TEST_HEIGHT][4];
+	read_image (&f.image[NEXT_GEOMETRY], geometry, sizeof (geometry));
+
+	/* Every lane in the leftmost tile maps past the edge. The clamped
+	 * center still uses column 1 for nearest-depth dilation. */
+	for (int x = 0; x < 8; ++x)
+		check_close (geometry[2 * TEST_WIDTH + x][0], 4, 0.0, "clamped workgroup halo");
+	free_fixture (&f);
+	puts ("PASS: a tile beyond the render edge keeps the clamped center's halo");
+}
+
 typedef struct
 {
 	float current_to_previous[16];
@@ -880,6 +903,7 @@ int main (int argc, char **argv)
 	fixture_t fractional = make_fixture (13, 9, argv[1], argv[2]);
 	check_fractional (&fractional);
 	free_fixture (&fractional);
+	check_clamped_tile (argv[1], argv[2]);
 	vkDestroySampler (dev, sampler, NULL);
 	vkDestroyCommandPool (dev, pool, NULL);
 	vkDestroyDevice (dev, NULL);

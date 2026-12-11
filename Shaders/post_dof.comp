@@ -144,17 +144,25 @@ void main ()
 	// point's radius. Near blur is limited by the closest blur-capable depth.
 	const float far_radius = min (disc_of (FURTHEST, set_to), 2.0 * abs (own));
 	const float max_radius = max (abs (disc_of (NEAREST, set_to)), far_radius);
+	const bool far_only = (push_constants.step & FAR_ONLY) != 0;
 	const int rings = max_radius >= 0.5 ? push_constants.rings : 0;
 	// Rings of places about it, evenly spaced, so that a disc comes out a clean disc and not grain.
 	for (int ring = 1; ring <= rings; ++ring)
 	{
 		const float out_to = float (ring) / float (push_constants.rings) * push_constants.most;
 		if (out_to > max_radius) break;
-		for (int i = 0; i < ring * 6; ++i)
+		const int points = ring * 6;
+		const float turn = 6.2831853 / float (points);
+		const vec2 rotation = vec2 (cos (turn), sin (turn));
+		const float start = 0.5 * float (ring & 1) * turn;
+		vec2 direction = vec2 (cos (start), sin (start));
+		for (int i = 0; i < points; ++i)
 		{
-			const float about = (float (i) + 0.5 * float (ring & 1)) * 6.2831853 / float (ring * 6);
-			const vec2	off = vec2 (cos (about), sin (about)) * out_to, there_uv = uv + off * texel;
-			const vec4	there = read (there_uv);
+			const vec2 off = direction * out_to, there_uv = uv + off * texel;
+			direction = vec2 (rotation.x * direction.x - rotation.y * direction.y,
+				rotation.y * direction.x + rotation.x * direction.y);
+			const vec4 there = read (there_uv);
+			if (far_only && there.a <= set_to) continue;
 			float		disc = disc_of (there.a, set_to);
 			const bool	behind = disc > 0.0;
 			// What is behind this place does not spread over it further than this place is itself out of focus: a sharp thing in front stays sharp at its edge.

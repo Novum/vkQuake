@@ -42,17 +42,20 @@ also available directly with `r_upscalefilter 1`.
 
 ## Measured on Deck OLED
 
-The editor launched a freshly compiled `hld_e1m1` via F9 at 1280×800 on the
-active 90 Hz panel. The child inherited live menu settings from the editor.
-Each capture ran for about six seconds after a four-second warmup, with KRU,
-Split Radiance Cascades and the Deck profile active.
+The editor launched a freshly compiled `hld_e1m1` via F9. KRU reconstructed
+the 512×320 scene at the panel's 1280×800 resolution, with Split Radiance
+Cascades active. Wayland hardware presentation feedback measured the
+physical 90 Hz display during focused play on AC power. Each capture ran
+for about 11 to 19 seconds after at least four seconds of warmup.
 
-| Playtest sample | Average FPS | 95th-percentile GPU time |
+| Playtest sample | Presented FPS | Missed refresh intervals |
 | --- | ---: | ---: |
-| Spawn | 90.1 | 9.63 ms |
-| Rooftop turn | 90.1 | 11.45 ms |
-| Accident route | 90.1 | 10.51 ms |
-| Tunnel turn | 90.3 | 10.97 ms |
-| Door route | 90.0 | 11.58 ms |
-| Lower shaft route | 90.1 | 11.58 ms |
-| Walking and turning around Gus | 89.4 | 12.18 ms |
+| Spawn | 90.00 | 0 |
+| Rooftop turn | 90.00 | 0 |
+| Accident route | 90.00 | 0 |
+| Tunnel turn | 89.95 | 1 |
+| Door route | 90.00 | 0 |
+| Lower shaft route | 90.00 | 0 |
+| Southern shelf | 90.00 | 0 |
+| Walking and turning around Gus | 89.99 | 0 |
+| Walking and turning around Gus with flashlight | 89.78 | 4 |
