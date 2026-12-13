@@ -406,6 +406,9 @@ if host_machine.system() == 'windows'
     # the bundled codec libraries, like the other Windows builds use
     codec_inc = include_directories('Windows/codecs/include')
     codec_lib_dir = meson.project_source_root() / 'Windows/codecs/x64'
+    # Prefer the .lib import libraries with MSVC linkers. With the MinGW
+    # .dll.a files, link.exe mixes imports from different codec DLLs.
+    use_msvc_libs = cc.get_linker_id() in ['link', 'lld-link']
     codec_deps = {}
     foreach name, option : {
         'libmad' : 'use_codec_mp3',
@@ -417,7 +420,7 @@ if host_machine.system() == 'windows'
         'libopus' : 'use_codec_opus',
         'libopusfile' : 'use_codec_opus',
     }
-        lib = cc.find_library(name, dirs : codec_lib_dir, required : get_option(option))
+        lib = cc.find_library(name, dirs : codec_lib_dir, static : use_msvc_libs, required : get_option(option))
         codec_deps += {name : lib.found() ? declare_dependency(include_directories : codec_inc, dependencies : lib) : lib}
     endforeach
     foreach dll : ['libFLAC-8.dll', 'libmad-0.dll', 'libmpg123-0.dll', 'libogg-0.dll', 'libopus-0.dll', 'libopusfile-0.dll', 'libvorbis-0.dll', 'libvorbisfile-3.dll']
