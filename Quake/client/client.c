@@ -884,6 +884,8 @@ void CL_RelinkEntities (void)
 			if (PScript_EntParticleTrail (oldorg, ent, "TR_VORESPIKE"))
 				CL_RocketTrail (ent, 6);
 		}
+		else
+			CL_ResetTrail (ent);
 
 		ent->forcelink = false;
 
