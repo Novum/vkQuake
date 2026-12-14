@@ -369,6 +369,14 @@ $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(Solution
     <CustomBuild Include="..\..\Shaders\world.vert">
       <FileType>Document</FileType>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\merged.vert">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\globals.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\merged.frag">
+      <FileType>Document</FileType>
+      <AdditionalInputs>$(SolutionDir)..\..\Shaders\world_common.inc;%(AdditionalInputs)</AdditionalInputs>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\md5.vert">
       <FileType>Document</FileType>
       <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\skinning.inc;%(AdditionalInputs)</AdditionalInputs>

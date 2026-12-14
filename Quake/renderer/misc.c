@@ -1940,8 +1940,8 @@ For program optimization
 */
 void R_TimeRefresh_f (void)
 {
-	int	  i;
-	float start, stop, time;
+	int	   i;
+	double start, stop, time;
 
 	if (cls.state != ca_connected)
 	{

@@ -343,6 +343,11 @@ typedef struct
 	qboolean						 supersampling;
 	qboolean						 non_solid_fill;
 	qboolean						 multi_draw_indirect;
+	qboolean						 merged_draws;
+	uint32_t						 frame_slot;
+	VkDescriptorSetLayout			 merged_set_layout;
+	vulkan_pipeline_layout_t		 merged_pipeline_layout;
+	vulkan_pipeline_t				 merged_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT][WORLD_PIPELINE_COUNT];
 	qboolean						 screen_effects_sops;
 	qboolean						 ssao_broken;
 	qboolean						 shader_float16;

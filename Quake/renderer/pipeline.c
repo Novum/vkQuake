@@ -118,6 +118,37 @@ void R_CreatePipelineLayouts ()
 		GL_SetObjectName ((uint64_t)vulkan_globals.world_pipeline_layout.handle, VK_OBJECT_TYPE_PIPELINE_LAYOUT, "world_pipeline_layout");
 		vulkan_globals.world_pipeline_layout.push_constant_range = push_constant_range;
 		vulkan_globals.world_pipeline_layout.mboit_input_attachment_set = 3;
+
+		if (vulkan_globals.merged_draws)
+		{
+			VkDescriptorSetLayoutBinding bindings[4] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL}};
+			VkDescriptorBindingFlags	 flags[4] = {0};
+			for (int i = 1; i < 4; i++)
+			{
+				bindings[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+				flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+			}
+			ZEROED_STRUCT (VkDescriptorSetLayoutBindingFlagsCreateInfo, binding_flags);
+			binding_flags.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+			binding_flags.bindingCount = countof (flags);
+			binding_flags.pBindingFlags = flags;
+			ZEROED_STRUCT (VkDescriptorSetLayoutCreateInfo, set_info);
+			set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+			set_info.pNext = &binding_flags;
+			set_info.bindingCount = countof (bindings);
+			set_info.pBindings = bindings;
+			err = vkCreateDescriptorSetLayout (vulkan_globals.device, &set_info, NULL, &vulkan_globals.merged_set_layout);
+			if (err != VK_SUCCESS)
+				Sys_Error ("Merged descriptor layout failed (%i)", (int)err);
+
+			pipeline_layout_create_info.setLayoutCount = 1;
+			pipeline_layout_create_info.pSetLayouts = &vulkan_globals.merged_set_layout;
+			err = vkCreatePipelineLayout (vulkan_globals.device, &pipeline_layout_create_info, NULL, &vulkan_globals.merged_pipeline_layout.handle);
+			if (err != VK_SUCCESS)
+				Sys_Error ("Merged pipeline layout failed (%i)", (int)err);
+			vulkan_globals.merged_pipeline_layout.push_constant_range = push_constant_range;
+			vulkan_globals.merged_pipeline_layout.mboit_input_attachment_set = -1;
+		}
 	}
 
 	{
@@ -646,6 +677,8 @@ DECLARE_SHADER_MODULE (draw_pic_xbr_frag);
 DECLARE_SHADER_MODULE (draw_pic_xbr_alphatest_frag);
 DECLARE_SHADER_MODULE (draw_pic_xbr_vert);
 DECLARE_SHADER_MODULE (world_vert);
+DECLARE_SHADER_MODULE (merged_vert);
+DECLARE_SHADER_MODULE (merged_frag);
 DECLARE_SHADER_MODULE (world_frag);
 DECLARE_SHADER_MODULE (world_oit_frag);
 DECLARE_SHADER_MODULE (world_mboit_moment_frag);
@@ -1861,6 +1894,17 @@ static void R_CreateWorldPipelines ()
 						R_CreateGraphicsPipeline (
 							&vulkan_globals.world_pipelines[variant][pipeline_index], &infos, vulkan_globals.world_pipeline_layout,
 							va (variant ? "world_main_oit %d" : "world %d", pipeline_index));
+
+						if (vulkan_globals.merged_draws && !alpha_blend)
+						{
+							infos.shader_stages[0].module = merged_vert_module;
+							infos.shader_stages[1].module = merged_frag_module;
+							infos.vertex_input_state.vertexAttributeDescriptionCount = 0;
+							infos.vertex_input_state.vertexBindingDescriptionCount = 0;
+							R_CreateGraphicsPipeline (
+								&vulkan_globals.merged_pipelines[variant][pipeline_index], &infos, vulkan_globals.merged_pipeline_layout,
+								va ("merged world %d", pipeline_index));
+						}
 					}
 
 					if (alpha_blend)
@@ -2241,6 +2285,8 @@ static void R_CreateShaderModules ()
 	CREATE_SHADER_MODULE (draw_pic_xbr_alphatest_frag);
 	CREATE_SHADER_MODULE (draw_pic_xbr_vert);
 	CREATE_SHADER_MODULE (world_vert);
+	CREATE_SHADER_MODULE_COND (merged_vert, vulkan_globals.merged_draws);
+	CREATE_SHADER_MODULE_COND (merged_frag, vulkan_globals.merged_draws);
 	CREATE_SHADER_MODULE (world_frag);
 	CREATE_SHADER_MODULE (world_oit_frag);
 	CREATE_SHADER_MODULE (world_mboit_moment_frag);
@@ -2342,6 +2388,8 @@ static void R_DestroyShaderModules ()
 	DESTROY_SHADER_MODULE (draw_pic_xbr_alphatest_frag);
 	DESTROY_SHADER_MODULE (draw_pic_xbr_vert);
 	DESTROY_SHADER_MODULE (world_vert);
+	DESTROY_SHADER_MODULE (merged_vert);
+	DESTROY_SHADER_MODULE (merged_frag);
 	DESTROY_SHADER_MODULE (world_frag);
 	DESTROY_SHADER_MODULE (world_oit_frag);
 	DESTROY_SHADER_MODULE (world_mboit_moment_frag);
@@ -2482,6 +2530,8 @@ void R_DestroyPipelines (void)
 		{
 			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.world_pipelines[variant][i].handle, NULL);
 			vulkan_globals.world_pipelines[variant][i].handle = VK_NULL_HANDLE;
+			vkDestroyPipeline (vulkan_globals.device, vulkan_globals.merged_pipelines[variant][i].handle, NULL);
+			vulkan_globals.merged_pipelines[variant][i].handle = VK_NULL_HANDLE;
 		}
 		vkDestroyPipeline (vulkan_globals.device, vulkan_globals.world_wboit_pipelines[i].handle, NULL);
 		vulkan_globals.world_wboit_pipelines[i].handle = VK_NULL_HANDLE;

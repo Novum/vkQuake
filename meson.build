@@ -70,6 +70,8 @@ shaders = [
     'Shaders/sky_layer.frag',
     'Shaders/sky_layer.vert',
     'Shaders/world.vert',
+    'Shaders/merged.vert',
+    'Shaders/merged.frag',
     'Shaders/ray_debug.comp',
     'Shaders/mesh_interpolate.comp',
     'Shaders/skinning.comp',

@@ -14,6 +14,7 @@ layout (push_constant) uniform PushConsts
 	float vieworg_y;
 	float vieworg_z;
 	uint  instance_base;
+	uint  merge;
 	vec4  frustum[4];
 }
 push_constants;
@@ -102,8 +103,19 @@ void main ()
 	if (is_decal)
 		++tex_idx;
 	const uint numedges = surfaces[surf].packed_tex_edgecount >> 16;
-	const uint firstvert = surfaces[surf].vbo_offset;
+	uint	   firstvert = surfaces[surf].vbo_offset;
+	if (push_constants.merge != 0u)
+	{
+		const uint route = surfaces[surf].merged_draw;
+		if (route != 0xffffffffu)
+		{
+			tex_idx = route & 0x7fffu;
+			firstvert |= route & 0xff000000u;
+		}
+	}
 	const uint indexcount = R_NumTriangleIndicesForSurf (numedges);
+	// One reservation per visible face. All material slots in a merged
+	// batch append to the same counter and contiguous index range.
 	const uint dest = indirect_draw_data[tex_idx].firstIndex + atomicAdd (indirect_draw_data[tex_idx].indexCount, indexcount);
 	R_TriangleIndicesForSurf (firstvert, numedges, dest);
 }

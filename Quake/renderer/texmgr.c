@@ -56,6 +56,7 @@ extern cvar_t vid_filter;
 extern cvar_t vid_anisotropic;
 
 #define MAX_MIPS 16
+atomic_uint32_t		texture_descriptor_revision;
 static int			numgltextures;
 static gltexture_t *active_gltextures, *free_gltextures;
 gltexture_t		   *notexture, *nulltexture, *whitetexture, *greytexture, *greylightmap, *bluenoisetexture;
@@ -275,6 +276,7 @@ static void TexMgr_SetFilterModes (gltexture_t *glt)
 	texture_write.pImageInfo = &image_info;
 
 	vkUpdateDescriptorSets (vulkan_globals.device, 1, &texture_write, 0, NULL);
+	Atomic_AddUInt32 (&texture_descriptor_revision, 1);
 }
 
 /*

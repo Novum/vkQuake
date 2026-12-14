@@ -41,6 +41,8 @@ DECLARE_SHADER_SPV (draw_pic_xbr_frag);
 DECLARE_SHADER_SPV (draw_pic_xbr_alphatest_frag);
 DECLARE_SHADER_SPV (draw_pic_xbr_vert);
 DECLARE_SHADER_SPV (world_vert);
+DECLARE_SHADER_SPV (merged_vert);
+DECLARE_SHADER_SPV (merged_frag);
 DECLARE_SHADER_SPV (world_frag);
 DECLARE_SHADER_SPV (world_oit_frag);
 DECLARE_SHADER_SPV (world_mboit_moment_frag);

@@ -21,7 +21,7 @@ struct surface_t
 	uint  vbo_offset;
 	vec4  vecs[2];
 	vec3  mins;
-	float pad0;
+	uint  merged_draw;
 	vec3  maxs;
 	float pad1;
 };

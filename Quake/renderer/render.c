@@ -127,7 +127,7 @@ cvar_t r_rtshadows = {"r_rtshadows", "2", CVAR_ARCHIVE};
 
 cvar_t r_tasks = {"r_tasks", "1", CVAR_NONE};
 
-cvar_t			r_indirect = {"r_indirect", "1", CVAR_NONE};
+cvar_t			r_indirect = {"r_indirect", "2", CVAR_NONE};
 extern qboolean indirect_ready;
 
 extern SDL_Mutex *draw_qcvm_mutex;

@@ -214,6 +214,8 @@ SHADER_OBJS = \
 	world_mboit_composite_frag.o \
 	world_mboit_composite_msaa_frag.o \
 	world_vert.o \
+	merged_frag.o \
+	merged_vert.o \
 	showtris_frag.o \
 	showtris_vert.o \
 	md5_debug_vert.o \

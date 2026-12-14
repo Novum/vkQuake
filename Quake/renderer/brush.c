@@ -59,12 +59,32 @@ typedef struct
 	short	   is_bmodel; // for gl_zfix
 	short	   is_decal;
 	int		   max_indices;
+	uint32_t   merged_draw;
 } indirectdraw_t;
 
 #define MAX_INDIRECT_DRAWS 32768
 static indirectdraw_t indirect_draws[MAX_INDIRECT_DRAWS];
 static int			  used_indirect_draws = 0;
 static uint32_t		  indirect_bmodel_start;
+
+// High eight bits select a material within a batch. The remaining bits of
+// each emitted index address the original, tightly packed brush VBO.
+#define MERGED_SLOTS	   256
+#define MERGED_TYPES	   4
+#define MAX_MERGED_BATCHES (MAX_INDIRECT_DRAWS / MERGED_SLOTS + MERGED_TYPES)
+typedef struct
+{
+	int				first, count, type;
+	int				draws[MERGED_SLOTS];
+	VkDescriptorSet sets[DOUBLE_BUFFERED];
+	uint32_t		revision[DOUBLE_BUFFERED];
+} merged_batch_t;
+
+static merged_batch_t	merged_batches[MAX_MERGED_BATCHES];
+static int				num_merged_batches, open_batch[MERGED_TYPES];
+static VkDescriptorPool merged_pool;
+extern atomic_uint32_t	texture_descriptor_revision;
+extern cvar_t			r_indirect;
 
 #define INDIRECT_ZBIAS 1 // suport gl_zfix for nontransformed models. Costs extra indirect drawcalls
 extern cvar_t gl_zfix;
@@ -267,7 +287,7 @@ typedef struct lm_compute_surface_data_s
 	uint32_t vbo_offset;
 	vec4_t	 vecs[2];
 	vec3_t	 mins;
-	float	 pad0;
+	uint32_t merged_draw;
 	vec3_t	 maxs;
 	float	 pad1;
 } lm_compute_surface_data_t;
@@ -906,6 +926,54 @@ void R_DrawBrushModel_ShowTris (cb_context_t *cbx, entity_t *e)
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), vulkan_globals.view_projection_matrix);
 }
 
+static qboolean R_MergeWorld (void)
+{
+	return merged_pool && r_indirect.value == 2 && !r_showtris.value && !r_lightmap_cheatsafe && !r_fullbright_cheatsafe;
+}
+
+// Each frame slot has passed its fence before recording. Refresh copies only
+// after texture uploads or sampler changes, never while that set is in flight.
+static void R_UpdateMergedTextures (merged_batch_t *batch, uint32_t frame)
+{
+	const uint32_t revision = Atomic_LoadUInt32 (&texture_descriptor_revision);
+	if (batch->revision[frame] == revision)
+		return;
+
+	VkCopyDescriptorSet copies[MERGED_SLOTS * 3];
+	int					count = 0;
+	for (int i = 0; i < batch->count; ++i)
+	{
+		const indirectdraw_t *draw = &indirect_draws[batch->draws[i]];
+		gltexture_t			 *textures[] = {
+			 draw->texture->gltexture, draw->lightmap_idx < 0 ? greylightmap : lightmaps[draw->lightmap_idx].texture, draw->texture->fullbright};
+		for (int j = 0; j < 3; ++j)
+		{
+			if (!textures[j])
+				continue;
+			VkCopyDescriptorSet *copy = &copies[count++];
+			*copy = (VkCopyDescriptorSet){VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, textures[j]->descriptor_set, 0, 0, batch->sets[frame], j + 1, i, 1};
+		}
+	}
+	vkUpdateDescriptorSets (vulkan_globals.device, 0, NULL, count, copies);
+	batch->revision[frame] = revision;
+}
+
+static void R_DrawMergedWorld (cb_context_t *cbx, int index)
+{
+	const uint32_t frame = vulkan_globals.frame_slot;
+	vkCmdSetDepthBias (cbx->cb, 0, 0, 0);
+	for (int i = index < 0 ? 0 : index; i < num_merged_batches; i += index < 0 ? 1 : NUM_WORLD_CBX)
+	{
+		merged_batch_t *batch = &merged_batches[i];
+		R_UpdateMergedTextures (batch, frame);
+		const int pipeline = (batch->type & (gl_fullbrights.value ? 3 : 2)) | (vid_filter.value && vid_palettize.value ? 8 : 0);
+		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.merged_pipelines[cbx->pipeline_variant][pipeline]);
+		vulkan_globals.vk_cmd_bind_descriptor_sets (
+			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.merged_pipeline_layout.handle, 0, 1, &batch->sets[frame], 0, NULL);
+		vulkan_globals.vk_cmd_draw_indexed_indirect (cbx->cb, indirect_buffer, batch->first * sizeof (VkDrawIndexedIndirectCommand), 1, 0);
+	}
+}
+
 /*
 =============
 R_DrawIndirectBrushes
@@ -920,6 +988,10 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 	VkDeviceSize offset = 0;
 	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &bmodel_vertex_buffer, &offset);
 	vulkan_globals.vk_cmd_bind_index_buffer (cbx->cb, indirect_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+
+	const qboolean merge = !draw_sky && !draw_water && R_MergeWorld ();
+	if (merge)
+		R_DrawMergedWorld (cbx, index);
 
 	if (!draw_sky)
 	{
@@ -946,6 +1018,8 @@ void R_DrawIndirectBrushes (cb_context_t *cbx, qboolean draw_water, qboolean tra
 
 	for (int i = start; i < end; i++)
 	{
+		if (merge && indirect_draws[i].merged_draw != UINT32_MAX)
+			continue;
 		texture_t	*t = indirect_draws[i].texture;
 		texture_t	*texture = R_TextureAnimation (t, 0);
 		gltexture_t *gl_texture = draw_water ? texture->warpimage : texture->gltexture;
@@ -1384,6 +1458,31 @@ static qboolean IndirectDrawEqual (const void *const a, const void *const b)
 	return ka->texture == kb->texture && ka->lightmap_idx == kb->lightmap_idx && ka->is_bmodel == kb->is_bmodel;
 }
 
+static uint32_t R_AddMergedDraw (int index)
+{
+	const indirectdraw_t *draw = &indirect_draws[index];
+	const texture_t		 *texture = draw->texture;
+	if (!vulkan_globals.merged_draws || draw->is_bmodel || texture->anim_total || !texture->gltexture ||
+		(texture->type != TEXTYPE_DEFAULT && texture->type != TEXTYPE_CUTOUT))
+		return UINT32_MAX;
+
+	// Match the fullbright and alpha-test specialization bits of the world pipeline.
+	const int type = (texture->fullbright ? 1 : 0) | (texture->type == TEXTYPE_CUTOUT ? 2 : 0);
+	if (open_batch[type] < 0 || merged_batches[open_batch[type]].count == MERGED_SLOTS)
+	{
+		assert (num_merged_batches < MAX_MERGED_BATCHES);
+		open_batch[type] = num_merged_batches++;
+		merged_batch_t *batch = &merged_batches[open_batch[type]];
+		memset (batch, 0, sizeof (*batch));
+		batch->first = index;
+		batch->type = type;
+	}
+	merged_batch_t *batch = &merged_batches[open_batch[type]];
+	const uint32_t	slot = batch->count++;
+	batch->draws[slot] = index;
+	return (slot << 24) | batch->first;
+}
+
 static void UpdateIndirectStructs (msurface_t *surf, qboolean is_bmodel, hash_map_t *draw_map)
 {
 	static int	   last;
@@ -1423,6 +1522,7 @@ static void UpdateIndirectStructs (msurface_t *surf, qboolean is_bmodel, hash_ma
 		draw->is_bmodel = is_bmodel;
 		draw->is_decal = split_decal && i == 1;
 		draw->max_indices = 3 * (surf->numedges - 2);
+		draw->merged_draw = R_AddMergedDraw (used_indirect_draws - 1);
 	}
 }
 
@@ -1431,18 +1531,34 @@ static void UpdateIndirectStructs (msurface_t *surf, qboolean is_bmodel, hash_ma
 PrepareIndirectDraws
 ================
 */
-static void PrepareIndirectDraws ()
+static uint32_t PrepareIndirectDraws (void)
 {
-	int total_indices = 0;
+	uint32_t total_indices = 0;
 	for (int i = 0; i < used_indirect_draws; i++)
 	{
 		initial_indirect_buffer[i].indexCount = 0;
 		initial_indirect_buffer[i].instanceCount = 1;
-		initial_indirect_buffer[i].firstIndex = total_indices;
 		initial_indirect_buffer[i].vertexOffset = 0;
 		initial_indirect_buffer[i].firstInstance = 0;
-		total_indices += indirect_draws[i].max_indices;
+		if (indirect_draws[i].merged_draw == UINT32_MAX)
+		{
+			initial_indirect_buffer[i].firstIndex = total_indices;
+			total_indices += indirect_draws[i].max_indices;
+		}
 	}
+	// Keep each batch contiguous so both modes share the same allocation.
+	// In merged mode only the first command's counter is incremented.
+	for (int i = 0; i < num_merged_batches; ++i)
+	{
+		const merged_batch_t *batch = &merged_batches[i];
+		for (int j = 0; j < batch->count; ++j)
+		{
+			const int draw = batch->draws[j];
+			initial_indirect_buffer[draw].firstIndex = total_indices;
+			total_indices += indirect_draws[draw].max_indices;
+		}
+	}
+	return total_indices;
 }
 
 /*
@@ -1943,6 +2059,8 @@ void GL_BuildLightmaps (void)
 	memset (lightmap_idx, 0, sizeof (lightmap_idx));
 	memset (shelf_idx, 0, sizeof (shelf_idx));
 	used_indirect_draws = 0;
+	num_merged_batches = 0;
+	memset (open_batch, -1, sizeof (open_batch));
 	indirect_ready = true;
 	indirect_bmodel_start = INT_MAX;
 	used_deps_data = 0;
@@ -2016,7 +2134,8 @@ void GL_BuildLightmaps (void)
 			surf_data->vbo_offset = surf->vbo_firstvert;
 			VectorCopy (surf->mins, surf_data->mins);
 			VectorCopy (surf->maxs, surf_data->maxs);
-			surf_data->pad0 = surf_data->pad1 = 0.0f;
+			surf_data->merged_draw = indirect_ready ? indirect_draws[surf->indirect_idx].merged_draw : UINT32_MAX;
+			surf_data->pad1 = 0.0f;
 			if (surf->numedges > 65535)
 				indirect_ready = false;
 			varray_index += surf->numedges;
@@ -2037,6 +2156,56 @@ void GL_BuildLightmaps (void)
 	HashMap_Destroy (draw_map);
 }
 
+static void R_CreateMergedSets (void)
+{
+	if (!num_merged_batches || bmodel_numverts > (1u << 24) ||
+		bmodel_numverts * VERTEXSIZE * sizeof (float) > vulkan_globals.device_properties.limits.maxStorageBufferRange)
+		return;
+
+	const uint32_t		 sets = num_merged_batches * DOUBLE_BUFFERED;
+	VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * 3 * MERGED_SLOTS}};
+	ZEROED_STRUCT (VkDescriptorPoolCreateInfo, pool);
+	pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	pool.maxSets = sets;
+	pool.poolSizeCount = countof (sizes);
+	pool.pPoolSizes = sizes;
+	if (vkCreateDescriptorPool (vulkan_globals.device, &pool, NULL, &merged_pool) != VK_SUCCESS)
+	{
+		merged_pool = VK_NULL_HANDLE;
+		return;
+	}
+
+	int draws = 0;
+	for (int i = 0; i < num_merged_batches; i++)
+	{
+		merged_batch_t *batch = &merged_batches[i];
+		draws += batch->count;
+		for (int j = 0; j < DOUBLE_BUFFERED; j++)
+		{
+			ZEROED_STRUCT (VkDescriptorSetAllocateInfo, alloc);
+			alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+			alloc.descriptorPool = merged_pool;
+			alloc.descriptorSetCount = 1;
+			alloc.pSetLayouts = &vulkan_globals.merged_set_layout;
+			if (vkAllocateDescriptorSets (vulkan_globals.device, &alloc, &batch->sets[j]) != VK_SUCCESS)
+			{
+				vkDestroyDescriptorPool (vulkan_globals.device, merged_pool, NULL);
+				merged_pool = VK_NULL_HANDLE;
+				return;
+			}
+			VkDescriptorBufferInfo vertices = {bmodel_vertex_buffer, 0, VK_WHOLE_SIZE};
+			ZEROED_STRUCT (VkWriteDescriptorSet, write);
+			write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			write.dstSet = batch->sets[j];
+			write.descriptorCount = 1;
+			write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+			write.pBufferInfo = &vertices;
+			vkUpdateDescriptorSets (vulkan_globals.device, 1, &write, 0, NULL);
+		}
+	}
+	Con_DPrintf ("Merged world available (r_indirect 2): %d of %d draws grouped into %d batches\n", draws, used_indirect_draws, num_merged_batches);
+}
+
 /*
 ==================
 GL_SetupIndirectDraws
@@ -2051,13 +2220,14 @@ void GL_SetupIndirectDraws ()
 		return;
 	}
 
-	PrepareIndirectDraws ();
+	const uint32_t total_indices = PrepareIndirectDraws ();
+	R_CreateMergedSets ();
 	VkDrawIndexedIndirectCommand *hw_indirect_buffer = GL_AllocateIndirectBuffer (used_indirect_draws);
 	R_StagingBeginCopy ();
 	memcpy (hw_indirect_buffer, initial_indirect_buffer, used_indirect_draws * sizeof (VkDrawIndexedIndirectCommand));
 	R_StagingEndCopy ();
 
-	R_InitIndirectIndexBuffer ((initial_indirect_buffer[used_indirect_draws - 1].firstIndex + indirect_draws[used_indirect_draws - 1].max_indices) * 4);
+	R_InitIndirectIndexBuffer (total_indices * sizeof (uint32_t));
 	R_InitVisibilityBuffers ((cl.worldmodel->numsurfaces + 31) / 8);
 
 	if (vulkan_globals.indirect_compute_desc_set != VK_NULL_HANDLE)
@@ -2434,6 +2604,8 @@ GL_DeleteBModelVertexBuffer
 void GL_DeleteBModelVertexBuffer (void)
 {
 	GL_WaitForDeviceIdle ();
+	vkDestroyDescriptorPool (vulkan_globals.device, merged_pool, NULL);
+	merged_pool = VK_NULL_HANDLE;
 	R_FreeBuffer (bmodel_vertex_buffer, &bmodel_memory, &num_vulkan_bmodel_allocations);
 	R_FreeBuffer (vertex_submodels_buffer, &vertex_submodels_buffer_memory, &num_vulkan_bmodel_allocations);
 }
@@ -3599,6 +3771,8 @@ static void R_IndirectComputeDispatch (cb_context_t *cbx)
 	memcpy (push_constants + 12, r_refdef.vieworg, sizeof (vec3_t));
 	const uint32_t instance_base = (uint32_t)bmodel_instances_index * MAX_MODELS;
 	memcpy (push_constants + 24, &instance_base, sizeof (uint32_t));
+	const uint32_t merge = R_MergeWorld ();
+	memcpy (push_constants + 28, &merge, sizeof (merge));
 	for (int i = 0; i < 4; ++i)
 	{
 		memcpy (push_constants + 32 + i * sizeof (vec4_t), frustum[i].normal, sizeof (vec3_t));

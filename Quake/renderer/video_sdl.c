@@ -1100,6 +1100,8 @@ static void GL_InitDevice (void)
 	vkGetPhysicalDeviceProperties (vulkan_physical_device, &vulkan_globals.device_properties);
 
 	qboolean shader_float16_available = false;
+	qboolean descriptor_indexing = false;
+	ZEROED_STRUCT (VkPhysicalDeviceDescriptorIndexingFeaturesEXT, indexing);
 	qboolean driver_properties_available = false;
 	qboolean present_id = false;
 	qboolean present_wait = false;
@@ -1125,6 +1127,8 @@ static void GL_InitDevice (void)
 			if (strcmp (VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				vulkan_globals.full_screen_exclusive = true;
 #endif
+			if (strcmp (VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
+				descriptor_indexing = true;
 			if (strcmp (VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
 				shader_float16_available = true;
 			if (strcmp (VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, device_extensions[i].extensionName) == 0)
@@ -1249,6 +1253,11 @@ static void GL_InitDevice (void)
 		physical_device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		void **device_features_next = &physical_device_features_2.pNext;
 
+		if (descriptor_indexing)
+		{
+			indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT;
+			CHAIN_PNEXT (device_features_next, indexing);
+		}
 		if (shader_float16_available)
 		{
 			shader_float16_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
@@ -1316,6 +1325,12 @@ static void GL_InitDevice (void)
 		Con_Printf ("Using present wait\n");
 #endif
 
+	const VkPhysicalDeviceLimits *limits = &vulkan_globals.device_properties.limits;
+	vulkan_globals.merged_draws = indexing.shaderSampledImageArrayNonUniformIndexing && indexing.descriptorBindingPartiallyBound &&
+								  vulkan_globals.device_features.fullDrawIndexUint32 && limits->maxPerStageDescriptorSamplers >= 768 &&
+								  limits->maxPerStageDescriptorSampledImages >= 768 && limits->maxDescriptorSetSamplers >= 768 &&
+								  limits->maxDescriptorSetSampledImages >= 768 && limits->maxPerStageResources >= 769;
+
 	const char *device_extensions[32] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 	uint32_t	numEnabledExtensions = 1;
 	if (vulkan_globals.shader_float16)
@@ -1342,7 +1357,6 @@ static void GL_InitDevice (void)
 	{
 		device_extensions[numEnabledExtensions++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
-		device_extensions[numEnabledExtensions++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
@@ -1350,6 +1364,9 @@ static void GL_InitDevice (void)
 		device_extensions[numEnabledExtensions++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
 		device_extensions[numEnabledExtensions++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
 	}
+
+	if (vulkan_globals.ray_query || vulkan_globals.merged_draws)
+		device_extensions[numEnabledExtensions++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
 
 	const VkBool32 extended_format_support = vulkan_globals.device_features.shaderStorageImageExtendedFormats;
 	const VkBool32 independent_blend = vulkan_globals.device_features.independentBlend;
@@ -1369,6 +1386,15 @@ static void GL_InitDevice (void)
 	ZEROED_STRUCT (VkDeviceCreateInfo, device_create_info);
 	device_create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	void **device_create_info_next = (void **)&device_create_info.pNext;
+	if (vulkan_globals.merged_draws)
+	{
+		device_features.fullDrawIndexUint32 = VK_TRUE;
+		memset (&indexing, 0, sizeof (indexing));
+		indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT;
+		indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+		indexing.descriptorBindingPartiallyBound = VK_TRUE;
+		CHAIN_PNEXT (device_create_info_next, indexing);
+	}
 	if (vulkan_globals.shader_float16)
 	{
 		shader_float16_features.pNext = NULL;
@@ -1664,6 +1690,7 @@ void GL_BeginRenderingTask (void *unused)
 			rs_gpuwaitaccum_us += (uint32_t)((Sys_DoubleTime () - wait_start) * 1000000.0);
 	}
 
+	vulkan_globals.frame_slot = current_cb_index;
 	err = vkResetFences (vulkan_globals.device, 1, &command_buffer_fences[current_cb_index]);
 	if (err != VK_SUCCESS)
 		Sys_Error ("vkResetFences failed with code %i", (int)err);
