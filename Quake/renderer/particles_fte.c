@@ -3449,13 +3449,16 @@ void PScript_RecalculateSkyTris (void)
 						break; // error
 					if (!q_strncasecmp ("texpart_", key, 8))
 					{
+						// Loading a particle config tokenizes its contents and overwrites com_token.
+						char effect[sizeof (com_token)];
+						q_strlcpy (effect, com_token, sizeof (effect));
 						/*in quakespasm there are always two textures added on the end (rather than pointing to textures outside the model)*/
 						for (t = 0; t < m->numtextures - 2; t++)
 						{
 							if (!m->textures[t])
 								continue;
 							if (!q_strcasecmp (key + 8, m->textures[t]->name))
-								remaps[t] = PScript_FindParticleType (com_token);
+								remaps[t] = PScript_FindParticleType (effect);
 						}
 					}
 				}
@@ -6641,6 +6644,12 @@ void PScript_UpdateParticlesSetupTask (void *unused)
 
 		Q_UNUSED (pe_defaulttrail);
 
+		// These lookups can load new effects and relocate part_type. Build the
+		// shared pointers afterwards, before any new particles can be drawn.
+		r_plooksdirty = false;
+		CL_RegisterParticles ();
+		PScript_RecalculateSkyTris ();
+
 		for (j = 0; j < numparticletypes; j++)
 		{
 			// set the fallback
@@ -6654,9 +6663,6 @@ void PScript_UpdateParticlesSetupTask (void *unused)
 				}
 			}
 		}
-		r_plooksdirty = false;
-		CL_RegisterParticles ();
-		PScript_RecalculateSkyTris ();
 	}
 
 	VectorScale (vup, 1.5, pup);
