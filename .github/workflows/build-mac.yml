@@ -16,8 +16,13 @@ jobs:
     - uses: actions/checkout@v6
     - name: Install Dependencies
       run: |
-        brew install molten-vk vulkan-headers glslang spirv-tools sdl2 sdl3 libvorbis flac opus opusfile flac mpg123 meson curl
+        brew install molten-vk vulkan-headers glslang spirv-tools sdl2 sdl3 libvorbis flac opus opusfile mpg123 curl
         echo "PKG_CONFIG_PATH=$(brew --prefix curl)/lib/pkgconfig" >> "$GITHUB_ENV"
+    - name: Install Meson and Ninja
+      run: |
+        python3 -m venv "$RUNNER_TEMP/build-tools"
+        "$RUNNER_TEMP/build-tools/bin/python" -m pip install meson ninja
+        echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
     - name: Build vkQuake
       run: meson setup build --buildtype=${{ matrix.configuration }} -Ddebug=true -Dstrip=false -Duse_sdl3=${{ matrix.use-sdl3 }} && ninja -C build
     - name: Extract debug information and bundle it to .dSYM
