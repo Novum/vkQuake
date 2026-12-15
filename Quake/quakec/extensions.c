@@ -5865,6 +5865,7 @@ static struct
 	{"DP_TE_PARTICLERAIN", PR_Can_Particles},
 	{"DP_TE_PARTICLESNOW", PR_Can_Particles},
 	{"DP_TE_STANDARDEFFECTBUILTINS"},
+	{"EX_EXTENDED_EF"},
 	{"EXT_BITSHIFT"},
 	{"FRIK_FILE"},
 	// {"FTE_ENT_SKIN_CONTENTS"}, // SOLID_BSP with CONTENTS_* skins changes CONTENTS_SOLID to CONTENTS_*.

@@ -830,6 +830,16 @@ void CL_RelinkEntities (void)
 			dl->color[1] = 0.25f;
 			dl->color[2] = 0.25f;
 		}
+		if (ent->effects & EF_QEX_CANDLELIGHT)
+		{
+			dl = CL_AllocDlight (i);
+			VectorCopy (ent->origin, dl->origin);
+			dl->radius = 64 + (COM_Rand () & 31);
+			dl->die = cl.time + 0.001;
+			dl->color[0] = 1.0f;
+			dl->color[1] = 192.0f / 255.0f;
+			dl->color[2] = 120.0f / 255.0f;
+		}
 
 		if (cl.paused)
 			;
