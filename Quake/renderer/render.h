@@ -186,6 +186,14 @@ typedef struct
 	float			blend_factor;
 } skinning_push_constants_t;
 
+typedef struct
+{
+	float gamma;
+	float contrast;
+	float knee;
+	float rolloff;
+} postprocess_push_constants_t;
+
 //
 // refresh
 //

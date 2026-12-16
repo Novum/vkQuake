@@ -118,6 +118,7 @@ cvar_t		  vid_fsaa = {"vid_fsaa", "4", CVAR_ARCHIVE};
 cvar_t		  vid_fsaamode = {"vid_fsaamode", "0", CVAR_ARCHIVE};
 cvar_t		  vid_gamma = {"gamma", "0.9", CVAR_ARCHIVE};		// johnfitz -- moved here from view.c
 cvar_t		  vid_contrast = {"contrast", "1.4", CVAR_ARCHIVE}; // QuakeSpasm, MarkV
+static cvar_t vid_softcontrast = {"vid_softcontrast", "1", CVAR_ARCHIVE};
 #if defined(_DEBUG)
 static cvar_t r_raydebug = {"r_raydebug", "0", 0};
 #endif
@@ -191,6 +192,7 @@ static void VID_Gamma_Init (void)
 {
 	Cvar_RegisterVariable (&vid_gamma);
 	Cvar_RegisterVariable (&vid_contrast);
+	Cvar_RegisterVariable (&vid_softcontrast);
 }
 
 /*
@@ -1969,13 +1971,22 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 
 		// Render post process
 		GL_Viewport (cbx, 0, 0, vid.width, vid.height, 0.0f, 1.0f);
-		float postprocess_values[2] = {vid_gamma.value, q_min (2.0f, q_max (1.0f, vid_contrast.value))};
+		const float					 contrast = CLAMP (1.0f, vid_contrast.value, 2.0f);
+		postprocess_push_constants_t postprocess = {vid_gamma.value, contrast, contrast, 0.0f};
+		if (vid_softcontrast.value && contrast > 1.0f)
+		{
+			// Keep the original gain up to the knee, then reach white with a slope of 1/4 before gamma.
+			const float q = 2.0f * sqrtf (contrast);
+			const float width = (contrast - 1.0f) / (q - 1.0f);
+			postprocess.knee = 1.0f - width;
+			postprocess.rolloff = (q - 1.0f) / (q * width);
+		}
 
 		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline);
 		vkCmdBindDescriptorSets (
 			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline.layout.handle, 0, 1, &vulkan_globals.postprocess_descriptor_set, 0,
 			NULL);
-		R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof (float), postprocess_values);
+		R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof (postprocess), &postprocess);
 		vkCmdDraw (cbx->cb, 3, 1, 0, 0);
 	}
 
