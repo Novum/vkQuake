@@ -1321,7 +1321,7 @@ static void PF_sv_lightstyle (void)
 	}
 
 	// change the string in sv
-	sv.lightstyles[style] = val;
+	SV_SetLightstyle (style, val);
 
 	// send message to all clients on this server
 	if (sv.state != ss_active)

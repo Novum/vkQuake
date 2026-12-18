@@ -1143,6 +1143,16 @@ static void CL_ParseServerInfo (void)
 	cl.entities[0].model = cl.worldmodel = cl.model_precache[1];
 
 	R_NewMap ();
+	if (sv.active && sv.loadgame)
+	{
+		if (sv.saved_view.has_fog)
+			Fog_Update (sv.saved_view.fog[0], sv.saved_view.fog[1], sv.saved_view.fog[2], sv.saved_view.fog[3], 0.f);
+		if (sv.saved_view.sky)
+			Sky_LoadSkyBox (sv.saved_view.sky);
+		if (sv.saved_view.has_skyfog)
+			Sky_SetSkyfog (sv.saved_view.skyfog);
+		memset (&sv.saved_view, 0, sizeof (sv.saved_view));
+	}
 
 	// johnfitz -- clear out string; we don't consider identical
 	// messages to be duplicates if the map has changed in between

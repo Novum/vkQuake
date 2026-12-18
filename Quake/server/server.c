@@ -1690,6 +1690,16 @@ void SV_Pext_f (void)
 	}
 }
 
+// Unlike model names, light styles can change every frame.
+void SV_SetLightstyle (int style, const char *value)
+{
+	char *old = sv.lightstyles[style];
+	if (old && value && !strcmp (old, value))
+		return;
+	sv.lightstyles[style] = value ? q_strdup (value) : NULL;
+	Mem_Free (old);
+}
+
 // Only parm1 through parm16 are contiguous in the QuakeC ABI.
 // Mods can define additional spawn parameters anywhere in the globals.
 static void SV_ReadSpawnParms (client_t *client)

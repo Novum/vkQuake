@@ -2504,6 +2504,19 @@ static qboolean PR_IsProgramString (const char *s)
 	return qcvm->stringssize > 1 && (uintptr_t)s - (uintptr_t)qcvm->strings < (uintptr_t)(qcvm->stringssize - 1);
 }
 
+// Precache keys and save overrides must survive scratch buffers, strunzone
+// and slot replacement. Only progs.dat strings are immutable for the whole VM.
+const char *PR_PersistString (const char *current, const char *s)
+{
+	if (current && !strcmp (current, s))
+		return current;
+	if (PR_IsProgramString (s))
+		return s;
+	char *copy = q_strdup (s);
+	PR_AddEngineString (copy, true);
+	return copy;
+}
+
 int PR_SetEngineString (const char *s)
 {
 	if (!s)

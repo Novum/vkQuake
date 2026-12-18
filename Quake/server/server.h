@@ -58,6 +58,14 @@ typedef struct
 
 	char lastsave[128];
 
+	// Savegame overrides are applied after the local client parses worldspawn.
+	struct
+	{
+		qboolean	has_fog, has_skyfog;
+		float	 fog[4], skyfog;
+		const char *sky;
+	} saved_view;
+
 	struct
 	{
 		float  secret_boost;
@@ -79,7 +87,7 @@ typedef struct
 	const char		*model_precache[MAX_MODELS]; // NULL terminated
 	struct qmodel_s *models[MAX_MODELS];
 	const char		*sound_precache[MAX_SOUNDS]; // NULL terminated
-	const char		*lightstyles[MAX_LIGHTSTYLES];
+	char			*lightstyles[MAX_LIGHTSTYLES];
 	server_state_t	 state; // some actions are only valid during load
 
 	sizebuf_t datagram;
@@ -376,6 +384,7 @@ void SV_SendClientMessages (void);
 void SV_ClearDatagram (void);
 void SV_ReserveSignonSpace (int numbytes);
 
+void SV_SetLightstyle (int style, const char *value);
 int SV_ModelIndex (const char *name);
 
 void SV_SetIdealPitch (void);

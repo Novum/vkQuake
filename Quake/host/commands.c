@@ -1191,11 +1191,6 @@ static void Host_Savegame_f (void)
 	VEC_CLEAR (save_data.trailer);
 	Host_SaveDataAppend (&save_data.trailer, "/*\n");
 	Host_SaveDataAppend (&save_data.trailer, "// QuakeSpasm extended savegame\n");
-	for (i = MAX_LIGHTSTYLES; i < MAX_LIGHTSTYLES; i++)
-	{
-		if (sv.lightstyles[i])
-			Host_SaveDataPrintf (&save_data.trailer, "sv.lightstyles %i \"%s\"\n", i, sv.lightstyles[i]);
-	}
 	for (i = 1; i < MAX_MODELS; i++)
 	{
 		if (sv.model_precache[i])
@@ -1325,6 +1320,82 @@ static void Send_Spawn_Info (client_t *c, qboolean loadgame)
 
 	if (!(c->protocol_pext2 & PEXT2_REPLACEMENTDELTAS))
 		SV_WriteClientdataToMessage (c, &c->message);
+}
+
+// Read an index and leave its value in com_token. Missing values are
+// different from an explicitly empty string (e.g. clearing a lightstyle).
+static int Host_LoadIndexedValue (const char *args)
+{
+	const char *value = COM_Parse (args);
+	int			index = atoi (com_token);
+	return COM_Parse (value) ? index : -1;
+}
+
+static void Host_LoadSaveExtension (const char *line, float *spawn_parms)
+{
+	const char *args = COM_Parse (line);
+	if (!args)
+		return;
+
+	if (!strcmp (com_token, "sv.lightstyles"))
+	{
+		int i = Host_LoadIndexedValue (args);
+		if (i >= 0 && i < MAX_LIGHTSTYLES)
+			SV_SetLightstyle (i, *com_token ? com_token : NULL);
+	}
+	else if (!strcmp (com_token, "sv.model_precache"))
+	{
+		int i = Host_LoadIndexedValue (args);
+		if (i > 0 && i < MAX_MODELS)
+		{
+			sv.model_precache[i] = PR_PersistString (sv.model_precache[i], com_token);
+			sv.models[i] = Mod_ForName (sv.model_precache[i], i == 1);
+		}
+	}
+	else if (!strcmp (com_token, "sv.sound_precache"))
+	{
+		int i = Host_LoadIndexedValue (args);
+		if (i > 0 && i < MAX_SOUNDS)
+			sv.sound_precache[i] = PR_PersistString (sv.sound_precache[i], com_token);
+	}
+	else if (!strcmp (com_token, "sv.particle_precache"))
+	{
+		int i = Host_LoadIndexedValue (args);
+		if (i > 0 && i < MAX_PARTICLETYPES)
+		{
+			Mem_Free (sv.particle_precache[i]);
+			sv.particle_precache[i] = q_strdup (com_token);
+		}
+	}
+	else if (!strcmp (com_token, "sv.serverflags") || !strcmp (com_token, "svs.serverflags"))
+	{
+		if (COM_Parse (args))
+			svs.serverflags = atoi (com_token);
+	}
+	else if (!strcmp (com_token, "spawnparm"))
+	{
+		int i = Host_LoadIndexedValue (args);
+		if (i > 0 && i <= NUM_TOTAL_SPAWN_PARMS)
+			spawn_parms[i - 1] = atof (com_token);
+	}
+	else if (!strcmp (com_token, "fog"))
+	{
+		for (int i = 0; i < countof (sv.saved_view.fog); ++i)
+		{
+			args = COM_Parse (args);
+			if (!args)
+				return;
+			sv.saved_view.fog[i] = atof (com_token);
+		}
+		sv.saved_view.has_fog = true;
+	}
+	else if (!strcmp (com_token, "sky") && COM_Parse (args))
+		sv.saved_view.sky = PR_PersistString (sv.saved_view.sky, com_token);
+	else if (!strcmp (com_token, "skyfog") && COM_Parse (args))
+	{
+		sv.saved_view.skyfog = atof (com_token);
+		sv.saved_view.has_skyfog = true;
+	}
 }
 
 /*
@@ -1503,92 +1574,26 @@ static void Host_Loadgame_f (void)
 	for (i = 0; i < MAX_LIGHTSTYLES; i++)
 	{
 		data = COM_ParseStringNewline (data);
-		sv.lightstyles[i] = (const char *)q_strdup (com_token);
+		SV_SetLightstyle (i, com_token);
 	}
 
 	// load the edicts out of the savegame file
 	entnum = -1; // -1 is the globals
 	while (*data)
 	{
-		while (*data == ' ' || *data == '\r' || *data == '\n')
-			data++;
+		data = COM_SkipSpace (data);
 		if (data[0] == '/' && data[1] == '*' && (data[2] == '\r' || data[2] == '\n'))
-		{ // looks like an extended saved game
-			char	   *end;
-			const char *ext;
-			ext = data + 2;
-			while ((end = (char *)strchr (ext, '\n')))
-			{
-				*end = 0;
-				ext = COM_Parse (ext);
-				if (!strcmp (com_token, "sv.lightstyles"))
-				{
-					int idx;
-					ext = COM_Parse (ext);
-					idx = atoi (com_token);
-					ext = COM_Parse (ext);
-					if (idx >= 0 && idx < MAX_LIGHTSTYLES)
-					{
-						if (*com_token)
-							sv.lightstyles[idx] = (const char *)q_strdup (com_token);
-						else
-							sv.lightstyles[idx] = NULL;
-					}
-				}
-				else if (!strcmp (com_token, "sv.model_precache"))
-				{
-					int idx;
-					ext = COM_Parse (ext);
-					idx = atoi (com_token);
-					ext = COM_Parse (ext);
-					if (idx >= 1 && idx < MAX_MODELS)
-					{
-						sv.model_precache[idx] = (const char *)q_strdup (com_token);
-						sv.models[idx] = Mod_ForName (sv.model_precache[idx], idx == 1);
-						// if (idx == 1)
-						//	sv.worldmodel = sv.models[idx];
-					}
-				}
-				else if (!strcmp (com_token, "sv.sound_precache"))
-				{
-					int idx;
-					ext = COM_Parse (ext);
-					idx = atoi (com_token);
-					ext = COM_Parse (ext);
-					if (idx >= 1 && idx < MAX_MODELS)
-						sv.sound_precache[idx] = (const char *)q_strdup (com_token);
-				}
-				else if (!strcmp (com_token, "sv.particle_precache"))
-				{
-					int idx;
-					ext = COM_Parse (ext);
-					idx = atoi (com_token);
-					ext = COM_Parse (ext);
-					if (idx >= 1 && idx < MAX_PARTICLETYPES)
-					{
-						Mem_Free (sv.particle_precache[idx]);
-						sv.particle_precache[idx] = (const char *)q_strdup (com_token);
-					}
-				}
-				else if (!strcmp (com_token, "sv.serverflags") || !strcmp (com_token, "svs.serverflags"))
-				{
-					int fl;
-					ext = COM_Parse (ext);
-					fl = atoi (com_token);
-					svs.serverflags = fl;
-				}
-				else if (!strcmp (com_token, "spawnparm"))
-				{
-					int idx;
-					ext = COM_Parse (ext);
-					idx = atoi (com_token);
-					ext = COM_Parse (ext);
-					if (idx >= 1 && idx <= NUM_TOTAL_SPAWN_PARMS)
-						spawn_parms[idx - 1] = atof (com_token);
-				}
-				*end = '\n';
-				ext = end + 1;
-			}
+		{
+			// Parse the extension block in place, one command per line.
+			char *ext = (char *)data + 2, *line;
+			char *end = strstr (ext, "*/");
+			if (!end)
+				Host_Error ("Unterminated savegame extension block");
+			*end = 0;
+			while (COM_ParseMutableLine (&ext, &line))
+				Host_LoadSaveExtension (line, spawn_parms);
+			data = end + 2;
+			continue;
 		}
 
 		data = COM_Parse (data);
@@ -1636,6 +1641,9 @@ static void Host_Loadgame_f (void)
 
 		entnum++;
 	}
+
+	if (entnum < 1)
+		Host_Error ("Savegame is missing the world entity");
 
 	qcvm->time = time;
 	sv.autosave.time = time;
