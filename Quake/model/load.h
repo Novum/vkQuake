@@ -31,6 +31,8 @@ typedef struct aliashdr_s aliashdr_t;
 void		Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
 void		Mod_FreeModelLists (qmodel_t *mod);
 const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer);
+qboolean	Mod_CanReuseBrushModels (void);
+void		Mod_ClearBrushDependencies (void);
 void		Mod_LoadAliasModel (qmodel_t *mod, void *buffer);
 qboolean	Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer);
 void		Mod_LoadMD3Model (qmodel_t *mod, const void *buffer);

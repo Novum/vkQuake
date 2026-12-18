@@ -356,11 +356,17 @@ static int current_compute_buffer_index;
 static qmodel_t *bmodel_blas_models[MAX_MODELS];
 static int		 bmodel_num_blas;
 
+static qmodel_t *R_BrushModelAt (int index)
+{
+	qmodel_t *model = cl.model_precache[index];
+	return model && model->type == mod_brush ? model : NULL;
+}
+
 // A model may occupy more than one precache slot; build its shared surfaces only once.
 static qmodel_t *GL_UniqueBrushModel (int index)
 {
-	qmodel_t *model = cl.model_precache[index];
-	if (!model || model->type != mod_brush)
+	qmodel_t *model = R_BrushModelAt (index);
+	if (!model)
 		return NULL;
 	for (int i = 1; i < index; i++)
 		if (cl.model_precache[i] == model)
@@ -3008,14 +3014,66 @@ void GL_BuildBModelAccelerationStructures (void)
 	R_StagingEndCopy ();
 }
 
+// The surface indices, lightmaps, indirect draws and BLASes are built for
+// one ordered set of brush models. Other precache slots are irrelevant.
+static qmodel_t *built_brush_models[MAX_MODELS];
+static int		 num_cached_dlights;
+
+static qboolean R_ResetBrushModels (void)
+{
+	qboolean reuse = r_gpulightmapupdate.value != 0;
+	for (int i = 1; i < MAX_MODELS; ++i)
+	{
+		qmodel_t *model = R_BrushModelAt (i);
+		if (model != built_brush_models[i])
+			reuse = false;
+		if (!model || model->name[0] == '*')
+			continue;
+		for (int chain = 0; chain < chain_num; ++chain)
+			R_ClearTextureChains (model, chain);
+		for (int j = 0; j < model->numsurfaces; ++j)
+		{
+			msurface_t *surf = &model->surfaces[j];
+			surf->visframe = surf->dlightframe = 0;
+			memset (surf->dlightbits, 0, sizeof (surf->dlightbits));
+			surf->cached_dlight = false;
+			memset (surf->cached_light, -1, sizeof (surf->cached_light));
+		}
+	}
+	if (!reuse)
+		return false;
+
+	// Force a fresh lighting evaluation the first time each atlas is used.
+	for (int i = 0; i < lightmap_count; ++i)
+	{
+		struct lightmap_s *lm = &lightmaps[i];
+		lm->cached_framecount = -1;
+		memset (lm->modified, 0, sizeof (lm->modified));
+		memset (lm->cached_light, -1, sizeof (lm->cached_light));
+		memset (lm->active_dlights, 0, sizeof (lm->active_dlights));
+	}
+	return true;
+}
+
 void R_RebuildBrushModels (qboolean newmap)
 {
+	// A retained world already has visibility data and owns the old atlases.
+	const qboolean retained = newmap && cl.worldmodel->surfvis;
+	if (newmap)
+		num_cached_dlights = 0;
+	if (retained)
+	{
+		GL_SynchronizeEndRenderingTask ();
+		if (R_ResetBrushModels ())
+			return;
+	}
+
 	GL_WaitForDeviceIdle ();
 	GL_DeleteBModelAccelerationStructures ();
 	GL_DeleteBModelVertexBuffer ();
 
-	// Mod_ClearAll already freed these textures on a map change, but not on a late precache.
-	if (!newmap)
+	// Mod_ClearAll frees the atlases only when it discards the world.
+	if (!newmap || retained)
 	{
 		for (int i = 0; i < lightmap_count; i++)
 		{
@@ -3033,6 +3091,8 @@ void R_RebuildBrushModels (qboolean newmap)
 	GL_SetupIndirectDraws ();
 	GL_SetupLightmapCompute ();
 	GL_UpdateLightmapDescriptorSets ();
+	for (int i = 1; i < MAX_MODELS; ++i)
+		built_brush_models[i] = R_BrushModelAt (i);
 }
 
 /*
@@ -3257,6 +3317,11 @@ GL_PrepareSIMDData
 */
 void GL_PrepareSIMDAndParallelData (void)
 {
+	if (cl.worldmodel->surfvis)
+	{
+		memset (cl.worldmodel->surfvis, 0, (cl.worldmodel->numsurfaces + 31) / 8);
+		return;
+	}
 	cl.worldmodel->surfvis = Mem_Alloc (((cl.worldmodel->numsurfaces + 31) / 8));
 #ifdef USE_SIMD
 	int i;
@@ -3820,7 +3885,6 @@ void R_UpdateLightmapsAndIndirect (void *unused)
 	}
 
 	static lm_compute_light_t cached_dlights[MAX_DLIGHTS];
-	static int				  num_cached_dlights;
 
 	memcpy (
 		lights_buffer_mapped + (current_compute_buffer_index * MAX_DLIGHTS * 2) + MAX_DLIGHTS, cached_dlights,

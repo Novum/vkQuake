@@ -47,6 +47,7 @@ typedef struct sfx_s
 {
 	char		name[MAX_QPATH];
 	sfxcache_t *cache;
+	qboolean	packed, force8bit;
 } sfx_t;
 
 typedef struct
@@ -99,7 +100,7 @@ void S_StopAllSounds (qboolean clear, qboolean keep_statics);
 void S_ClearBuffer (void);
 void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up);
 void S_ExtraUpdate (void);
-void S_ClearAll (void);
+void S_ClearAll (qboolean keep_packed);
 
 void S_BlockSound (void);
 void S_UnblockSound (void);

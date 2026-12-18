@@ -158,6 +158,8 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	sc->stereo = info.channels;
 
 	s->cache = sc;
+	s->packed = file_from_pak;
+	s->force8bit = !!loadas8bit.value;
 	ResampleSfx (s, sc->speed, sc->width, data + info.dataofs);
 
 unlock_mutex:

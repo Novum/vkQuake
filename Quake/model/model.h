@@ -623,7 +623,8 @@ typedef struct qmodel_s
 	qboolean	 is_worldmodel; // only true for a map
 	unsigned int path_id;		// path id of the game directory
 								// that this model came from
-	qboolean	 needload;		// bmodels and sprites don't cache normally
+	qboolean	 packed;		// original model loaded from a mounted pack
+	qboolean	 needload;
 
 	modtype_t  type;
 	int		   numframes;
@@ -732,7 +733,7 @@ typedef struct qmodel_s
 extern texture_t *r_notexture_mip, *r_notexture_mip2;
 
 void	  Mod_Init (void);
-void	  Mod_ClearAll (void);
+void	  Mod_ClearAll (qboolean reuse_assets);
 void	  Mod_ResetAll (void); // for gamedir changes (Host_Game_f)
 qmodel_t *Mod_ForName (const char *name, qboolean crash);
 void	 *Mod_Extradata_CheckSkin (qmodel_t *mod, int skinnum);

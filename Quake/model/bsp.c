@@ -29,6 +29,38 @@ extern cvar_t external_ents;
 extern cvar_t external_vis;
 extern cvar_t wad_external_textures;
 
+// All brush models in a level share lightmaps and draw buffers. Track the
+// inputs to the set, including optional .ent, .lit, .vis, WAD and image files.
+static filedeps_t		 brush_files[TASKS_MAX_WORKERS + 1];
+static const char *const brush_cvars[] = {"external_ents", "external_vis", "wad_external_textures", "r_novis", "gl_picmip", "gl_max_size", "gl_fullbrights"};
+static float			 brush_settings[countof (brush_cvars)];
+
+static qboolean Mod_CheckBrushSettings (qboolean init)
+{
+	for (int i = 0; i < countof (brush_cvars); ++i)
+	{
+		float value = Cvar_VariableValue (brush_cvars[i]);
+		if (init)
+			brush_settings[i] = value;
+		else if (brush_settings[i] != value)
+			return false;
+	}
+	return true;
+}
+
+qboolean Mod_CanReuseBrushModels (void)
+{
+	return Mod_CheckBrushSettings (false) && !COM_FileDepsChanged (brush_files, countof (brush_files));
+}
+
+void Mod_ClearBrushDependencies (void)
+{
+	com_filedeps = NULL;
+	for (int i = 0; i < countof (brush_files); ++i)
+		VEC_FREE (brush_files[i].missing);
+	memset (brush_files, 0, sizeof (brush_files));
+}
+
 /*
 ===============================================================================
 
@@ -249,6 +281,8 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 	if (!tx)
 		return;
 
+	filedeps_t *prev = com_filedeps;
+	com_filedeps = &brush_files[Tasks_GetWorkerIndex ()];
 	int	  pixels = tx->width * tx->height / 64 * 85;
 	char  texturename[64];
 	int	  fwidth, fheight;
@@ -375,6 +409,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 		}
 	}
 	Mem_Free (data);
+	com_filedeps = prev;
 }
 
 /*
@@ -2330,6 +2365,9 @@ const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 
 	mod->type = mod_brush;
 	mod->is_worldmodel = (sv.modelname[0] && !q_strcasecmp (loadname, sv.name));
+	filedeps_t *deps = &brush_files[TASKS_MAX_WORKERS];
+	if (!mod->packed || !Mod_CheckBrushSettings (mod->is_worldmodel))
+		deps->loose = true;
 
 	header = (dheader_t *)buffer;
 
@@ -2369,9 +2407,11 @@ const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 	Mod_LoadVertexes (mod, mod_base, &header->lumps[LUMP_VERTEXES]);
 	Mod_LoadEdges (mod, mod_base, &header->lumps[LUMP_EDGES], bsp2);
 	Mod_LoadSurfedges (mod, mod_base, &header->lumps[LUMP_SURFEDGES]);
+	com_filedeps = deps;
 	Mod_LoadEntities (mod, mod_base, &header->lumps[LUMP_ENTITIES]);
 	Mod_LoadTextures (mod, mod_base, &header->lumps[LUMP_TEXTURES]);
 	Mod_LoadLighting (mod, mod_base, &header->lumps[LUMP_LIGHTING]);
+	com_filedeps = NULL;
 	Mod_LoadPlanes (mod, mod_base, &header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (mod, mod_base, &header->lumps[LUMP_TEXINFO]);
 	Mod_LoadFaces (mod, mod_base, &header->lumps[LUMP_FACES], bsp2);
@@ -2381,7 +2421,9 @@ const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 
 	if (mod->bspversion == BSPVERSION && external_vis.value && mod->is_worldmodel)
 	{
+		com_filedeps = deps;
 		FILE *fvis = Mod_FindVisibilityExternal (mod, loadname);
+		com_filedeps = NULL;
 		if (fvis)
 		{
 			int size;

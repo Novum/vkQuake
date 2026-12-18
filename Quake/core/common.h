@@ -373,6 +373,19 @@ extern int				com_numbasedirs;
 extern char				com_gamedir[MAX_OSPATH];
 extern THREAD_LOCAL int file_from_pak; // global indicating that file came from a pak
 
+// Packed files are immutable for the lifetime of the search path. A cache
+// must also account for loose overrides, including ones added after a miss.
+typedef struct
+{
+	char	*missing; // vector of consecutive NUL-terminated paths
+	qboolean loose;
+} filedeps_t;
+extern THREAD_LOCAL filedeps_t *com_filedeps;
+qboolean						COM_FileDepsChanged (const filedeps_t *deps, size_t count);
+
+typedef struct dircheck_s dircheck_t;
+qboolean				  COM_FileIsPacked (const char *filename, dircheck_t **dirs);
+
 void COM_AddBaseDir (const char *dir);
 
 const char *COM_GetGameNames (qboolean full);

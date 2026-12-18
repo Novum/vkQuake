@@ -305,6 +305,8 @@ static sfx_t *S_FindName (const char *name)
 	}
 
 	sfx = &known_sfx[i];
+	// S_FlushOldestSounds moved ownership of this slot to the lower half.
+	*sfx = (sfx_t){0};
 	q_strlcpy (sfx->name, name, sizeof (sfx->name));
 
 	num_sfx++;
@@ -1045,15 +1047,23 @@ unlock_mutex:
 S_ClearAll
 ===============================================================================
 */
-void S_ClearAll (void)
+void S_ClearAll (qboolean keep_packed)
 {
+	dircheck_t *dirs = NULL;
 	SDL_LockMutex (snd_mutex);
 
 	for (int i = 0; i < num_sfx; ++i)
 	{
-		SAFE_FREE (known_sfx[i].cache);
+		sfx_t *s = &known_sfx[i];
+		// Mounted packs live until the game changes. Recheck the search path
+		// in case a loose file has taken precedence since the last load.
+		if (keep_packed && shm && s->cache && s->packed && s->cache->speed == shm->speed && s->force8bit == !!loadas8bit.value &&
+			COM_FileIsPacked (va ("sound/%s", s->name), &dirs))
+			continue;
+		SAFE_FREE (s->cache);
 	}
 
+	VEC_FREE (dirs);
 	SDL_UnlockMutex (snd_mutex);
 }
 

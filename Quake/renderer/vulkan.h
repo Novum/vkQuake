@@ -794,7 +794,7 @@ void GLMesh_DeleteMeshBuffers (aliashdr_t *mainhdr);
 void GL_MakeAliasModelDisplayLists (qmodel_t *m, aliashdr_t *hdr);
 
 void		Sky_Init (void);
-void		Sky_ClearAll (void);
+void		Sky_ClearAll (qboolean keep_brush);
 void		Sky_DrawSky (cb_context_t *cbx);
 qboolean	Sky_NeedStencil ();
 void		Sky_NewMap (void);

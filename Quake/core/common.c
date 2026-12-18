@@ -1851,6 +1851,7 @@ char			 com_basedirs[MAX_BASEDIRS][MAX_OSPATH]; // all content roots in mount or
 														 // add-on dir), the main basedir, the userdir (write target) last
 int				 com_numbasedirs;
 THREAD_LOCAL int file_from_pak; // ZOID: global indicating that file came from a pak
+THREAD_LOCAL filedeps_t *com_filedeps;
 
 /*
 =================
@@ -1931,6 +1932,53 @@ static qfilesize_t COM_filelength (FILE *f)
 	return Sys_filelength (f);
 }
 
+// Batch checks for loose overrides during a load. A single missing directory
+// often rules out hundreds of texture or sound files. Never cache across loads.
+struct dircheck_s
+{
+	char	 path[MAX_OSPATH];
+	size_t	 length;
+	qboolean exists;
+};
+
+static qboolean COM_DirectoryExists (const char *path, size_t length, dircheck_t **dirs)
+{
+	for (size_t i = 0; i < VEC_SIZE (*dirs); ++i)
+	{
+		const dircheck_t *dir = &(*dirs)[i];
+		// A missing parent rules out every subdirectory in this batch.
+		if (dir->length > length || path[dir->length] != '/' || memcmp (path, dir->path, dir->length))
+			continue;
+		if (!dir->exists || dir->length == length)
+			return dir->exists;
+	}
+
+	dircheck_t dir;
+	dir.length = length;
+	q_strlcpy (dir.path, path, length + 1);
+	dir.exists = (Sys_FileType (dir.path) & FS_ENT_DIRECTORY) != 0;
+	VEC_PUSH (*dirs, dir);
+	return dir.exists;
+}
+
+static qboolean COM_LooseFileExists (const char *path, size_t rootlen, dircheck_t **dirs)
+{
+	const char *slash = dirs ? strrchr (path, '/') : NULL;
+	if (slash && slash != path && !strstr (path, ".."))
+	{
+		// Packed assets often share a top-level directory with many subdirectories.
+		if (rootlen && (size_t)(slash - path) > rootlen)
+		{
+			const char *first = strchr (path + rootlen + 1, '/');
+			if (first != slash && !COM_DirectoryExists (path, first - path, dirs))
+				return false;
+		}
+		if (!COM_DirectoryExists (path, slash - path, dirs))
+			return false;
+	}
+	return (Sys_FileType (path) & FS_ENT_FILE) != 0;
+}
+
 /*
 ===========
 COM_FindFile
@@ -1941,7 +1989,7 @@ If neither of file or handle is set, this
 can be used for detecting a file's presence.
 ===========
 */
-static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file, unsigned int *path_id)
+static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file, unsigned int *path_id, dircheck_t **dirs)
 {
 	searchpath_t *search;
 	char		  netpath[MAX_OSPATH];
@@ -1995,8 +2043,18 @@ static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file,
 			}
 
 			q_snprintf (netpath, sizeof (netpath), "%s/%s", search->filename, filename);
-			if (!(Sys_FileType (netpath) & FS_ENT_FILE))
+			if (!COM_LooseFileExists (netpath, dirs ? strlen (search->filename) : 0, dirs))
+			{
+				// A loose dependency already forces a reload.
+				if (com_filedeps && !com_filedeps->loose)
+					Vec_Append ((void **)&com_filedeps->missing, 1, netpath, strlen (netpath) + 1);
 				continue;
+			}
+			if (com_filedeps && !com_filedeps->loose)
+			{
+				com_filedeps->loose = true;
+				VEC_FREE (com_filedeps->missing);
+			}
 
 			if (path_id)
 				*path_id = search->path_id;
@@ -2032,6 +2090,24 @@ static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file,
 	return com_filesize;
 }
 
+qboolean COM_FileDepsChanged (const filedeps_t *deps, size_t count)
+{
+	dircheck_t *dirs = NULL;
+	qboolean	changed = false;
+	for (size_t i = 0; i < count && !changed; ++i)
+	{
+		changed = deps[i].loose;
+		for (size_t pos = 0; pos < VEC_SIZE (deps[i].missing) && !changed;)
+		{
+			const char *path = deps[i].missing + pos;
+			changed = COM_LooseFileExists (path, 0, &dirs);
+			pos += strlen (path) + 1;
+		}
+	}
+	VEC_FREE (dirs);
+	return changed;
+}
+
 /*
 ===========
 COM_FileExists
@@ -2041,8 +2117,13 @@ Returns whether the file is found in the quake filesystem.
 */
 qboolean COM_FileExists (const char *filename, unsigned int *path_id)
 {
-	qfilesize_t ret = COM_FindFile (filename, NULL, NULL, path_id);
+	qfilesize_t ret = COM_FindFile (filename, NULL, NULL, path_id, NULL);
 	return (ret == -1) ? false : true;
+}
+
+qboolean COM_FileIsPacked (const char *filename, dircheck_t **dirs)
+{
+	return COM_FindFile (filename, NULL, NULL, NULL, dirs) != -1 && file_from_pak;
 }
 
 /*
@@ -2056,7 +2137,7 @@ it may actually be inside a pak file
 */
 qfilesize_t COM_OpenFile (const char *filename, int *handle, unsigned int *path_id)
 {
-	return COM_FindFile (filename, handle, NULL, path_id);
+	return COM_FindFile (filename, handle, NULL, path_id, NULL);
 }
 
 /*
@@ -2069,7 +2150,7 @@ into the file.
 */
 qfilesize_t COM_FOpenFile (const char *filename, FILE **file, unsigned int *path_id)
 {
-	return COM_FindFile (filename, NULL, file, path_id);
+	return COM_FindFile (filename, NULL, file, path_id, NULL);
 }
 
 /*

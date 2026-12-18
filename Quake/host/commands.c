@@ -649,7 +649,7 @@ static void Host_Map_f (void)
 			*p = '\0';
 	}
 	PR_SwitchQCVM (&sv.qcvm);
-	SV_SpawnServer (name);
+	SV_SpawnServer (name, false);
 	PR_SwitchQCVM (NULL);
 	if (!sv.active)
 	{
@@ -748,7 +748,7 @@ static void Host_Changelevel_f (void)
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
 	q_strlcpy (level, Cmd_Argv (1), sizeof (level));
-	SV_SpawnServer (level);
+	SV_SpawnServer (level, false);
 	PR_SwitchQCVM (NULL);
 	// also issue an error if spawn failed -- O.S.
 	if (!sv.active)
@@ -781,7 +781,7 @@ static void Host_Restart_f (void)
 
 	q_strlcpy (mapname, sv.name, sizeof (mapname)); // mapname gets cleared in spawnserver
 	PR_SwitchQCVM (&sv.qcvm);
-	SV_SpawnServer (mapname);
+	SV_SpawnServer (mapname, false);
 	PR_SwitchQCVM (NULL);
 	if (!sv.active)
 		Host_Error ("cannot restart map %s", mapname);
@@ -1419,6 +1419,8 @@ static void Host_Loadgame_f (void)
 	int			version;
 	float		spawn_parms[NUM_TOTAL_SPAWN_PARMS];
 	qboolean	was_recording = cls.demorecording;
+	int			old_skill = current_skill;
+	qboolean	reuse_assets = sv.active && cls.signon == SIGNONS && svs.maxclients == 1 && !cl.intermission;
 
 	if (cmd_source != src_command)
 		return;
@@ -1507,6 +1509,7 @@ static void Host_Loadgame_f (void)
 			Cbuf_Execute ();
 			if (key_dest == key_menu)
 				M_ToggleMenu_f ();
+			reuse_assets = false;
 			was_recording = false;
 
 			Mem_Free (start);
@@ -1549,11 +1552,14 @@ static void Host_Loadgame_f (void)
 	q_strlcpy (mapname, com_token, sizeof (mapname));
 	data = COM_ParseFloatNewline (data, &time);
 
+	// Always start a fresh server. The model and sound caches validate their
+	// own dependencies before retaining assets from the same level.
+	reuse_assets = reuse_assets && !strcmp (mapname, sv.name) && current_skill == old_skill;
 	SCR_BeginLoadingPlaque ();
 	CL_Disconnect_f ();
 
 	PR_SwitchQCVM (&sv.qcvm);
-	SV_SpawnServer (mapname);
+	SV_SpawnServer (mapname, reuse_assets);
 
 	if (!sv.active)
 	{

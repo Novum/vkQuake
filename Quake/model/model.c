@@ -416,24 +416,45 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		TexMgr_FreeTexturesForOwner (mod);
 }
 
-/*
-===================
-Mod_ClearAll
-===================
-*/
-void Mod_ClearAll (void)
+static qboolean Mod_CanKeepBrushModels (void)
+{
+	qmodel_t *world = cl.model_precache[1];
+	if (!world || world->type != mod_brush || !world->is_worldmodel || world->needload || strcmp (world->name, sv.modelname) || !world->surfvis)
+		return false;
+
+	for (int i = 0; i < mod_numknown; ++i)
+	{
+		qmodel_t *mod = &mod_known[i];
+		if (mod->needload || mod->type != mod_brush || mod->name[0] == '*')
+			continue;
+		// Only the world may own inline models in the shared *N namespace.
+		if ((mod != world && mod->numsubmodels > 1) || !COM_FileIsPacked (mod->name, NULL))
+			return false;
+	}
+	return Mod_CanReuseBrushModels ();
+}
+
+void Mod_ClearAll (qboolean reuse_assets)
 {
 	int		  i;
 	qmodel_t *mod;
-	GL_DeleteBModelAccelerationStructures ();
+	const qboolean keep_brush = reuse_assets && Mod_CanKeepBrushModels ();
+	Sky_ClearAll (keep_brush);
+	if (!keep_brush)
+	{
+		Mod_ClearBrushDependencies ();
+		GL_DeleteBModelAccelerationStructures ();
+	}
 
 	for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
 	{
-		if (mod->type != mod_alias)
-		{
-			mod->needload = true;
-			Mod_FreeModelMemory (mod); // johnfitz
-		}
+		if (mod->type == mod_alias || (keep_brush && mod->type == mod_brush))
+			continue;
+		// Sprite frames and their textures come entirely from the model file.
+		if (reuse_assets && mod->type == mod_sprite && !mod->needload && mod->packed && COM_FileIsPacked (mod->name, NULL))
+			continue;
+		mod->needload = true;
+		Mod_FreeModelMemory (mod);
 	}
 
 	InvalidateTraceLineCache ();
@@ -451,6 +472,7 @@ void Mod_ResetAll (void)
 
 	// The index borrows its keys from mod_known.
 	HashMap_Clear (mod_by_name);
+	Mod_ClearBrushDependencies ();
 	GLMesh_DeleteAllMeshBuffers ();
 	GL_DeleteBModelAccelerationStructures ();
 
@@ -539,6 +561,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 
 	// 1. Load the original model buffer:
 	buf = COM_LoadFile (mod->name, &mod->path_id);
+	mod->packed = file_from_pak;
 
 	if (!buf)
 	{
