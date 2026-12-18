@@ -153,7 +153,7 @@ static qboolean scr_drawstartuploading = true;
 float			scr_disabled_time;
 
 qboolean	   in_update_screen;
-extern jmp_buf screen_error;
+extern THREAD_LOCAL jmp_buf *screen_error;
 SDL_Mutex	  *draw_qcvm_mutex;
 
 /*
@@ -1593,12 +1593,19 @@ static void SCR_DrawGUI (void *unused)
 	R_BeginDebugUtilsLabel (cbx, "2D");
 	SCR_TileClear (cbx);
 
-	const qboolean cscqhud = (scr_style.value < 1.0f) && cl.qcvm.extfuncs.CSQC_DrawHud;
-
-	if (cscqhud && setjmp (screen_error))
-		PR_ClearProgs (&cl.qcvm);
-
+	// Keep the lock across HUD recovery and publish a jump target only
+	// while this thread is actually drawing the client HUD.
 	SDL_LockMutex (draw_qcvm_mutex);
+	jmp_buf recovery;
+	if (scr_style.value < 1.0f && cl.qcvm.extfuncs.CSQC_DrawHud)
+	{
+		screen_error = &recovery;
+		if (setjmp (recovery))
+		{
+			screen_error = NULL;
+			PR_ClearProgs (&cl.qcvm);
+		}
+	}
 
 	if (scr_drawdialog) // new game confirm
 	{
@@ -1641,6 +1648,7 @@ static void SCR_DrawGUI (void *unused)
 		M_Draw (cbx);
 	}
 
+	screen_error = NULL;
 	SDL_UnlockMutex (draw_qcvm_mutex);
 	R_EndDebugUtilsLabel (cbx);
 }

@@ -60,7 +60,7 @@ int minimum_memory;
 client_t *host_client; // current client
 
 jmp_buf host_abortserver;
-jmp_buf screen_error;
+THREAD_LOCAL jmp_buf *screen_error;
 
 byte  *host_colormap;
 float  host_netinterval = 1.0 / HOST_NETITERVAL_FREQ;
@@ -193,6 +193,7 @@ void Host_EndGame (const char *message, ...)
 	va_end (argptr);
 	Con_DPrintf ("Host_EndGame: %s\n", string);
 
+	SCR_EndLoadingPlaque ();
 	PR_SwitchQCVM (NULL);
 
 	if (sv.active)
@@ -254,17 +255,17 @@ void Host_Error (const char *error, ...)
 	}
 
 	PR_SwitchQCVM (NULL);
-
-	SCR_EndLoadingPlaque (); // reenable screen updates
-
 	Con_Printf ("Host_Error: %s\n", string);
 
-	if (cl.qcvm.extfuncs.CSQC_DrawHud && in_update_screen)
+	// A failed client HUD can recover on the drawing thread. It must
+	// never tear down the main thread's server or load resources.
+	if (screen_error)
 	{
 		inerror = false;
-		longjmp (screen_error, 1);
+		longjmp (*screen_error, 1);
 	}
 
+	SCR_EndLoadingPlaque ();
 	if (sv.active)
 		Host_ShutdownServer (false);
 
