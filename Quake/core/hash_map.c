@@ -116,6 +116,8 @@ HashMap_Destroy
 */
 void HashMap_Destroy (hash_map_t *map)
 {
+	if (!map)
+		return;
 	Mem_Free (map->hash_to_index);
 	Mem_Free (map->index_chain);
 	Mem_Free (map->keys);

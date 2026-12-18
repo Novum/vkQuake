@@ -23,6 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+#define SPAWNFUNC_PREFIX "spawnfunc_"
+
 const int type_size[NUM_TYPE_SIZES] = {
 	1, // ev_void
 	1, // sizeof(string_t) / 4		// ev_string
@@ -1823,7 +1825,7 @@ void ED_LoadFromFile (const char *data)
 
 		// look for the spawn function
 		//
-		func = ED_FindFunction (va ("spawnfunc_%s", classname));
+		func = qcvm->has_spawnfunc_prefix ? ED_FindFunction (va (SPAWNFUNC_PREFIX "%s", classname)) : NULL;
 		if (func)
 		{
 			if (!usingspawnfunc++)
@@ -1878,6 +1880,13 @@ void PR_ClearProgs (qcvm_t *vm)
 	PR_SwitchQCVM (vm);
 	PR_ShutdownExtensions ();
 
+	// The lookup tables borrow keys from the VM and its string storage.
+	HashMap_Destroy (qcvm->pusher_support);
+	HashMap_Destroy (qcvm->function_map);
+	HashMap_Destroy (qcvm->fielddefs_map);
+	HashMap_Destroy (qcvm->globaldefs_map);
+	HashMap_Destroy (qcvm->knownstrings_map);
+
 	if (qcvm->knownstrings)
 	{
 		for (int i = 0; i < qcvm->numknownstrings; ++i)
@@ -1891,11 +1900,6 @@ void PR_ClearProgs (qcvm_t *vm)
 		Mem_Free (qcvm->fielddefs);
 	Mem_Free (qcvm->entityfieldofs);
 	Mem_Free (qcvm->progs); // spike -- pr_progs switched to use malloc (so menuqc doesn't end up stuck on the early hunk nor wiped on every map change)
-	if (qcvm->pusher_support)
-		HashMap_Destroy (qcvm->pusher_support);
-	HashMap_Destroy (qcvm->function_map);
-	HashMap_Destroy (qcvm->fielddefs_map);
-	HashMap_Destroy (qcvm->globaldefs_map);
 	memset (qcvm, 0, sizeof (*qcvm));
 
 	qcvm = NULL;
@@ -2092,6 +2096,24 @@ static void PR_PatchRereleaseBuiltins (void)
 	}
 }
 
+// Only the server advertises a CRC. Compare the unmodified file before
+// byte swapping or patching builtins, including when progs.dat is loose.
+static unsigned short PR_ServerCRC (const void *data, int size)
+{
+	static byte			 *previous;
+	static int			  length;
+	static unsigned short crc;
+
+	if (!previous || size != length || memcmp (previous, data, size))
+	{
+		previous = Mem_Realloc (previous, size);
+		memcpy (previous, data, size);
+		length = size;
+		crc = CRC_Block (data, size);
+	}
+	return crc;
+}
+
 /*
 ===============
 PR_LoadProgs
@@ -2107,11 +2129,8 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 	if (!qcvm->progs)
 		return false;
 
-	qcvm->progssize = com_filesize;
-	CRC_Init (&qcvm->progscrc);
-	for (i = 0; i < com_filesize; i++)
-		CRC_ProcessByte (&qcvm->progscrc, ((byte *)qcvm->progs)[i]);
-	qcvm->progshash = Com_BlockChecksum (qcvm->progs, com_filesize);
+	if (qcvm == &sv.qcvm)
+		qcvm->progscrc = PR_ServerCRC (qcvm->progs, com_filesize);
 
 	// byte swap the header
 	for (i = 0; i < (int)sizeof (*qcvm->progs) / 4; i++)
@@ -2124,7 +2143,7 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 		else
 		{
 			Con_Printf ("%s ABI set not supported\n", filename);
-			qcvm->progs = NULL;
+			SAFE_FREE (qcvm->progs);
 			return false;
 		}
 	}
@@ -2161,7 +2180,7 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 				Con_Printf ("%s system vars are not supported\n", filename);
 				break;
 			}
-			qcvm->progs = NULL;
+			SAFE_FREE (qcvm->progs);
 			return false;
 		}
 	}
@@ -2208,6 +2227,8 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 		const char		  *func_name = PR_GetString (qcvm->functions[i].s_name);
 		const dfunction_t *func_ptr = &qcvm->functions[i];
 		HashMap_Insert (qcvm->function_map, &func_name, &func_ptr);
+		if (!strncmp (func_name, SPAWNFUNC_PREFIX, sizeof (SPAWNFUNC_PREFIX) - 1))
+			qcvm->has_spawnfunc_prefix = true;
 	}
 
 	for (i = 0; i < qcvm->progs->numglobaldefs; i++)
@@ -2248,6 +2269,8 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 
 	memcpy (qcvm->builtins, builtins, numbuiltins * sizeof (qcvm->builtins[0]));
 	qcvm->numbuiltins = numbuiltins;
+
+	qcvm->knownstrings_map = HashMap_Create (const char *, int, &HashPtr, NULL);
 
 	// spike: detect extended fields from progs
 	PR_MergeEngineFieldDefs ();
@@ -2411,11 +2434,9 @@ edict_t *PROG_TO_EDICT (int p)
 #endif
 //===========================================================================
 
-#define PR_STRING_ALLOCSLOTS 256
-
 static void PR_AllocStringSlots (void)
 {
-	qcvm->maxknownstrings += PR_STRING_ALLOCSLOTS;
+	qcvm->maxknownstrings = q_max (256, qcvm->maxknownstrings * 2);
 	Con_DPrintf2 ("PR_AllocStringSlots: realloc'ing for %d slots\n", qcvm->maxknownstrings);
 	qcvm->knownstrings = (const char **)Mem_Realloc ((void *)qcvm->knownstrings, qcvm->maxknownstrings * sizeof (char *));
 	qcvm->knownstringsowned = (qboolean *)Mem_Realloc ((void *)qcvm->knownstringsowned, qcvm->maxknownstrings * sizeof (qboolean));
@@ -2447,6 +2468,7 @@ void PR_ClearEngineString (int num)
 	if (num < 0 && num >= -qcvm->numknownstrings)
 	{
 		num = -1 - num;
+		HashMap_Erase (qcvm->knownstrings_map, &qcvm->knownstrings[num]);
 		if (qcvm->knownstringsowned[num])
 		{
 			SAFE_FREE (qcvm->knownstrings[num]);
@@ -2459,75 +2481,49 @@ void PR_ClearEngineString (int num)
 	}
 }
 
-int PR_SetEngineString (const char *s)
+static int PR_AddEngineString (const char *s, qboolean owned)
 {
-	int i;
-
-	if (!s)
-		return 0;
-#if 0 /* can't: sv.model_precache & sv.sound_precache points to pr_strings */
-	if (s >= qcvm->strings && s <= qcvm->strings + qcvm->stringssize)
-		Host_Error("PR_SetEngineString: \"%s\" in pr_strings area\n", s);
-#else
-	if (s >= qcvm->strings && s <= qcvm->strings + qcvm->stringssize - 2)
-		return (int)(s - qcvm->strings);
-#endif
-	for (i = 0; i < qcvm->numknownstrings; i++)
+	int i = qcvm->freeknownstrings;
+	while (i < qcvm->numknownstrings && qcvm->knownstrings[i])
+		++i;
+	if (i == qcvm->numknownstrings)
 	{
-		if (qcvm->knownstrings[i] == s)
-			return -1 - i;
-	}
-	// new unknown engine string
-	// Con_DPrintf ("PR_SetEngineString: new engine string %p\n", s);
-	for (i = qcvm->freeknownstrings;; i++)
-	{
-		if (i < qcvm->numknownstrings)
-		{
-			if (qcvm->knownstrings[i])
-				continue;
-		}
-		else
-		{
-			if (i >= qcvm->maxknownstrings)
-				PR_AllocStringSlots ();
-			qcvm->numknownstrings++;
-		}
-		break;
+		if (i == qcvm->maxknownstrings)
+			PR_AllocStringSlots ();
+		qcvm->numknownstrings++;
 	}
 	qcvm->freeknownstrings = i + 1;
 	qcvm->knownstrings[i] = s;
-	qcvm->knownstringsowned[i] = false;
+	qcvm->knownstringsowned[i] = owned;
+	HashMap_Insert (qcvm->knownstrings_map, &s, &i);
 	return -1 - i;
+}
+
+static qboolean PR_IsProgramString (const char *s)
+{
+	return qcvm->stringssize > 1 && (uintptr_t)s - (uintptr_t)qcvm->strings < (uintptr_t)(qcvm->stringssize - 1);
+}
+
+int PR_SetEngineString (const char *s)
+{
+	if (!s)
+		return 0;
+	if (PR_IsProgramString (s))
+		return (int)(s - qcvm->strings);
+
+	// Temporary strings can change in place. Their identity is the buffer address.
+	const int *i = HashMap_Lookup (int, qcvm->knownstrings_map, &s);
+	return i ? -1 - *i : PR_AddEngineString (s, false);
 }
 
 int PR_AllocString (int size, char **ptr)
 {
-	int i;
-
 	if (!size)
 		return 0;
-
-	for (i = qcvm->freeknownstrings;; i++)
-	{
-		if (i < qcvm->numknownstrings)
-		{
-			if (qcvm->knownstrings[i])
-				continue;
-		}
-		else
-		{
-			if (i >= qcvm->maxknownstrings)
-				PR_AllocStringSlots ();
-			qcvm->numknownstrings++;
-		}
-		break;
-	}
-	qcvm->freeknownstrings = i + 1;
-	qcvm->knownstrings[i] = (char *)Mem_Alloc (size);
-	qcvm->knownstringsowned[i] = true;
+	char *s = Mem_Alloc (size);
 	if (ptr)
-		*ptr = (char *)qcvm->knownstrings[i];
-	return -1 - i;
+		*ptr = s;
+	return PR_AddEngineString (s, true);
 }
 
 //===========================================================================

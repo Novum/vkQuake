@@ -1065,26 +1065,19 @@ static void PF_Remove (void)
 // entity (entity start, .string field, string match) find = #5;
 static void PF_Find (void)
 {
-	int			e;
-	int			f;
-	const char *s, *t;
-	edict_t	   *ed;
+	const int	   start = G_EDICTNUM (OFS_PARM0);
+	const int	   f = G_INT (OFS_PARM1);
+	const char	  *s = G_STRING (OFS_PARM2);
+	const qboolean match_unset = !strcmp (s, PR_GetString (0));
 
-	e = G_EDICTNUM (OFS_PARM0);
-	f = G_INT (OFS_PARM1);
-	s = G_STRING (OFS_PARM2);
-	if (!s)
-		PR_RunError ("PF_Find: bad search string");
-
-	for (e++; e < qcvm->num_edicts; e++)
+	edict_t *ed = EDICT_NUM (start);
+	for (int e = start + 1; e < qcvm->num_edicts; ++e)
 	{
-		ed = EDICT_NUM (e);
+		ed = NEXT_EDICT (ed);
 		if (ed->free)
 			continue;
-		t = E_STRING (ed, f);
-		if (!t)
-			continue;
-		if (!strcmp (t, s))
+		const string_t value = E_INT (ed, f);
+		if (value ? !strcmp (PR_GetString (value), s) : match_unset)
 		{
 			RETURN_EDICT (ed);
 			return;

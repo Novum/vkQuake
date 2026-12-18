@@ -402,6 +402,7 @@ struct qcvm_s
 	dprograms_t	 *progs;
 	dfunction_t	 *functions;
 	hash_map_t	 *function_map;
+	qboolean	  has_spawnfunc_prefix;
 	dstatement_t *statements;
 	float		 *globals;	 /* same as pr_global_struct */
 	ddef_t		 *fielddefs; // yay reflection.
@@ -421,8 +422,6 @@ struct qcvm_s
 	int			 xstatement;
 
 	unsigned short progscrc;  // crc16 of the entire file
-	unsigned int   progshash; // folded file md4
-	unsigned int   progssize; // file size (bytes)
 
 	struct pr_extglobals_s extglobals;
 	struct pr_extfuncs_s   extfuncs;
@@ -433,6 +432,7 @@ struct qcvm_s
 	int			 stringssize;
 	const char **knownstrings;
 	qboolean	*knownstringsowned;
+	hash_map_t	*knownstrings_map;
 	int			 maxknownstrings;
 	int			 numknownstrings;
 	int			 freeknownstrings;

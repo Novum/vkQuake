@@ -266,18 +266,6 @@ static void mdfour (unsigned char *out, unsigned char *in, int n)
 //	Author: Jeff Teunissen	<d2deek@pmail.net>
 //	Date: 01 Jan 2000
 
-unsigned Com_BlockChecksum (void *buffer, int length)
-{
-	int		 digest[4];
-	unsigned val;
-
-	mdfour ((unsigned char *)digest, (unsigned char *)buffer, length);
-
-	val = digest[0] ^ digest[1] ^ digest[2] ^ digest[3];
-
-	return val;
-}
-
 void Com_BlockFullChecksum (void *buffer, int len, unsigned char *outbuf)
 {
 	mdfour (outbuf, (unsigned char *)buffer, len);
