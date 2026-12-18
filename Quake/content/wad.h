@@ -88,7 +88,7 @@ void  W_LoadWadFile (void); // johnfitz -- filename is now hard-coded for honest
 void  W_CleanupName (const char *in, char *out);
 void *W_GetLumpName (const char *name, lumpinfo_t **out_info);
 
-wad_t	   *W_LoadWadList (const char *names);
+wad_t	   *W_LoadWadList (const char *names, filedeps_t *deps);
 void		W_FreeWadList (wad_t *wads);
 lumpinfo_t *W_GetLumpinfoList (wad_t *wads, const char *name, wad_t **out_wad);
 

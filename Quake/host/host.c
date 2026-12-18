@@ -458,8 +458,7 @@ void Host_SwitchGame (const char *paths)
 	COM_SetGameDirectories (paths);
 
 	// clear out and reload appropriate data
-	Sky_ClearAll ();
-	Mod_ResetAll ();
+	Mod_ClearAll (MOD_CLEAR_GAME);
 	if (!isDedicated)
 	{
 		TexMgr_NewGame ();
@@ -473,7 +472,7 @@ void Host_SwitchGame (const char *paths)
 	SaveList_Rebuild ();
 	SkyList_Rebuild ();
 	M_CheckMods ();
-	S_ClearAll ();
+	S_ClearAll (false);
 
 	// 2026 update compat: enable scr_usekfont (for word wrapping) in case mg3 is used with original id1 data.
 	Cvar_SetValueQuick (&scr_usekfont, mg3 ? 1.0f : 0.0f);
@@ -799,7 +798,7 @@ This clears all the memory used by both the client and server, but does
 not reinitialize anything.
 ================
 */
-void Host_ClearMemory (void)
+void Host_ClearMemory (qboolean reuse_assets)
 {
 	if (cl.qcvm.extfuncs.CSQC_Shutdown)
 	{
@@ -810,10 +809,9 @@ void Host_ClearMemory (void)
 	}
 
 	Con_DPrintf ("Clearing memory\n");
-	Sky_ClearAll ();
-	Mod_ClearAll ();
+	Mod_ClearAll (reuse_assets ? MOD_RELOAD_MAP : MOD_CLEAR_MAP);
 	if (!isDedicated)
-		S_ClearAll ();
+		S_ClearAll (reuse_assets);
 	cls.signon = 0;
 	Host_WaitForSaveThread (); // the save thread reads the server progs
 	PR_ClearProgs (&sv.qcvm);

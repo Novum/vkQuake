@@ -371,6 +371,18 @@ extern int				com_numbasedirs;
 extern char				com_gamedir[MAX_OSPATH];
 extern THREAD_LOCAL int file_from_pak; // global indicating that file came from a pak
 
+// A packed asset remains valid until a higher priority loose file appears.
+// Collect the paths checked by a group of related file lookups.
+typedef struct
+{
+	struct depdir_s *dirs;
+	qboolean		 loose;
+} filedeps_t;
+
+void	 COM_ClearFileDeps (filedeps_t *deps);
+qboolean COM_FileDepsChanged (const filedeps_t *deps);
+qboolean COM_FileIsPacked (const char *filename);
+
 void COM_AddBaseDir (const char *dir);
 
 const char *COM_GetGameNames (qboolean full);
@@ -379,11 +391,11 @@ qboolean	COM_ModForbiddenChars (const char *p);
 
 void		COM_WriteFile (const char *filename, const void *data, int len);
 qfilesize_t COM_OpenFile (const char *filename, int *handle, unsigned int *path_id);
-qfilesize_t COM_FOpenFile (const char *filename, FILE **file, unsigned int *path_id);
-qboolean	COM_FileExists (const char *filename, unsigned int *path_id);
+qfilesize_t COM_FOpenFile (const char *filename, FILE **file, unsigned int *path_id, filedeps_t *deps);
+qboolean	COM_FileExists (const char *filename, unsigned int *path_id, filedeps_t *deps);
 void		COM_CloseFile (int h);
 
-byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t *size);
+byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t *size, filedeps_t *deps);
 byte *COM_LoadFile (const char *path, unsigned int *path_id);
 
 // Opens the given path directly, ignoring search paths.

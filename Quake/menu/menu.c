@@ -4690,7 +4690,7 @@ static qboolean M_CheckCustomGfx (const char *custompath, const char *basepath, 
 	qfilesize_t	 length;
 	qboolean	 ret = false;
 
-	if (!COM_FileExists (custompath, &id_custom))
+	if (!COM_FileExists (custompath, &id_custom, NULL))
 		return false;
 
 	length = COM_OpenFile (basepath, &h, &id_base);

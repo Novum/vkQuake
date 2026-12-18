@@ -1925,7 +1925,7 @@ void R_NewMap (void)
 	VEC_CLEAR (r_pointfile);
 
 	if (developer.value || map_checks.value)
-		if (!cl.worldmodel->visdata && COM_FileExists (va ("maps/%s.pts", cl.mapname), NULL))
+		if (!cl.worldmodel->visdata && COM_FileExists (va ("maps/%s.pts", cl.mapname), NULL, NULL))
 			Cbuf_AddText ("pointfile leak\n");
 
 	GL_UpdateDescriptorSets ();

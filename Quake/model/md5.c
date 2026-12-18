@@ -508,7 +508,7 @@ static unsigned int MD5_HackyModelFlags (const char *name)
 	COM_AddExtension (oldmodel, ".mdl", sizeof (oldmodel));
 
 	qfilesize_t size;
-	f = (mdl_t *)COM_LoadFileWithSize (oldmodel, NULL, &size);
+	f = (mdl_t *)COM_LoadFileWithSize (oldmodel, NULL, &size, NULL);
 	if (f)
 	{
 		if (size >= (qfilesize_t)sizeof (*f) && LittleLong (f->ident) == IDPOLYHEADER && LittleLong (f->version) == ALIAS_VERSION)

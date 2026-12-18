@@ -305,6 +305,7 @@ static sfx_t *S_FindName (const char *name)
 	}
 
 	sfx = &known_sfx[i];
+	sfx->cache = NULL; // a recycled slot no longer owns its old sample
 	q_strlcpy (sfx->name, name, sizeof (sfx->name));
 
 	num_sfx++;
@@ -1040,18 +1041,29 @@ unlock_mutex:
 	SDL_UnlockMutex (snd_mutex);
 }
 
+static qboolean S_CanKeepSound (const sfx_t *sfx)
+{
+	const sfxcache_t *cache = sfx->cache;
+	if (!cache || !cache->packed || !shm)
+		return false;
+	if (cache->speed != shm->speed || cache->force8bit != !!loadas8bit.value)
+		return false;
+	return COM_FileIsPacked (va ("sound/%s", sfx->name));
+}
+
 /*
 ===============================================================================
 S_ClearAll
 ===============================================================================
 */
-void S_ClearAll (void)
+void S_ClearAll (qboolean keep_packed)
 {
 	SDL_LockMutex (snd_mutex);
 
 	for (int i = 0; i < num_sfx; ++i)
 	{
-		SAFE_FREE (known_sfx[i].cache);
+		if (!keep_packed || !S_CanKeepSound (&known_sfx[i]))
+			SAFE_FREE (known_sfx[i].cache);
 	}
 
 	SDL_UnlockMutex (snd_mutex);

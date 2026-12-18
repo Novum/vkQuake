@@ -3069,9 +3069,9 @@ static void PF_fopen (void)
 	switch (fmode)
 	{
 	case 0: // read
-		filesize = COM_FOpenFile (fname, &file, NULL);
+		filesize = COM_FOpenFile (fname, &file, NULL, NULL);
 		if (!file && fallback)
-			filesize = COM_FOpenFile (fallback, &file, NULL);
+			filesize = COM_FOpenFile (fallback, &file, NULL, NULL);
 		break;
 	case 1: // append
 		q_snprintf (name, sizeof (name), "%s/%s", com_gamedir, fname);
@@ -3241,7 +3241,7 @@ static void PF_whichpack (void)
 {
 	const char	*fname = G_STRING (OFS_PARM0); // uses native paths, as this isn't actually reading anything.
 	unsigned int path_id;
-	if (COM_FileExists (fname, &path_id))
+	if (COM_FileExists (fname, &path_id, NULL))
 	{
 		// FIXME: quakespasm reports which gamedir the file is in, but paks are hidden.
 		// I'm too lazy to rewrite COM_FindFile, so I'm just going to hack something small to get the gamedir, just not the paks

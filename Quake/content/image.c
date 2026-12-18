@@ -170,7 +170,7 @@ qboolean Image_IsSupportedExtension (const char *ext)
 	return false;
 }
 
-byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id)
+byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id, filedeps_t *deps)
 {
 	// 1. Search 'name' image by supported_image_formats, keeping only the best, as:
 	// a) The highest path_id wins,
@@ -185,7 +185,7 @@ byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat
 	{
 		q_snprintf (loadfilename, sizeof (loadfilename), "%s.%s", name, supported_image_formats[image_kind_index].file_extension);
 
-		if (COM_FileExists (loadfilename, &path_id))
+		if (COM_FileExists (loadfilename, &path_id, deps))
 		{
 			if ((int)path_id > best_path_id)
 			{

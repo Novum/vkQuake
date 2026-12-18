@@ -26,7 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // image.h -- image reading / writing
 enum srcformat;
 
-byte	*Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id);
+byte	*Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, unsigned int min_path_id, filedeps_t *deps);
 qboolean Image_IsSupportedExtension (const char *ext);
 void	 Image_GetLMPSize (const char *name, int *width, int *height);
 

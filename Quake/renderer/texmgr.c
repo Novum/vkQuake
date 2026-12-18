@@ -49,8 +49,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma warning(pop)
 #endif
 
-static cvar_t gl_max_size = {"gl_max_size", "0", CVAR_NONE};
-static cvar_t gl_picmip = {"gl_picmip", "0", CVAR_NONE};
+cvar_t gl_max_size = {"gl_max_size", "0", CVAR_NONE};
+cvar_t gl_picmip = {"gl_picmip", "0", CVAR_NONE};
 
 extern cvar_t vid_filter;
 extern cvar_t vid_anisotropic;
@@ -616,7 +616,7 @@ void TexMgr_LoadPalette (void)
 	int	  i;
 	FILE *f;
 
-	COM_FOpenFile ("gfx/palette.lmp", &f, NULL);
+	COM_FOpenFile ("gfx/palette.lmp", &f, NULL, NULL);
 	if (!f)
 		Sys_Error ("Couldn't load gfx/palette.lmp");
 
@@ -1572,7 +1572,7 @@ void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants)
 	{
 		// lump inside file
 		FILE *f;
-		COM_FOpenFile (glt->source_file, &f, NULL);
+		COM_FOpenFile (glt->source_file, &f, NULL, NULL);
 		if (!f)
 			goto invalid;
 		Sys_fseek (f, glt->source_offset, SEEK_CUR);
@@ -1594,7 +1594,7 @@ void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants)
 	else if (glt->source_file[0] && !glt->source_offset)
 	{
 		allocated = data =
-			Image_LoadImage (glt->source_file, (int *)&glt->source_width, (int *)&glt->source_height, &glt->source_format, glt->path_id); // simple file
+			Image_LoadImage (glt->source_file, (int *)&glt->source_width, (int *)&glt->source_height, &glt->source_format, glt->path_id, NULL); // simple file
 	}
 	else if (!glt->source_file[0] && glt->source_offset)
 	{

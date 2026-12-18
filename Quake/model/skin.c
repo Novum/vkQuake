@@ -50,7 +50,7 @@ gltexture_t *Mod_LoadFullbrightTexture (qmodel_t *mod, aliashdr_t *surf, const c
 	// unsupported format by default
 	enum srcformat fb_fmt = SRC_INDEXED;
 
-	void *fb_data = Image_LoadImage (texname_copy, (int *)&fb_width, (int *)&fb_height, &fb_fmt, mod->path_id);
+	void *fb_data = Image_LoadImage (texname_copy, (int *)&fb_width, (int *)&fb_height, &fb_fmt, mod->path_id, NULL);
 
 	// fb texture found:
 	if (fb_data)
@@ -137,17 +137,17 @@ static void Mod_LoadMDXSkinTask (int i, load_skin_MDX_task_args_t *args)
 
 	enum srcformat fmt = SRC_RGBA;
 
-	data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
+	data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id, NULL);
 
 	if (!data)
 	{
 		q_snprintf (texname, sizeof (texname), "progs/%s", basic_texname);
-		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
+		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id, NULL);
 	}
 	if (!data)
 	{
 		q_snprintf (texname, sizeof (texname), "textures/%s", basic_texname);
-		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id);
+		data = Image_LoadImage (texname, (int *)&fwidth, (int *)&fheight, &fmt, mod->path_id, NULL);
 	}
 
 	if (data) // load external image

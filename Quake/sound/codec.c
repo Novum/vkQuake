@@ -297,7 +297,7 @@ snd_stream_t *S_CodecUtilOpen (const char *filename, snd_codec_t *codec, qboolea
 	qfilesize_t	  length;
 
 	/* Try to open the file */
-	length = COM_FOpenFile (filename, &handle, NULL);
+	length = COM_FOpenFile (filename, &handle, NULL, NULL);
 
 	pak = file_from_pak;
 	if (length == -1)

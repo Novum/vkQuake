@@ -35,12 +35,13 @@ typedef struct
 /* !!! if this is changed, it must be changed in asm_i386.h too !!! */
 typedef struct
 {
-	int	 length;
-	int	 loopstart;
-	int	 speed;
-	int	 width;
-	int	 stereo;
-	byte data[1]; /* variable sized	*/
+	int		 length;
+	int		 loopstart;
+	int		 speed;
+	int		 width;
+	int		 stereo;
+	qboolean packed, force8bit;
+	byte	 data[1]; /* variable sized	*/
 } sfxcache_t;
 
 typedef struct sfx_s
@@ -99,7 +100,7 @@ void S_StopAllSounds (qboolean clear, qboolean keep_statics);
 void S_ClearBuffer (void);
 void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up);
 void S_ExtraUpdate (void);
-void S_ClearAll (void);
+void S_ClearAll (qboolean keep_packed);
 
 void S_BlockSound (void);
 void S_UnblockSound (void);

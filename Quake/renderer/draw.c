@@ -375,7 +375,7 @@ qpic_t *Draw_TryCachePic (const char *path, unsigned int texflags, int picflags)
 	char npath[MAX_QPATH];
 	COM_StripExtension (path, npath, sizeof (npath));
 
-	pic_data = Image_LoadImage (npath, (int *)&pic_width, (int *)&pic_height, &pic_fmt, 0);
+	pic_data = Image_LoadImage (npath, (int *)&pic_width, (int *)&pic_height, &pic_fmt, 0, NULL);
 
 	if (!pic_data)
 	{

@@ -374,7 +374,7 @@ void R_ReadPointFile_f (void)
 	q_snprintf (name, sizeof (name), "maps/%s.pts", cl.mapname);
 	leakmode = Cmd_Argc () >= 2 && !strcmp (Cmd_Argv (1), "leak");
 
-	COM_FOpenFile (name, &f, NULL);
+	COM_FOpenFile (name, &f, NULL, NULL);
 	if (!f)
 	{
 		Con_Printf ("couldn't open %s\n", name);

@@ -171,7 +171,7 @@ int CFG_OpenConfig (const char *cfg_name)
 	}
 	else
 	{
-		length = COM_FOpenFile (cfg_name, &f, NULL);
+		length = COM_FOpenFile (cfg_name, &f, NULL, NULL);
 		pak = file_from_pak;
 		if (length == -1)
 			return -1;
