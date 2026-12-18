@@ -1690,6 +1690,20 @@ void SV_Pext_f (void)
 	}
 }
 
+// Only parm1 through parm16 are contiguous in the QuakeC ABI.
+// Mods can define additional spawn parameters anywhere in the globals.
+static void SV_ReadSpawnParms (client_t *client)
+{
+	int i;
+	for (i = 0; i < NUM_BASIC_SPAWN_PARMS; ++i)
+		client->spawn_parms[i] = (&pr_global_struct->parm1)[i];
+	for (; i < NUM_TOTAL_SPAWN_PARMS; ++i)
+	{
+		const ddef_t *g = ED_FindGlobal (va ("parm%i", i + 1));
+		client->spawn_parms[i] = g ? qcvm->globals[g->ofs] : 0;
+	}
+}
+
 /*
 ================
 SV_ConnectClient
@@ -1704,7 +1718,6 @@ void SV_ConnectClient (int clientnum)
 	client_t		 *client;
 	int				  edictnum;
 	struct qsocket_s *netconnection;
-	int				  i;
 	float			  spawn_parms[NUM_TOTAL_SPAWN_PARMS];
 
 	client = svs.clients + clientnum;
@@ -1748,8 +1761,7 @@ void SV_ConnectClient (int clientnum)
 	{
 		// call the progs to get default spawn parms for the new client
 		PR_ExecuteProgram (pr_global_struct->SetNewParms);
-		for (i = 0; i < NUM_TOTAL_SPAWN_PARMS; i++)
-			client->spawn_parms[i] = (&pr_global_struct->parm1)[i];
+		SV_ReadSpawnParms (client);
 	}
 
 	SV_SendServerinfo (client);
@@ -3169,7 +3181,7 @@ transition to another level
 */
 void SV_SaveSpawnparms (void)
 {
-	int i, j;
+	int i;
 
 	svs.serverflags = pr_global_struct->serverflags;
 
@@ -3181,13 +3193,7 @@ void SV_SaveSpawnparms (void)
 		// call the progs to get default spawn parms for the new client
 		pr_global_struct->self = EDICT_TO_PROG (host_client->edict);
 		PR_ExecuteProgram (pr_global_struct->SetChangeParms);
-		for (j = 0; j < NUM_BASIC_SPAWN_PARMS; j++)
-			host_client->spawn_parms[j] = (&pr_global_struct->parm1)[j];
-		for (; j < NUM_TOTAL_SPAWN_PARMS; j++)
-		{
-			ddef_t *g = ED_FindGlobal (va ("parm%i", j + 1));
-			host_client->spawn_parms[j] = g ? qcvm->globals[g->ofs] : 0;
-		}
+		SV_ReadSpawnParms (host_client);
 	}
 }
 
