@@ -841,6 +841,17 @@ void Host_ClearMemory (qboolean reuse_assets)
 //
 //==============================================================================
 
+// The local client can exchange prespawn messages while paused. "spawn"
+// unpauses physics, so it and "begin" each need a real simulation tick.
+static qboolean Host_LocalSignon (double accumtime)
+{
+	if (!sv.active || !sv.loadgame || svs.maxclients != 1 || listening || cls.state != ca_connected || cls.signon >= SIGNONS)
+		return false;
+	if (cls.signon < 2)
+		return sv.paused && (cl.sendprespawn || cls.message.cursize || svs.clients[0].sendsignon);
+	return host_netinterval > 0 && accumtime >= host_netinterval && cls.message.cursize;
+}
+
 /*
 ===================
 Host_FilterTime
@@ -848,7 +859,7 @@ Host_FilterTime
 Returns false if the time is too short to run a frame
 ===================
 */
-qboolean Host_FilterTime (float time)
+static qboolean Host_FilterTime (float time, double accumtime)
 {
 	float maxfps; // johnfitz
 	float min_frame_time;
@@ -857,7 +868,7 @@ qboolean Host_FilterTime (float time)
 	realtime += time;
 	delta_since_last_frame = realtime - oldrealtime;
 
-	if (host_maxfps.value)
+	if (host_maxfps.value && !Host_LocalSignon (accumtime))
 	{
 		// johnfitz -- max fps cvar
 		maxfps = CLAMP (10.0, host_maxfps.value, 1000.0);
@@ -1270,7 +1281,7 @@ static void _Host_Frame (double time)
 
 	// decide the simulation time
 	accumtime += host_netinterval ? CLAMP (0, time, 0.2) : 0; // for renderer/server isolation
-	if (!Host_FilterTime (time))
+	if (!Host_FilterTime (time, accumtime))
 		return; // don't run too fast, or packets will flood out
 
 	if (host_speeds.value)
@@ -1314,6 +1325,17 @@ static void _Host_Frame (double time)
 	CL_AccumulateCmd ();
 	M_UpdateMouse ();
 
+	// Pump one packet at a time. Retain at most the ticks needed for the
+	// two final replies, so a slow load never causes a burst of physics.
+	const qboolean local_signon = Host_LocalSignon (accumtime);
+	if (local_signon)
+	{
+		if (cls.signon < 2)
+			accumtime = host_netinterval + q_min (accumtime, 2 * host_netinterval);
+		else
+			accumtime = q_min (accumtime, (SIGNONS - cls.signon) * host_netinterval);
+	}
+
 	// Run the server+networking (client->server->client), at a different rate from everyt
 	while ((host_netinterval == 0) || (accumtime >= host_netinterval))
 	{
@@ -1354,7 +1376,7 @@ static void _Host_Frame (double time)
 		host_frametime = realframetime;
 		Cbuf_Waited ();
 
-		if (host_netinterval == 0 || isDedicated)
+		if (host_netinterval == 0 || isDedicated || local_signon)
 			break;
 	}
 
