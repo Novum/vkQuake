@@ -445,6 +445,8 @@ void Host_SwitchGame (const char *paths)
 		return;
 	}
 
+	if (scr_disabled_for_loading)
+		SCR_EndLoadingPlaque ();
 	Host_WaitForSaveThread ();
 
 	// Kill the server
@@ -1601,6 +1603,7 @@ void Host_Shutdown (void)
 		return;
 	}
 	isdown = true;
+	SCR_StopLoadingThread ();
 
 	// keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;

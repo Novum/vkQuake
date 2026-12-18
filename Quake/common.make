@@ -295,6 +295,7 @@ OBJS := \
 	renderer/passes.o \
 	renderer/pipeline.o \
 	renderer/render.o \
+	renderer/loading.o \
 	renderer/screen.o \
 	renderer/screenshot.o \
 	renderer/sky.o \

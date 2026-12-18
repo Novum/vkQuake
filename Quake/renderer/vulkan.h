@@ -906,6 +906,8 @@ void R_FreeBuffers (const int num_buffers, VkBuffer *buffers, vulkan_memory_t *m
 VkDescriptorSet R_AllocateDescriptorSet (vulkan_desc_set_layout_t *layout);
 void			R_FreeDescriptorSet (VkDescriptorSet desc_set, vulkan_desc_set_layout_t *layout);
 
+void R_DrawPostprocess (cb_context_t *cbx);
+
 void  R_InitStagingBuffers (void);
 void  R_SubmitStagingBuffers (void);
 byte *R_StagingAllocate (int size, int alignment, VkCommandBuffer *cb_context, VkBuffer *buffer, int *buffer_offset);

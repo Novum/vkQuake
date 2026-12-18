@@ -1650,6 +1650,8 @@ GL_DestroyRenderResources
 */
 static void GL_DestroyRenderResources (void)
 {
+	// Loading commands refer to these framebuffers and pipelines.
+	SCR_StopLoadingThread ();
 	render_resources_created = false;
 
 	GL_WaitForDeviceIdle ();
@@ -1940,6 +1942,27 @@ static void GL_RecordOITResolveContext (end_rendering_parms_t *parms, VkRect2D r
 	vkCmdDraw (cbx->cb, 3, 1, 0, 0);
 }
 
+void R_DrawPostprocess (cb_context_t *cbx)
+{
+	GL_Viewport (cbx, 0, 0, vid.width, vid.height, 0.0f, 1.0f);
+	const float					 contrast = CLAMP (1.0f, vid_contrast.value, 2.0f);
+	postprocess_push_constants_t postprocess = {vid_gamma.value, contrast, contrast, 0.0f};
+	if (vid_softcontrast.value && contrast > 1.0f)
+	{
+		// Keep the original gain up to the knee, then reach white with a slope of 1/4 before gamma.
+		const float q = 2.0f * sqrtf (contrast);
+		const float width = (contrast - 1.0f) / (q - 1.0f);
+		postprocess.knee = 1.0f - width;
+		postprocess.rolloff = (q - 1.0f) / (q * width);
+	}
+
+	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline);
+	vkCmdBindDescriptorSets (
+		cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline.layout.handle, 0, 1, &vulkan_globals.postprocess_descriptor_set, 0, NULL);
+	R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof (postprocess), &postprocess);
+	vkCmdDraw (cbx->cb, 3, 1, 0, 0);
+}
+
 static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 {
 	R_SubmitStagingBuffers ();
@@ -1959,30 +1982,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	qboolean		  swapchain_acquired = parms->swapchain && R_AcquireSwapchainImage (cb_index, vid_vsync.value, vid_maxframelatency.value, &frame);
 	if (frame_timing_enabled)
 		rs_gpuwaitaccum_us += (uint32_t)((Sys_DoubleTime () - display_wait_start) * 1000000.0);
-	if (swapchain_acquired == true)
-	{
-		cb_context_t *cbx = vulkan_globals.secondary_cb_contexts[SCBX_POST_PROCESS];
-
-		// Render post process
-		GL_Viewport (cbx, 0, 0, vid.width, vid.height, 0.0f, 1.0f);
-		const float					 contrast = CLAMP (1.0f, vid_contrast.value, 2.0f);
-		postprocess_push_constants_t postprocess = {vid_gamma.value, contrast, contrast, 0.0f};
-		if (vid_softcontrast.value && contrast > 1.0f)
-		{
-			// Keep the original gain up to the knee, then reach white with a slope of 1/4 before gamma.
-			const float q = 2.0f * sqrtf (contrast);
-			const float width = (contrast - 1.0f) / (q - 1.0f);
-			postprocess.knee = 1.0f - width;
-			postprocess.rolloff = (q - 1.0f) / (q * width);
-		}
-
-		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline);
-		vkCmdBindDescriptorSets (
-			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.postprocess_pipeline.layout.handle, 0, 1, &vulkan_globals.postprocess_descriptor_set, 0,
-			NULL);
-		R_PushConstants (cbx, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof (postprocess), &postprocess);
-		vkCmdDraw (cbx->cb, 3, 1, 0, 0);
-	}
+	if (swapchain_acquired)
+		R_DrawPostprocess (vulkan_globals.secondary_cb_contexts[SCBX_POST_PROCESS]);
 
 	GL_RecordOITResolveContext (parms, render_area);
 
@@ -2010,39 +2011,24 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 		timestamps_written[cb_index] = true;
 	}
 
+	for (int pcbx_index = 0; pcbx_index < PCBX_NUM; ++pcbx_index)
 	{
-		for (int pcbx_index = 0; pcbx_index < PCBX_NUM; ++pcbx_index)
-		{
-			R_EndDebugUtilsLabel (&vulkan_globals.primary_cb_contexts[pcbx_index]);
-			err = vkEndCommandBuffer (vulkan_globals.primary_cb_contexts[pcbx_index].cb);
-			if (err != VK_SUCCESS)
-				Sys_Error ("vkEndCommandBuffer failed with code %i", (int)err);
-		}
-
-		ZEROED_STRUCT (VkSubmitInfo, submit_info);
-		submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submit_info.commandBufferCount = submit_count;
-		submit_info.pCommandBuffers = submit_cbs;
-		submit_info.waitSemaphoreCount = swapchain_acquired ? 1 : 0;
-		submit_info.pWaitSemaphores = &frame.acquired;
-		submit_info.signalSemaphoreCount = swapchain_acquired ? 1 : 0;
-		submit_info.pSignalSemaphores = &frame.rendered;
-		VkPipelineStageFlags wait_dst_stage_mask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-		submit_info.pWaitDstStageMask = &wait_dst_stage_mask;
-
-		SDL_LockMutex (vulkan_globals.queue_mutex);
-		err = vkQueueSubmit (vulkan_globals.queue, 1, &submit_info, command_buffer_fences[cb_index]);
-		SDL_UnlockMutex (vulkan_globals.queue_mutex);
+		R_EndDebugUtilsLabel (&vulkan_globals.primary_cb_contexts[pcbx_index]);
+		err = vkEndCommandBuffer (vulkan_globals.primary_cb_contexts[pcbx_index].cb);
 		if (err != VK_SUCCESS)
-			Sys_Error ("vkQueueSubmit failed with code %i", (int)err);
+			Sys_Error ("vkEndCommandBuffer failed with code %i", (int)err);
 	}
+
+	err = R_SubmitFrame (&frame, submit_cbs, submit_count, command_buffer_fences[cb_index]);
+	if (err != VK_SUCCESS)
+		Sys_Error ("vkQueueSubmit failed with code %i", (int)err);
 
 	vulkan_globals.device_idle = false;
 
 	R_FinishScreenshot (&readback);
 
 	if (swapchain_acquired)
-		R_PresentSwapchainImage (&frame);
+		R_CheckSwapchainResult (R_PresentSwapchainImage (&frame));
 
 	frame_submitted[cb_index] = true;
 	current_cb_index = (current_cb_index + 1) % DOUBLE_BUFFERED;
@@ -2612,8 +2598,6 @@ void VID_Restart (qboolean set_mode)
 	}
 
 	scr_initialized = false;
-
-	GL_WaitForDeviceIdle ();
 	GL_DestroyRenderResources ();
 
 	//

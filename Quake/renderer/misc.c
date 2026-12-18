@@ -1397,6 +1397,7 @@ R_InitSamplers
 */
 void R_InitSamplers ()
 {
+	SCR_StopLoadingThread ();
 	GL_WaitForDeviceIdle ();
 	Sys_Printf ("Initializing samplers\n");
 

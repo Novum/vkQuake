@@ -147,11 +147,6 @@ int clearconsole;
 
 vrect_t scr_vrect;
 
-qboolean		scr_disabled_for_loading;
-qboolean		scr_drawloading;
-static qboolean scr_drawstartuploading = true;
-float			scr_disabled_time;
-
 qboolean	   in_update_screen;
 extern THREAD_LOCAL jmp_buf *screen_error;
 SDL_Mutex	  *draw_qcvm_mutex;
@@ -1250,64 +1245,6 @@ static void SCR_DrawSaving (cb_context_t *cbx)
 }
 
 /*
-=============
-SCR_DrawLoadingPic
-=============
-*/
-static void SCR_DrawLoadingPic (cb_context_t *cbx)
-{
-	qpic_t *pic;
-
-	GL_SetCanvas (cbx, CANVAS_MENU); // johnfitz
-
-	pic = Draw_CachePic ("gfx/loading.lmp");
-	Draw_Pic (cbx, (320 - pic->width) / 2, (240 - 48 - pic->height) / 2, pic, 1.0f, false); // johnfitz -- stretched menus
-}
-
-/*
-=============
-SCR_DrawStartupSplashPic
-=============
-*/
-static void SCR_DrawStartupSplashPic (cb_context_t *cbx)
-{
-	const float startup_logo_scale = 1.5f;
-	qpic_t	   *pic;
-	float		logo_size, source_size, logo_t;
-
-	GL_SetCanvas (cbx, CANVAS_MENU); // johnfitz
-
-	pic = Draw_CachePic ("gfx/qplaque.lmp");
-	source_size = pic->width;
-	logo_size = source_size * startup_logo_scale;
-	logo_t = (pic->height - source_size) / pic->height;
-	Draw_SubPic (cbx, (320 - logo_size) / 2, (240 - 48 - logo_size) / 2, logo_size, logo_size, pic, 0, logo_t, 1, source_size / pic->height, NULL, 1.0f);
-}
-
-/*
-=============
-SCR_DrawMenuLoading
-=============
-*/
-static void SCR_DrawMenuLoading (cb_context_t *cbx, qboolean startup)
-{
-	const float	   old_con_current = scr_con_current;
-	const qboolean old_con_forcedup = con_forcedup;
-
-	scr_con_current = glheight;
-	con_forcedup = true;
-	Draw_ConsoleBackground (cbx);
-	con_forcedup = old_con_forcedup;
-	scr_con_current = old_con_current;
-
-	// the startup splash is id1 artwork, mods get the "Loading" pic instead
-	if (startup && COM_GetGameNames (false)[0] == 0)
-		SCR_DrawStartupSplashPic (cbx);
-	else
-		SCR_DrawLoadingPic (cbx);
-}
-
-/*
 ==============
 SCR_DrawCrosshair -- johnfitz
 ==============
@@ -1339,7 +1276,7 @@ static void SCR_SetUpToDrawConsole (void)
 
 	Con_CheckResize ();
 
-	if (scr_drawloading || (scr_drawstartuploading && cls.state == ca_disconnected))
+	if (SCR_DrawsLoadingPlaque ())
 		return; // never a console with loading plaque
 
 	if (con_forcedup)
@@ -1397,61 +1334,6 @@ static void SCR_DrawConsole (cb_context_t *cbx)
 		if (key_dest == key_game || key_dest == key_message)
 			Con_DrawNotify (cbx); // only draw notify in game
 	}
-}
-
-//=============================================================================
-
-/*
-===============
-SCR_BeginLoadingPlaque
-
-================
-*/
-void SCR_BeginLoadingPlaque (void)
-{
-	S_StopAllSounds (true, false);
-
-	if (cls.state == ca_dedicated)
-		return;
-
-	// Draw a clean loading frame and freeze screen updates until loading finishes.
-	Con_ClearNotify ();
-	SCR_CenterPrintClear ();
-
-	// map/connect/load stop the demo loop before getting here, so this only stays set for the initial attract loads
-	if (cls.demonum == -1)
-		scr_drawstartuploading = false;
-
-	scr_drawloading = true;
-	SCR_UpdateScreen (false);
-	scr_drawloading = false;
-	scr_con_current = 0;
-
-	scr_disabled_for_loading = true;
-	scr_disabled_time = realtime;
-}
-
-/*
-===============
-SCR_EndStartupLoadingPlaque
-
-================
-*/
-void SCR_EndStartupLoadingPlaque (void)
-{
-	scr_drawstartuploading = false;
-}
-
-/*
-===============
-SCR_EndLoadingPlaque
-
-================
-*/
-void SCR_EndLoadingPlaque (void)
-{
-	scr_disabled_for_loading = false;
-	Con_ClearNotify ();
 }
 
 //=============================================================================
@@ -1616,9 +1498,9 @@ static void SCR_DrawGUI (void *unused)
 		Draw_FadeScreen (cbx);
 		SCR_DrawNotifyString (cbx);
 	}
-	else if (scr_drawloading || (scr_drawstartuploading && cls.state == ca_disconnected)) // loading
+	else if (SCR_DrawsLoadingPlaque ()) // loading
 	{
-		SCR_DrawMenuLoading (cbx, scr_drawstartuploading);
+		SCR_DrawLoadingPlaque (cbx);
 	}
 	else if (cl.intermission == 1 && key_dest == key_game) // end of level
 	{
@@ -1701,18 +1583,10 @@ void SCR_UpdateScreen (qboolean use_tasks)
 	in_update_screen = true;
 	use_tasks = use_tasks && (Tasks_NumWorkers () > 1) && r_tasks.value && r_gpulightmapupdate.value;
 
-	if (scr_disabled_for_loading)
+	if (SCR_IsScreenFrozen ())
 	{
-		if (realtime - scr_disabled_time > 60)
-		{
-			scr_disabled_for_loading = false;
-			Con_Printf ("load failed.\n");
-		}
-		else
-		{
-			in_update_screen = false;
-			return;
-		}
+		in_update_screen = false;
+		return;
 	}
 
 	if (vid.recalc_refdef)

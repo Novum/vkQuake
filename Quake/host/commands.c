@@ -1437,6 +1437,7 @@ static void Host_Loadgame_f (void)
 		return;
 	}
 
+	SCR_BeginSaveLoad ();
 	q_strlcpy (savename, Cmd_Argv (1), sizeof (savename));
 
 	// the file might still be being written
@@ -1511,6 +1512,7 @@ static void Host_Loadgame_f (void)
 				M_ToggleMenu_f ();
 			reuse_assets = false;
 			was_recording = false;
+			SCR_BeginSaveLoad ();
 
 			Mem_Free (start);
 			start = COM_LoadSaveFile (name);
@@ -1555,8 +1557,8 @@ static void Host_Loadgame_f (void)
 	// Always start a fresh server. The model and sound caches validate their
 	// own dependencies before retaining assets from the same level.
 	reuse_assets = reuse_assets && !strcmp (mapname, sv.name) && current_skill == old_skill;
-	SCR_BeginLoadingPlaque ();
-	CL_Disconnect_f ();
+	CL_Disconnect ();
+	Host_ShutdownServer (false);
 
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SpawnServer (mapname, reuse_assets);
@@ -1677,7 +1679,8 @@ static void Host_Loadgame_f (void)
 	if (cls.state != ca_dedicated)
 	{
 		CL_EstablishConnection ("local");
-		Host_Reconnect_f ();
+		if (key_dest == key_game)
+			IN_Activate ();
 	}
 	else
 		SCR_EndLoadingPlaque ();

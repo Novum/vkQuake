@@ -34,7 +34,13 @@ void SCR_UpdateZoom (void);
 void SCR_CenterPrintClear (void);
 void SCR_CenterPrint (const char *str);
 
-void SCR_BeginLoadingPlaque (void);
+void	 SCR_BeginLoadingPlaque (void);
+void	 SCR_BeginSaveLoad (void);
+void	 SCR_StopLoadingThread (void);
+qboolean SCR_IsScreenFrozen (void);
+qboolean SCR_DrawsLoadingPlaque (void);
+struct cb_context_s;
+void SCR_DrawLoadingPlaque (struct cb_context_s *cbx);
 void SCR_EndStartupLoadingPlaque (void);
 void SCR_EndLoadingPlaque (void);
 

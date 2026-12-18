@@ -29,6 +29,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <vulkan/vulkan_core.h>
 
+#define MAX_SWAP_CHAIN_IMAGES 8
+
 typedef struct
 {
 	uint32_t		   count;
@@ -46,6 +48,9 @@ void	 R_InitSwapchainFunctions (void);
 qboolean R_CreateSwapchain (VkPhysicalDevice physical_device, VkSurfaceKHR surface, float vsync, void *exclusive_monitor, swapchain_images_t *images);
 void	 R_DestroySwapchain (void);
 qboolean R_AcquireSwapchainImage (uint32_t frame_index, float vsync, float max_latency, swapchain_frame_t *frame);
-void	 R_PresentSwapchainImage (const swapchain_frame_t *frame);
+VkResult R_AcquireImage (VkSemaphore acquired, uint64_t timeout, swapchain_frame_t *frame);
+void	 R_CheckSwapchainResult (VkResult result);
+VkResult R_SubmitFrame (const swapchain_frame_t *frame, const VkCommandBuffer *commands, uint32_t count, VkFence fence);
+VkResult R_PresentSwapchainImage (const swapchain_frame_t *frame);
 
 #endif
