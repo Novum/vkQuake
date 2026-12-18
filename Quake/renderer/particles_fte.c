@@ -476,7 +476,7 @@ static int			 r_numtrailstates;
 
 static qboolean r_plooksdirty; // a particle effect was changed, reevaluate shared looks.
 
-static void FinishParticleType (part_type_t *ptype);
+static void FinishParticleType (part_type_t *ptype, char *missing_texture);
 
 static void	  R_ParticleDesc_Callback (struct cvar_s *var);
 static cvar_t r_bouncysparks = {"r_bouncysparks", "1"};
@@ -1146,24 +1146,20 @@ static int CheckAssosiation (const char *config, const char *name, int from)
 	return orig;
 }
 
-static void P_LoadTexture (part_type_t *ptype, qboolean warn)
+static void P_LoadTexture (part_type_t *ptype, qboolean warn, char *missing_texture)
 {
 	if (*ptype->texname)
 	{
-		byte *data = NULL;
-		char  filename[MAX_QPATH];
-		int	  fwidth = 0, fheight = 0;
 		char *texname = va ("%s%s%s", ptype->texname, ptype->looks.premul ? "_premul" : "", ptype->looks.nearest ? "_nearest" : "");
 
 		ptype->looks.texture = TexMgr_FindTexture (NULL, texname);
-		if (!ptype->looks.texture)
+		if (!ptype->looks.texture && (!missing_texture || strcmp (missing_texture, ptype->texname)))
 		{
+			char		   filename[MAX_QPATH];
+			int			   fwidth = 0, fheight = 0;
 			enum srcformat fmt = SRC_RGBA;
-			if (!data)
-			{
-				q_snprintf (filename, sizeof (filename), "textures/%s", ptype->texname);
-				data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, 0);
-			}
+			q_snprintf (filename, sizeof (filename), "textures/%s", ptype->texname);
+			byte *data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, 0);
 			if (!data)
 			{
 				q_snprintf (filename, sizeof (filename), "%s", ptype->texname);
@@ -1175,7 +1171,10 @@ static void P_LoadTexture (part_type_t *ptype, qboolean warn)
 				ptype->looks.texture = TexMgr_LoadImage (
 					NULL, texname, fwidth, fheight, fmt, data, filename, 0,
 					(ptype->looks.premul ? TEXPREF_PREMULTIPLY : 0) | (ptype->looks.nearest ? TEXPREF_NEAREST : 0) | TEXPREF_NOPICMIP | TEXPREF_ALPHA);
+				Mem_Free (data);
 			}
+			else if (missing_texture)
+				q_strlcpy (missing_texture, ptype->texname, MAX_QPATH);
 		}
 	}
 	else
@@ -1450,6 +1449,8 @@ void PScript_ParseParticleEffectFile (const char *config, qboolean part_parsewea
 	int			 pnum, assoc;
 	char		 line[512];
 	char		 part_parsenamespace[MAX_QPATH];
+	// Several effects in one script may request the same absent texture.
+	char		 missing_texture[MAX_QPATH] = "";
 
 	byte  *palrgba = (byte *)d_8to24table;
 	size_t offset = 0;
@@ -2585,7 +2586,7 @@ reparse:
 	if (!setalphadelta)
 		ptype->alphachange = (-ptype->alphachange / ptype->die) * ptype->alpha;
 
-	FinishParticleType (ptype);
+	FinishParticleType (ptype, missing_texture);
 
 	if (ptype->looks.type == PT_BEAM && !setbeamlen)
 		ptype->rotationstartmin = 1 / 128.0;
@@ -2707,7 +2708,7 @@ static void P_PartInfo_f (void)
 }
 #endif
 
-static void FinishParticleType (part_type_t *ptype)
+static void FinishParticleType (part_type_t *ptype, char *missing_texture)
 {
 	// if there is a chance that it moves
 	if (ptype->gravity || ptype->veladd || ptype->spawnvel || ptype->spawnvelvert || DotProduct (ptype->velwrand, ptype->velwrand) ||
@@ -2719,7 +2720,7 @@ static void FinishParticleType (part_type_t *ptype)
 	if (ptype->friction[0] || ptype->friction[1] || ptype->friction[2])
 		ptype->flags |= PT_FRICTION;
 
-	P_LoadTexture (ptype, true);
+	P_LoadTexture (ptype, true, missing_texture);
 	if (ptype->dl_decay[3] && !ptype->dl_time)
 		ptype->dl_time = ptype->dl_radius[0] / ptype->dl_decay[3];
 	if (ptype->looks.scalefactor > 1 && !ptype->looks.invscalefactor)
@@ -2801,7 +2802,7 @@ static void FinishEffectinfoParticleType (part_type_t *ptype, qboolean blooddeca
 			ptype->die = 15;
 	}
 	ptype->looks.minstretch = 0.5;
-	FinishParticleType (ptype);
+	FinishParticleType (ptype, NULL);
 }
 static void P_ImportEffectInfo (const char *config, char *line, qboolean part_parseweak)
 {
@@ -3522,7 +3523,7 @@ void PScript_ClearParticles (qboolean load)
 
 	if (load)
 		for (i = 0; i < numparticletypes; i++)
-			P_LoadTexture (&part_type[i], false);
+			P_LoadTexture (&part_type[i], false, NULL);
 
 	for (i = 0; i < numparticletypes; i++)
 	{

@@ -255,6 +255,9 @@ void R_ParseEntityDlights (void)
 	qboolean	   any_targets = false;
 
 	data = cl.worldmodel->entities;
+	if (!strstr (data, "dynamiclight"))
+		return;
+
 	while (num_entity_dlights < MAX_ENTITY_DLIGHTS)
 	{
 		data = COM_Parse (data);

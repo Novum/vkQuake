@@ -1622,12 +1622,6 @@ static void VID_GetRenderSize (int *width, int *height)
 	}
 }
 
-void GL_UpdateDescriptorSets (void)
-{
-	if (render_resources_created)
-		R_UpdateRenderTargetDescriptors (palette_octree_buffer, palette_buffer_view);
-}
-
 static void GL_CreateRenderResources (void)
 {
 	if (sv.active && cls.signon < 1) // server has loaded the map but client hasn't called R_NewMap yet - wait until next frame
@@ -1646,7 +1640,7 @@ static void GL_CreateRenderResources (void)
 
 	render_resources_created = true;
 
-	GL_UpdateDescriptorSets ();
+	R_UpdateRenderTargetDescriptors (palette_octree_buffer, palette_buffer_view);
 }
 
 /*
