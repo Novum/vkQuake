@@ -174,11 +174,11 @@ void *W_GetLumpName (const char *name, lumpinfo_t **out_info) // Spike: so calle
 W_OpenWadFile
 =================
 */
-static qboolean W_OpenWadFile (const char *filename, fshandle_t *fh)
+static qboolean W_OpenWadFile (const char *filename, fshandle_t *fh, filedeps_t *deps)
 {
 	FILE *f;
 
-	const qfilesize_t length = COM_FOpenFile (filename, &f, NULL);
+	const qfilesize_t length = COM_FOpenFileEx (filename, &f, NULL, deps);
 
 	if (length == -1)
 		return false;
@@ -279,7 +279,7 @@ static wad_t *W_AddWadFile (const char *name, fshandle_t *fh)
 W_LoadWadList
 =================
 */
-wad_t *W_LoadWadList (const char *names)
+wad_t *W_LoadWadList (const char *names, filedeps_t *deps)
 {
 	char	  *newnames = q_strdup (names);
 	char	  *name, *e;
@@ -297,14 +297,14 @@ wad_t *W_LoadWadList (const char *names)
 		COM_FileBase (name, filename, sizeof (filename));
 		COM_AddExtension (filename, ".wad", sizeof (filename));
 
-		if (!W_OpenWadFile (filename, &fh))
+		if (!W_OpenWadFile (filename, &fh, deps))
 		{
 			// try the "gfx" directory
 			memmove (filename + 4, filename, sizeof (filename) - 4);
 			memcpy (filename, "gfx/", 4);
 			filename[sizeof (filename) - 1] = 0;
 
-			if (!W_OpenWadFile (filename, &fh))
+			if (!W_OpenWadFile (filename, &fh, deps))
 			{
 				name = e;
 				continue;

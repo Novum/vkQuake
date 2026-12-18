@@ -72,17 +72,19 @@ typedef struct
 typedef struct skybox_s
 {
 	char		 name[1024]; // name of current skybox, or "" if no skybox
-	char		 name_worldspawn[1024];
 	gltexture_t *textures[6];
 	gltexture_t *cubemap;
 	float		 wind_dist;
 	float		 wind_yaw;
 	float		 wind_pitch;
 	float		 wind_period;
+	qboolean	 reload_wind;
 } skybox_t;
 
 static skybox_t	 skybox;
+static char		  worldspawn_sky[sizeof (skybox.name)]; // belongs to the level, not to a cached skybox
 static skybox_t *skybox_cache; // skyboxes loaded for the current map, to avoid reloading when a map switches between them
+static filedeps_t skybox_files;
 
 //==============================================================================
 //
@@ -468,39 +470,27 @@ void Sky_LoadSkyBox (const char *name)
 	{
 		if (strcmp (skybox_cache[i].name, skybox.name) == 0)
 		{
-			skybox_cache[i].wind_dist = skybox.wind_dist;
-			skybox_cache[i].wind_yaw = skybox.wind_yaw;
-			skybox_cache[i].wind_pitch = skybox.wind_pitch;
-			skybox_cache[i].wind_period = skybox.wind_period;
+			skybox_cache[i] = skybox;
 			break;
 		}
 	}
 
-	// the textures stay alive in the cache
-	for (i = 0; i < 6; i++)
-		skybox.textures[i] = NULL;
-	skybox.cubemap = NULL;
-	Skywind_Clear ();
-
-	// turn off skybox if sky is set to ""
-	if (name[0] == 0)
-	{
-		skybox.name[0] = 0;
+	// The textures stay alive in the cache.
+	memset (&skybox, 0, sizeof (skybox));
+	if (!name[0])
 		return;
-	}
 
 	// check if already loaded
 	for (i = 0; i < (int)VEC_SIZE (skybox_cache); i++)
 	{
 		if (strcmp (skybox_cache[i].name, name) == 0)
 		{
-			q_strlcpy (skybox.name, name, sizeof (skybox.name));
-			memcpy (skybox.textures, skybox_cache[i].textures, sizeof (skybox.textures));
-			skybox.cubemap = skybox_cache[i].cubemap;
-			skybox.wind_dist = skybox_cache[i].wind_dist;
-			skybox.wind_yaw = skybox_cache[i].wind_yaw;
-			skybox.wind_pitch = skybox_cache[i].wind_pitch;
-			skybox.wind_period = skybox_cache[i].wind_period;
+			skybox = skybox_cache[i];
+			if (skybox.reload_wind)
+			{
+				Skywind_Load_f ();
+				skybox.reload_wind = false;
+			}
 			return;
 		}
 	}
@@ -509,7 +499,7 @@ void Sky_LoadSkyBox (const char *name)
 	for (i = 0; i < 6; i++)
 	{
 		q_snprintf (filename[i], sizeof (filename[i]), "gfx/env/%s%s", name, suf[i]);
-		if ((data[i] = Image_LoadImage (filename[i], &width[i], &height[i], &fmt[i], 0)))
+		if ((data[i] = Image_LoadImageEx (filename[i], &width[i], &height[i], &fmt[i], 0, &skybox_files)))
 			nonefound = false;
 		if (!data[i] || (width[i] != height[i]) || (width[i] != width[0]) || (fmt[i] != SRC_RGBA))
 			cubemap = false;
@@ -564,19 +554,11 @@ To preserve dynamic skies in demos and savegames
 */
 const char *Sky_GetSkyCommand (qboolean always)
 {
-	qboolean need_sky = always || strcmp (skybox.name, skybox.name_worldspawn);
-	qboolean need_skyfog = always; // no safe way to record skyfog in demos; r_skyfog is user pref
+	if (always)
+		return va ("\nsky \"%s\"\nskyfog %g\n", skybox.name, skyfog);
 
-	if (need_sky || need_skyfog)
-	{
-		char sky[128];
-		char fog[128];
-		q_strlcpy (sky, va ("sky \"%s\"", skybox.name), sizeof (sky));
-		q_strlcpy (fog, va ("skyfog %g", skyfog), sizeof (fog));
-		return va ("\n%s%s%s\n", need_sky ? sky : "", need_sky && need_skyfog ? "\n" : "", need_skyfog ? fog : "");
-	}
-
-	return NULL;
+	// Demos only record sky changes. r_skyfog is a user preference.
+	return strcmp (skybox.name, worldspawn_sky) ? va ("\nsky \"%s\"\n", skybox.name) : NULL;
 }
 
 /*
@@ -586,14 +568,21 @@ Sky_ClearAll
 Called on map unload/game change to avoid keeping pointers to freed data
 =================
 */
-void Sky_ClearAll (void)
+void Sky_ClearAll (qboolean keep_brush)
 {
-	skybox.name[0] = 0;
+	memset (&skybox, 0, sizeof (skybox));
+	worldspawn_sky[0] = 0;
+	Cvar_SetQuick (&r_skyfog, r_skyfog.default_string);
 
-	for (int i = 0; i < 6; i++)
-		skybox.textures[i] = NULL;
-
-	skybox.cubemap = NULL;
+	// Keep only immutable texture data. Wind may have been changed by the
+	// outgoing game, so read its settings afresh when each sky is selected.
+	if (keep_brush && !COM_FileDepsChanged (&skybox_files))
+	{
+		for (size_t i = 0; i < VEC_SIZE (skybox_cache); ++i)
+			skybox_cache[i].reload_wind = true;
+		return;
+	}
+	COM_ClearFileDeps (&skybox_files);
 
 	// Free cached sky textures before model cleanup, including those loaded
 	// while cl.worldmodel was NULL and therefore have no model owner.
@@ -610,12 +599,12 @@ void Sky_ClearAll (void)
 
 	VEC_CLEAR (skybox_cache);
 
-	Skywind_Clear ();
-
-	solidskytexture = NULL;
-	alphaskytexture = NULL;
-	max_skytexture_index = -1;
-	Cvar_SetQuick (&r_skyfog, r_skyfog.default_string);
+	if (!keep_brush)
+	{
+		solidskytexture = NULL;
+		alphaskytexture = NULL;
+		max_skytexture_index = -1;
+	}
 }
 
 /*
@@ -675,7 +664,7 @@ void Sky_NewMap (void)
 #endif
 	}
 
-	q_strlcpy (skybox.name_worldspawn, skybox.name, sizeof (skybox.name_worldspawn));
+	q_strlcpy (worldspawn_sky, skybox.name, sizeof (worldspawn_sky));
 }
 
 /*

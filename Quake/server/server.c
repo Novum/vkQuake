@@ -3358,7 +3358,7 @@ SV_SpawnServer
 This is called at the start of each level
 ================
 */
-void SV_SpawnServer (const char *server)
+void SV_SpawnServer (const char *server, qboolean reuse_assets)
 {
 	static char dummy[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 	edict_t	   *ent;
@@ -3398,7 +3398,7 @@ void SV_SpawnServer (const char *server)
 	// set up the new server
 	//
 	// memset (&sv, 0, sizeof(sv));
-	Host_ClearMemory ();
+	Host_ClearMemory (reuse_assets);
 
 	q_strlcpy (sv.name, server, sizeof (sv.name));
 	if (developer.value || map_checks.value)

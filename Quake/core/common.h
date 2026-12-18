@@ -370,6 +370,21 @@ extern int				com_numbasedirs;
 extern char				com_gamedir[MAX_OSPATH];
 extern THREAD_LOCAL int file_from_pak; // global indicating that file came from a pak
 
+// A packed asset remains valid until a higher priority loose file appears.
+// Collect the paths checked by a group of related file lookups.
+typedef struct
+{
+	struct depdir_s *dirs;
+	qboolean		 loose;
+} filedeps_t;
+
+void		COM_ClearFileDeps (filedeps_t *deps);
+qboolean	COM_FileDepsChanged (const filedeps_t *deps);
+qboolean	COM_FileIsPacked (const char *filename);
+qboolean	COM_FileExistsEx (const char *filename, unsigned int *path_id, filedeps_t *deps);
+qfilesize_t COM_FOpenFileEx (const char *filename, FILE **file, unsigned int *path_id, filedeps_t *deps);
+byte	   *COM_LoadFileEx (const char *path, unsigned int *path_id, qfilesize_t *size, filedeps_t *deps);
+
 void COM_AddBaseDir (const char *dir);
 
 const char *COM_GetGameNames (qboolean full);

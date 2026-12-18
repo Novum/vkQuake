@@ -156,6 +156,8 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	sc->speed = info.rate;
 	sc->width = info.width;
 	sc->stereo = info.channels;
+	sc->packed = file_from_pak;
+	sc->force8bit = !!loadas8bit.value;
 
 	s->cache = sc;
 	ResampleSfx (s, sc->speed, sc->width, data + info.dataofs);

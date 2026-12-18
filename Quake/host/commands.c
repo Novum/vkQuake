@@ -650,7 +650,7 @@ static void Host_Map_f (void)
 			*p = '\0';
 	}
 	PR_SwitchQCVM (&sv.qcvm);
-	SV_SpawnServer (name);
+	SV_SpawnServer (name, false);
 	PR_SwitchQCVM (NULL);
 	if (!sv.active)
 	{
@@ -749,7 +749,7 @@ static void Host_Changelevel_f (void)
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
 	q_strlcpy (level, Cmd_Argv (1), sizeof (level));
-	SV_SpawnServer (level);
+	SV_SpawnServer (level, false);
 	PR_SwitchQCVM (NULL);
 	// also issue an error if spawn failed -- O.S.
 	if (!sv.active)
@@ -782,7 +782,7 @@ static void Host_Restart_f (void)
 
 	q_strlcpy (mapname, sv.name, sizeof (mapname)); // mapname gets cleared in spawnserver
 	PR_SwitchQCVM (&sv.qcvm);
-	SV_SpawnServer (mapname);
+	SV_SpawnServer (mapname, false);
 	PR_SwitchQCVM (NULL);
 	if (!sv.active)
 		Host_Error ("cannot restart map %s", mapname);
@@ -1328,6 +1328,24 @@ static void Send_Spawn_Info (client_t *c, qboolean loadgame)
 		SV_WriteClientdataToMessage (c, &c->message);
 }
 
+// Normal loads can keep the same assets as fastload, but still start a fresh server.
+static qboolean Host_CanReloadMap (const char *mapname, int old_skill, qboolean verbose)
+{
+	const char *reason;
+	if (!sv.active || cls.signon != SIGNONS || svs.maxclients != 1)
+		reason = "(first load, or is a client multiplayer game)";
+	else if (strcmp (mapname, sv.name) || current_skill != old_skill)
+		reason = va ("(%s skill %d vs %s skill %d)", mapname, current_skill, sv.name, old_skill);
+	else if (cl.intermission)
+		reason = "during an intermission";
+	else
+		return true;
+
+	if (verbose)
+		Con_Printf ("Can't fastload %s\n", reason);
+	return false;
+}
+
 /*
 ===============
 Host_Loadgame_f
@@ -1350,7 +1368,7 @@ static void Host_Loadgame_f (void)
 	float		spawn_parms[NUM_TOTAL_SPAWN_PARMS];
 	qboolean	was_recording = cls.demorecording;
 	int			old_skill = current_skill;
-	qboolean	fastload = !!strstr (Cmd_Argv (0), "fast") || autofastload.value;
+	qboolean	game_changed = false;
 
 	if (cmd_source != src_command)
 		return;
@@ -1367,6 +1385,7 @@ static void Host_Loadgame_f (void)
 		return;
 	}
 
+	const qboolean want_fastload = !!strstr (Cmd_Argv (0), "fast") || autofastload.value;
 	q_strlcpy (savename, Cmd_Argv (1), sizeof (savename));
 
 	// the file might still be being written
@@ -1439,7 +1458,7 @@ static void Host_Loadgame_f (void)
 			Cbuf_Execute ();
 			if (key_dest == key_menu)
 				M_ToggleMenu_f ();
-			fastload = false;
+			game_changed = true;
 			was_recording = false;
 
 			Mem_Free (start);
@@ -1482,22 +1501,8 @@ static void Host_Loadgame_f (void)
 	q_strlcpy (mapname, com_token, sizeof (mapname));
 	data = COM_ParseFloatNewline (data, &time);
 
-	if (fastload && (!sv.active || cls.signon != SIGNONS || svs.maxclients != 1))
-	{
-		Con_Printf ("Can't fastload (first load, or is a client multiplayer game)\n");
-		fastload = 0;
-	}
-	if (fastload && (strcmp (mapname, sv.name) || current_skill != old_skill))
-	{
-		Con_Printf ("Can't fastload (%s skill %d vs %s skill %d)\n", mapname, current_skill, sv.name, old_skill);
-		fastload = 0;
-	}
-	if (fastload && cl.intermission)
-	{
-		// we could if we reset cl.intermission and the music, but some mods still struggle
-		Con_Printf ("Can't fastload during an intermission\n");
-		fastload = 0;
-	}
+	const qboolean reuse_assets = !game_changed && Host_CanReloadMap (mapname, old_skill, want_fastload);
+	const qboolean fastload = want_fastload && reuse_assets;
 
 	if (!fastload)
 	{
@@ -1510,7 +1515,7 @@ static void Host_Loadgame_f (void)
 	PR_SwitchQCVM (&sv.qcvm);
 
 	if (!fastload)
-		SV_SpawnServer (mapname);
+		SV_SpawnServer (mapname, reuse_assets);
 
 	if (!sv.active)
 	{

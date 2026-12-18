@@ -49,8 +49,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #pragma warning(pop)
 #endif
 
-static cvar_t gl_max_size = {"gl_max_size", "0", CVAR_NONE};
-static cvar_t gl_picmip = {"gl_picmip", "0", CVAR_NONE};
+cvar_t gl_max_size = {"gl_max_size", "0", CVAR_NONE};
+cvar_t gl_picmip = {"gl_picmip", "0", CVAR_NONE};
 
 extern cvar_t vid_filter;
 extern cvar_t vid_anisotropic;

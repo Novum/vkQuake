@@ -28,6 +28,49 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 extern cvar_t external_ents;
 extern cvar_t external_vis;
 extern cvar_t wad_external_textures;
+extern cvar_t gl_picmip, gl_max_size, gl_fullbrights;
+
+// All BSPs in a level share lightmaps and draw buffers. Capture the
+// settings once and reject a set built with mixed settings.
+static const cvar_t *const brush_cvars[] = {&external_ents, &external_vis, &wad_external_textures, &r_novis, &gl_picmip, &gl_max_size, &gl_fullbrights};
+
+static struct
+{
+	// Texture tasks run concurrently. Each thread appends to its own list.
+	filedeps_t files[TASKS_MAX_WORKERS + 1];
+	float	   settings[countof (brush_cvars)];
+	qboolean   mixed_settings;
+} brush_inputs;
+
+static filedeps_t *Mod_BrushFiles (void)
+{
+	return &brush_inputs.files[Tasks_IsWorker () ? Tasks_GetWorkerIndex () : TASKS_MAX_WORKERS];
+}
+
+static qboolean Mod_BrushSettingsChanged (void)
+{
+	for (int i = 0; i < countof (brush_cvars); ++i)
+		if (brush_cvars[i]->value != brush_inputs.settings[i])
+			return true;
+	return false;
+}
+
+qboolean Mod_BrushInputsChanged (void)
+{
+	if (brush_inputs.mixed_settings || Mod_BrushSettingsChanged ())
+		return true;
+	for (int i = 0; i < countof (brush_inputs.files); ++i)
+		if (COM_FileDepsChanged (&brush_inputs.files[i]))
+			return true;
+	return false;
+}
+
+void Mod_ClearBrushDependencies (void)
+{
+	for (int i = 0; i < countof (brush_inputs.files); ++i)
+		COM_ClearFileDeps (&brush_inputs.files[i]);
+	brush_inputs.mixed_settings = false;
+}
 
 /*
 ===============================================================================
@@ -81,7 +124,7 @@ static wad_t *Mod_LoadWadFiles (qmodel_t *mod)
 
 		if (!strcmp ("wad", key))
 		{
-			return W_LoadWadList (value);
+			return W_LoadWadList (value, Mod_BrushFiles ());
 		}
 	}
 	return NULL;
@@ -256,6 +299,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 	byte *data = NULL;
 	bool  fbright;
 
+	filedeps_t		  *deps = Mod_BrushFiles ();
 	// Only filter out external textures for static models, not the level:
 	const unsigned int effective_min_path_id = (mod->is_worldmodel ? 0 : mod->path_id);
 
@@ -276,11 +320,11 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 		COM_StripExtension (mod->name + 5, mapname, sizeof (mapname));
 		q_snprintf (filename, sizeof (filename), "textures/%s/#%s", mapname, tx->name + 1); // this also replaces the '*' with a '#'
 		enum srcformat fmt = SRC_RGBA;
-		data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
+		data = Image_LoadImageEx (filename, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 		if (!data)
 		{
 			q_snprintf (filename, sizeof (filename), "textures/#%s", tx->name + 1);
-			data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
+			data = Image_LoadImageEx (filename, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 		}
 
 		// now load whatever we found
@@ -317,11 +361,11 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 		COM_StripExtension (mod->name + 5, mapname, sizeof (mapname));
 		q_snprintf (filename, sizeof (filename), "textures/%s/%s", mapname, tx->name);
 		enum srcformat fmt = SRC_RGBA;
-		data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
+		data = Image_LoadImageEx (filename, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 		if (!data)
 		{
 			q_snprintf (filename, sizeof (filename), "textures/%s", tx->name);
-			data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, effective_min_path_id);
+			data = Image_LoadImageEx (filename, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 		}
 
 		// now load whatever we found
@@ -334,11 +378,11 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 
 			// now try to load glow/luma image from the same place
 			q_snprintf (filename2, sizeof (filename2), "%s_glow", filename);
-			data = Image_LoadImage (filename2, &fwidth, &fheight, &fmt, effective_min_path_id);
+			data = Image_LoadImageEx (filename2, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 			if (!data)
 			{
 				q_snprintf (filename2, sizeof (filename2), "%s_luma", filename);
-				data = Image_LoadImage (filename2, &fwidth, &fheight, &fmt, effective_min_path_id);
+				data = Image_LoadImageEx (filename2, &fwidth, &fheight, &fmt, effective_min_path_id, deps);
 			}
 
 			if (data)
@@ -658,7 +702,7 @@ static void Mod_LoadLighting (qmodel_t *mod, byte *mod_base, lump_t *l)
 	COM_StripExtension (litfilename, litfilename, sizeof (litfilename));
 	q_strlcat (litfilename, ".lit", sizeof (litfilename));
 	qfilesize_t size;
-	data = COM_LoadFileWithSize (litfilename, &path_id, &size);
+	data = COM_LoadFileEx (litfilename, &path_id, &size, Mod_BrushFiles ());
 	if (data)
 	{
 		// use lit file only from the same gamedir as the map
@@ -789,13 +833,13 @@ static void Mod_LoadEntities (qmodel_t *mod, byte *mod_base, lump_t *l)
 
 	q_snprintf (entfilename, sizeof (entfilename), "%s@%04x.ent", basemapname, mod->entities_crc);
 	Con_DPrintf2 ("trying to load %s\n", entfilename);
-	ents = (char *)COM_LoadFile (entfilename, &path_id);
+	ents = (char *)COM_LoadFileEx (entfilename, &path_id, NULL, Mod_BrushFiles ());
 
 	if (!ents)
 	{
 		q_snprintf (entfilename, sizeof (entfilename), "%s.ent", basemapname);
 		Con_DPrintf2 ("trying to load %s\n", entfilename);
-		ents = (char *)COM_LoadFile (entfilename, &path_id);
+		ents = (char *)COM_LoadFileEx (entfilename, &path_id, NULL, Mod_BrushFiles ());
 		versioned = false;
 	}
 
@@ -2115,12 +2159,12 @@ static FILE *Mod_FindVisibilityExternal (qmodel_t *mod, const char *loadname)
 	size_t		 r;
 
 	q_snprintf (visfilename, sizeof (visfilename), "maps/%s.vis", loadname);
-	if (COM_FOpenFile (visfilename, &f, &path_id) < 0)
+	if (COM_FOpenFileEx (visfilename, &f, &path_id, Mod_BrushFiles ()) < 0)
 	{
 		Con_DPrintf ("%s not found, trying ", visfilename);
 		q_snprintf (visfilename, sizeof (visfilename), "%s.vis", COM_SkipPath (com_gamedir));
 		Con_DPrintf ("%s\n", visfilename);
-		if (COM_FOpenFile (visfilename, &f, &path_id) < 0)
+		if (COM_FOpenFileEx (visfilename, &f, &path_id, Mod_BrushFiles ()) < 0)
 		{
 			Con_DPrintf ("external vis not found\n");
 			return NULL;
@@ -2392,6 +2436,13 @@ void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer)
 
 	mod->type = mod_brush;
 	mod->is_worldmodel = (sv.modelname[0] && !q_strcasecmp (loadname, sv.name));
+	if (mod->is_worldmodel)
+	{
+		for (int i = 0; i < countof (brush_cvars); ++i)
+			brush_inputs.settings[i] = brush_cvars[i]->value;
+	}
+	else if (Mod_BrushSettingsChanged ())
+		brush_inputs.mixed_settings = true;
 
 	header = (dheader_t *)buffer;
 
@@ -2441,9 +2492,8 @@ void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer)
 
 	if (mod->bspversion == BSPVERSION && external_vis.value && mod->is_worldmodel)
 	{
-		FILE *fvis;
 		Con_DPrintf ("trying to open external vis file\n");
-		fvis = Mod_FindVisibilityExternal (mod, loadname);
+		FILE *fvis = Mod_FindVisibilityExternal (mod, loadname);
 		if (fvis)
 		{
 			mod->leafs = NULL;

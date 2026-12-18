@@ -414,52 +414,83 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		TexMgr_FreeTexturesForOwner (mod);
 }
 
-/*
-===================
-Mod_ClearAll
-===================
-*/
-void Mod_ClearAll (void)
+// A file from a mounted pack is immutable, but a higher priority loose
+// file may have appeared since we loaded it.
+static qboolean Mod_IsUnchanged (const qmodel_t *mod)
 {
-	int		  i;
-	qmodel_t *mod;
-	GL_DeleteBModelAccelerationStructures ();
-
-	for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
-	{
-		if (mod->type != mod_alias)
-		{
-			mod->needload = true;
-			Mod_FreeModelMemory (mod); // johnfitz
-		}
-	}
-
-	InvalidateTraceLineCache ();
+	return mod->packed && COM_FileIsPacked (mod->name);
 }
 
-/*
-===================
-Mod_ResetAll
-===================
-*/
-void Mod_ResetAll (void)
+static qboolean Mod_CanKeepBrushModels (void)
 {
-	int		  i;
-	qmodel_t *mod;
+	qmodel_t *world = cl.model_precache[1];
+	if (!world || world->type != mod_brush || !world->is_worldmodel || world->needload || strcmp (world->name, sv.modelname))
+		return false;
 
-	// ericw -- free alias model VBOs
-	GLMesh_DeleteAllMeshBuffers ();
-	GL_DeleteBModelAccelerationStructures ();
-
-	for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
+	for (int i = 0; i < mod_numknown; ++i)
 	{
-		if (!mod->needload) // otherwise Mod_ClearAll() did it already
-			Mod_FreeModelMemory (mod);
-
-		memset (mod, 0, sizeof (qmodel_t));
+		qmodel_t *mod = &mod_known[i];
+		if (mod->needload || mod->type != mod_brush || mod->name[0] == '*')
+			continue;
+		// Only the world may own inline models in the shared *N namespace.
+		if ((mod != world && mod->numsubmodels > 1) || !Mod_IsUnchanged (mod))
+			return false;
 	}
-	mod_numknown = 0;
+	return !Mod_BrushInputsChanged ();
+}
 
+static void Mod_ResetBrushModel (qmodel_t *model)
+{
+	if (model->surfvis)
+		memset (model->surfvis, 0, (model->numsurfaces + 31) / 8);
+	for (int chain = 0; chain < chain_num; ++chain)
+		R_ClearTextureChains (model, chain);
+	for (int i = 0; i < model->numsurfaces; ++i)
+	{
+		msurface_t *surf = &model->surfaces[i];
+		surf->visframe = surf->dlightframe = 0;
+		memset (surf->dlightbits, 0, sizeof (surf->dlightbits));
+		surf->cached_dlight = false;
+		memset (surf->cached_light, -1, sizeof (surf->cached_light));
+	}
+}
+
+// Map changes keep alias models. Reloading a save can also keep unchanged
+// brush models and sprites. A game change drops the entire model table.
+void Mod_ClearAll (mod_clear_t mode)
+{
+	const qboolean reuse_assets = mode == MOD_RELOAD_MAP;
+	const qboolean keep_brush = reuse_assets && Mod_CanKeepBrushModels ();
+	R_ClearBrushModels (keep_brush);
+	Sky_ClearAll (keep_brush);
+	if (!keep_brush)
+		Mod_ClearBrushDependencies ();
+	if (mode == MOD_CLEAR_GAME)
+		GLMesh_DeleteAllMeshBuffers ();
+
+	for (int i = 0; i < mod_numknown; ++i)
+	{
+		qmodel_t *mod = &mod_known[i];
+		if (mod->needload || (mod->type == mod_alias && mode != MOD_CLEAR_GAME))
+			continue;
+		if (keep_brush && mod->type == mod_brush)
+		{
+			if (mod->name[0] != '*')
+				Mod_ResetBrushModel (mod);
+			continue;
+		}
+		if (reuse_assets && mod->type == mod_sprite && Mod_IsUnchanged (mod))
+			continue;
+
+		Mod_FreeModelMemory (mod);
+		mod->needload = true;
+	}
+
+	if (mode == MOD_CLEAR_GAME)
+	{
+		memset (mod_known, 0, mod_numknown * sizeof (*mod_known));
+		mod_numknown = 0;
+	}
 	InvalidateTraceLineCache ();
 }
 
@@ -543,6 +574,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 
 	// 1. Load the original model buffer:
 	buf = COM_LoadFile (mod->name, &mod->path_id);
+	mod->packed = file_from_pak;
 
 	if (!buf)
 	{

@@ -1929,6 +1929,70 @@ static qfilesize_t COM_filelength (FILE *f)
 	return Sys_filelength (f);
 }
 
+// Group failed lookups by directory. An absent texture directory often
+// rules out thousands of possible overrides in a single filesystem query.
+struct depdir_s
+{
+	char  *name;
+	char **files;
+};
+
+static void COM_RecordFileLookup (filedeps_t *deps, const char *path, qboolean found)
+{
+	// Any loose input forces a reload. No need to track other overrides.
+	if (deps->loose)
+		return;
+	if (found)
+	{
+		COM_ClearFileDeps (deps);
+		deps->loose = true;
+		return;
+	}
+
+	char dir[MAX_OSPATH];
+	q_strlcpy (dir, path, COM_SkipPath (path) - path + 1);
+	size_t i;
+	for (i = 0; i < VEC_SIZE (deps->dirs); ++i)
+		if (!strcmp (dir, deps->dirs[i].name))
+			break;
+	if (i == VEC_SIZE (deps->dirs))
+	{
+		struct depdir_s entry = {.name = q_strdup (dir)};
+		VEC_PUSH (deps->dirs, entry);
+	}
+	VEC_PUSH (deps->dirs[i].files, q_strdup (path));
+}
+
+void COM_ClearFileDeps (filedeps_t *deps)
+{
+	for (size_t i = 0; i < VEC_SIZE (deps->dirs); ++i)
+	{
+		struct depdir_s *dir = &deps->dirs[i];
+		for (size_t j = 0; j < VEC_SIZE (dir->files); ++j)
+			Mem_Free (dir->files[j]);
+		VEC_FREE (dir->files);
+		Mem_Free (dir->name);
+	}
+	VEC_FREE (deps->dirs);
+	deps->loose = false;
+}
+
+qboolean COM_FileDepsChanged (const filedeps_t *deps)
+{
+	if (deps->loose)
+		return true;
+	for (size_t i = 0; i < VEC_SIZE (deps->dirs); ++i)
+	{
+		const struct depdir_s *dir = &deps->dirs[i];
+		if (*dir->name && !(Sys_FileType (dir->name) & FS_ENT_DIRECTORY))
+			continue;
+		for (size_t j = 0; j < VEC_SIZE (dir->files); ++j)
+			if (Sys_FileType (dir->files[j]) & FS_ENT_FILE)
+				return true;
+	}
+	return false;
+}
+
 /*
 ===========
 COM_FindFile
@@ -1939,7 +2003,7 @@ If neither of file or handle is set, this
 can be used for detecting a file's presence.
 ===========
 */
-static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file, unsigned int *path_id)
+static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file, unsigned int *path_id, filedeps_t *deps)
 {
 	searchpath_t *search;
 	char		  netpath[MAX_OSPATH];
@@ -2001,7 +2065,10 @@ static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file,
 			}
 
 			q_snprintf (netpath, sizeof (netpath), "%s/%s", search->filename, filename);
-			if (!(Sys_FileType (netpath) & FS_ENT_FILE))
+			const qboolean found = (Sys_FileType (netpath) & FS_ENT_FILE) != 0;
+			if (deps)
+				COM_RecordFileLookup (deps, netpath, found);
+			if (!found)
 				continue;
 
 			if (path_id)
@@ -2045,10 +2112,19 @@ COM_FileExists
 Returns whether the file is found in the quake filesystem.
 ===========
 */
+qboolean COM_FileExistsEx (const char *filename, unsigned int *path_id, filedeps_t *deps)
+{
+	return COM_FindFile (filename, NULL, NULL, path_id, deps) != -1;
+}
+
 qboolean COM_FileExists (const char *filename, unsigned int *path_id)
 {
-	qfilesize_t ret = COM_FindFile (filename, NULL, NULL, path_id);
-	return (ret == -1) ? false : true;
+	return COM_FileExistsEx (filename, path_id, NULL);
+}
+
+qboolean COM_FileIsPacked (const char *filename)
+{
+	return COM_FileExists (filename, NULL) && file_from_pak;
 }
 
 /*
@@ -2062,7 +2138,7 @@ it may actually be inside a pak file
 */
 qfilesize_t COM_OpenFile (const char *filename, int *handle, unsigned int *path_id)
 {
-	return COM_FindFile (filename, handle, NULL, path_id);
+	return COM_FindFile (filename, handle, NULL, path_id, NULL);
 }
 
 /*
@@ -2073,9 +2149,14 @@ If the requested file is inside a packfile, a new FILE * will be opened
 into the file.
 ===========
 */
+qfilesize_t COM_FOpenFileEx (const char *filename, FILE **file, unsigned int *path_id, filedeps_t *deps)
+{
+	return COM_FindFile (filename, NULL, file, path_id, deps);
+}
+
 qfilesize_t COM_FOpenFile (const char *filename, FILE **file, unsigned int *path_id)
 {
-	return COM_FindFile (filename, NULL, file, path_id);
+	return COM_FOpenFileEx (filename, file, path_id, NULL);
 }
 
 /*
@@ -2106,7 +2187,7 @@ COM_LoadFile
 Paths are relative to the game directory. The returned buffer has a trailing zero.
 ============
 */
-byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t *size)
+byte *COM_LoadFileEx (const char *path, unsigned int *path_id, qfilesize_t *size, filedeps_t *deps)
 {
 	int			h;
 	byte	   *buf;
@@ -2115,7 +2196,7 @@ byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t
 	buf = NULL; // quiet compiler warning
 
 	// look for it in the filesystem or pack files
-	len = COM_OpenFile (path, &h, path_id);
+	len = COM_FindFile (path, &h, NULL, path_id, deps);
 	if (size)
 		*size = len;
 	if (h == -1)
@@ -2132,6 +2213,11 @@ byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t
 	COM_CloseFile (h);
 
 	return buf;
+}
+
+byte *COM_LoadFileWithSize (const char *path, unsigned int *path_id, qfilesize_t *size)
+{
+	return COM_LoadFileEx (path, path_id, size, NULL);
 }
 
 byte *COM_LoadFile (const char *path, unsigned int *path_id)

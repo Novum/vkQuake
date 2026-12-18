@@ -40,6 +40,7 @@ typedef struct
 	int	 speed;
 	int	 width;
 	int	 stereo;
+	qboolean packed, force8bit;
 	byte data[1]; /* variable sized	*/
 } sfxcache_t;
 
@@ -99,7 +100,7 @@ void S_StopAllSounds (qboolean clear, qboolean keep_statics);
 void S_ClearBuffer (void);
 void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up);
 void S_ExtraUpdate (void);
-void S_ClearAll (void);
+void S_ClearAll (qboolean keep_packed);
 
 void S_BlockSound (void);
 void S_UnblockSound (void);
