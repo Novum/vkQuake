@@ -98,7 +98,7 @@ edict_t *ED_Alloc (void)
 
 	e = EDICT_NUM (qcvm->num_edicts++);
 
-	// vso - 'new' free edicts are not necessarily clean after a load/fastload
+	// vso - 'new' free edicts are not necessarily clean after a load
 	// so completly reset their state from scratch in this case
 	// force clean slate to prevent problems
 	memset (e, 0, qcvm->edict_size);
@@ -2270,7 +2270,6 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 	PR_PatchRereleaseBuiltins ();
 	PR_FindSupportedEffects ();
 
-	qcvm->progsstrings = qcvm->numknownstrings;
 	return true;
 }
 
@@ -2529,21 +2528,6 @@ int PR_AllocString (int size, char **ptr)
 	if (ptr)
 		*ptr = (char *)qcvm->knownstrings[i];
 	return -1 - i;
-}
-
-void PR_ClearEdictStrings ()
-{
-	for (int i = qcvm->progsstrings; i < qcvm->numknownstrings; ++i)
-		if (qcvm->knownstringsowned[i])
-		{
-			SAFE_FREE (qcvm->knownstrings[i]);
-			qcvm->knownstringsowned[i] = false;
-		}
-
-#ifndef _DEBUG
-	// do not reuse slots in debug builds to help catch stale references
-	qcvm->freeknownstrings = qcvm->progsstrings;
-#endif
 }
 
 //===========================================================================

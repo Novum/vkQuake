@@ -90,7 +90,6 @@ cvar_t coop = {"coop", "0", CVAR_NONE};				// 0 or 1
 cvar_t pausable = {"pausable", "1", CVAR_NONE};
 
 cvar_t autoload = {"autoload", "1", CVAR_ARCHIVE_GAME};
-cvar_t autofastload = {"autofastload", "0", CVAR_ARCHIVE_GAME};
 cvar_t sv_autosave = {"sv_autosave", "1", CVAR_ARCHIVE};
 cvar_t sv_autosave_interval = {"sv_autosave_interval", "30", CVAR_ARCHIVE};
 
@@ -405,7 +404,6 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&pausable);
 
 	Cvar_RegisterVariable (&autoload);
-	Cvar_RegisterVariable (&autofastload);
 	Cvar_RegisterVariable (&sv_autosave);
 	Cvar_RegisterVariable (&sv_autosave_interval);
 

@@ -668,7 +668,7 @@ CL_Resume_Record
 Keep recording demo after loading a savegame
 ====================
 */
-void CL_Resume_Record (qboolean recordsignons)
+void CL_Resume_Record (void)
 {
 	cls.demofile = Sys_fopen (name, "r+b");
 	if (!cls.demofile)
@@ -680,8 +680,6 @@ void CL_Resume_Record (qboolean recordsignons)
 	Sys_fseek (cls.demofile, -17, SEEK_END);
 	Con_Printf ("Demo recording resumed\n");
 	cls.demorecording = true;
-	if (recordsignons)
-		CL_Record_Signons ();
 }
 
 /*

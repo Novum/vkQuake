@@ -176,7 +176,6 @@ extern cvar_t scr_saveicon;
 extern cvar_t cl_confirmquit;
 extern cvar_t scr_style;
 extern cvar_t autoload;
-extern cvar_t autofastload;
 extern cvar_t r_rtshadows;
 extern cvar_t r_particles;
 extern cvar_t r_softparticles;
@@ -1816,7 +1815,6 @@ enum
 	GAME_OPT_CROSSHAIR_SIZE,
 	GAME_OPT_CROSSHAIR_COLOR,
 	GAME_OPT_CROSSHAIR_OPACITY,
-	GAME_OPT_FAST_LOADING,
 	GAME_OPT_AUTOLOAD,
 	GAME_OPT_AUTOSAVE,
 	GAME_OPT_SAVEICON,
@@ -1964,9 +1962,6 @@ static void M_GameOptions_AdjustSliders (int dir, qboolean mouse)
 		break;
 	case GAME_OPT_HUD_STYLE:
 		Cvar_SetValue ("scr_style", ((int)scr_style.value + 3 + dir) % 3);
-		break;
-	case GAME_OPT_FAST_LOADING: // use fast loading when possible
-		Cvar_SetValue ("autofastload", ((int)autofastload.value + 2 + dir) % 2);
 		break;
 	case GAME_OPT_AUTOLOAD: // load last save on death
 		Cvar_SetValue ("autoload", ((int)autoload.value + 2 + dir) % 2);
@@ -2198,11 +2193,6 @@ static void M_GameOptions_Draw (cb_context_t *cbx)
 		case GAME_OPT_CROSSHAIR_OPACITY:
 			M_Print (cbx, MENU_LABEL_X, y, "Crosshair Opacity");
 			M_DrawSlider (cbx, MENU_SLIDER_X, y, crosshair_alpha.value, va ("%.2f", crosshair_alpha.value));
-			break;
-
-		case GAME_OPT_FAST_LOADING:
-			M_Print (cbx, MENU_LABEL_X, y, "Fast loading");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, autofastload.value);
 			break;
 
 		case GAME_OPT_AUTOLOAD:

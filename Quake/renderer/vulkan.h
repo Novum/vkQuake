@@ -693,7 +693,6 @@ void		Fog_Update (float density, float red, float green, float blue, float time)
 void		Fog_ParseServerMessage (void);
 void		Fog_GetColor (float *c);
 float		Fog_GetDensity (void);
-void		Fog_ResetFade (void);
 const char *Fog_GetFogCommand (qboolean always);
 void		Fog_EnableGFog (cb_context_t *cbx);
 void		Fog_DisableGFog (cb_context_t *cbx);

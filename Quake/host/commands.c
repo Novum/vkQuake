@@ -27,7 +27,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 extern cvar_t pausable;
 extern cvar_t nomonsters;
 extern cvar_t autoload;
-extern cvar_t autofastload;
 extern cvar_t cl_topcolor;
 extern cvar_t cl_bottomcolor;
 
@@ -775,7 +774,7 @@ static void Host_Restart_f (void)
 
 	if (autoload.value && sv.lastsave[0] && q_strcasecmp (Cmd_Argv (1), "noload") && q_strcasecmp (Cmd_Argv (1), "force"))
 	{
-		Cbuf_AddText (va ("-use;-jump;-attack;%sload \"%s\"\n", autofastload.value > 0 ? "fast" : "", sv.lastsave));
+		Cbuf_AddText (va ("-use;-jump;-attack;load \"%s\"\n", sv.lastsave));
 		svs.changelevel_issued = false;
 		return;
 	}
@@ -1349,8 +1348,6 @@ static void Host_Loadgame_f (void)
 	int			version;
 	float		spawn_parms[NUM_TOTAL_SPAWN_PARMS];
 	qboolean	was_recording = cls.demorecording;
-	int			old_skill = current_skill;
-	qboolean	fastload = !!strstr (Cmd_Argv (0), "fast") || autofastload.value;
 
 	if (cmd_source != src_command)
 		return;
@@ -1439,7 +1436,6 @@ static void Host_Loadgame_f (void)
 			Cbuf_Execute ();
 			if (key_dest == key_menu)
 				M_ToggleMenu_f ();
-			fastload = false;
 			was_recording = false;
 
 			Mem_Free (start);
@@ -1482,35 +1478,11 @@ static void Host_Loadgame_f (void)
 	q_strlcpy (mapname, com_token, sizeof (mapname));
 	data = COM_ParseFloatNewline (data, &time);
 
-	if (fastload && (!sv.active || cls.signon != SIGNONS || svs.maxclients != 1))
-	{
-		Con_Printf ("Can't fastload (first load, or is a client multiplayer game)\n");
-		fastload = 0;
-	}
-	if (fastload && (strcmp (mapname, sv.name) || current_skill != old_skill))
-	{
-		Con_Printf ("Can't fastload (%s skill %d vs %s skill %d)\n", mapname, current_skill, sv.name, old_skill);
-		fastload = 0;
-	}
-	if (fastload && cl.intermission)
-	{
-		// we could if we reset cl.intermission and the music, but some mods still struggle
-		Con_Printf ("Can't fastload during an intermission\n");
-		fastload = 0;
-	}
-
-	if (!fastload)
-	{
-		SCR_BeginLoadingPlaque ();
-		CL_Disconnect_f ();
-	}
-	else if (cls.demorecording) // demo playback can't deal with backward timestamps, so record a map change
-		CL_Stop_f ();
+	SCR_BeginLoadingPlaque ();
+	CL_Disconnect_f ();
 
 	PR_SwitchQCVM (&sv.qcvm);
-
-	if (!fastload)
-		SV_SpawnServer (mapname);
+	SV_SpawnServer (mapname);
 
 	if (!sv.active)
 	{
@@ -1521,16 +1493,11 @@ static void Host_Loadgame_f (void)
 		Con_Printf ("Couldn't load map\n");
 		return;
 	}
-	if (!fastload)
-	{
-		sv.paused = true; // pause until all clients connect
-		sv.loadgame = true;
-	}
-	else
-		S_StopAllSounds (true, true); // do this before parsing the edicts, since that may take a while
+	sv.paused = true; // pause until all clients connect
+	sv.loadgame = true;
 
 	if (was_recording)
-		CL_Resume_Record (fastload);
+		CL_Resume_Record ();
 
 	// load the light styles
 	for (i = 0; i < MAX_LIGHTSTYLES; i++)
@@ -1538,9 +1505,6 @@ static void Host_Loadgame_f (void)
 		data = COM_ParseStringNewline (data);
 		sv.lightstyles[i] = (const char *)q_strdup (com_token);
 	}
-
-	if (fastload) // can be done for normal loads too, but keep the previous behavior
-		PR_ClearEdictStrings ();
 
 	// load the edicts out of the savegame file
 	entnum = -1; // -1 is the globals
@@ -1622,29 +1586,6 @@ static void Host_Loadgame_f (void)
 					if (idx >= 1 && idx <= NUM_TOTAL_SPAWN_PARMS)
 						spawn_parms[idx - 1] = atof (com_token);
 				}
-				else if (!strcmp (com_token, "fog") && fastload)
-				{
-					float d, r, g, b;
-					ext = COM_Parse (ext);
-					d = atof (com_token);
-					ext = COM_Parse (ext);
-					r = atof (com_token);
-					ext = COM_Parse (ext);
-					g = atof (com_token);
-					ext = COM_Parse (ext);
-					b = atof (com_token);
-					Fog_Update (d, r, g, b, 0.0f);
-				}
-				else if (!strcmp (com_token, "sky") && fastload)
-				{
-					ext = COM_Parse (ext);
-					Sky_LoadSkyBox (com_token);
-				}
-				else if (!strcmp (com_token, "skyfog") && fastload)
-				{
-					ext = COM_Parse (ext);
-					Sky_SetSkyfog (atof (com_token));
-				}
 				*end = '\n';
 				ext = end + 1;
 			}
@@ -1697,7 +1638,6 @@ static void Host_Loadgame_f (void)
 	}
 
 	qcvm->time = time;
-	memset (&sv.autosave, 0, sizeof (sv.autosave)); // fastload keeps sv, so drop times from after this point
 	sv.autosave.time = time;
 
 	// we finished the edicts loading, free the excess > entnum
@@ -1712,23 +1652,6 @@ static void Host_Loadgame_f (void)
 	// usage, so rebuild it now
 	ED_RebuildFreeList (true);
 
-	if (fastload)
-	{
-		sv.lastchecktime = 0.0;
-		// Reset weapon interpolation on the next view update, even if its frame is unchanged.
-		cl.viewent.model = NULL;
-		memset (cl_dlights, 0, sizeof (cl_dlights));
-		memset (cl_temp_entities, 0, sizeof (cl_temp_entities));
-		memset (cl_beams, 0, sizeof (cl_beams));
-		V_ResetBlend ();
-		Fog_ResetFade ();
-		R_ClearParticles ();
-		PScript_ClearParticles (false);
-		SCR_CenterPrintClear ();
-
-		Send_Spawn_Info (svs.clients, true);
-	}
-
 	Mem_Free (start);
 	start = NULL;
 
@@ -1737,7 +1660,7 @@ static void Host_Loadgame_f (void)
 
 	PR_SwitchQCVM (NULL);
 
-	if (cls.state != ca_dedicated && !fastload)
+	if (cls.state != ca_dedicated)
 	{
 		CL_EstablishConnection ("local");
 		Host_Reconnect_f ();
@@ -2913,7 +2836,7 @@ void Host_InitCommands (void)
 	Cmd_AddCommand ("kick", Host_Kick_f);
 	Cmd_AddCommand ("ping", Host_Ping_f);
 	Cmd_AddCommand ("load", Host_Loadgame_f);
-	Cmd_AddCommand ("fastload", Host_Loadgame_f);
+	Cmd_AddCommand ("fastload", Host_Loadgame_f); // compatibility alias for existing binds
 	Cmd_AddCommand ("save", Host_Savegame_f);
 	Cmd_AddCommand ("give", Host_Give_f);
 
