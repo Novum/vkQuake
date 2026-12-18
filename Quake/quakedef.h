@@ -441,6 +441,7 @@ void			   Host_Quit_f (void);
 void			   Host_ClientCommands (const char *fmt, ...) FUNC_PRINTF (1, 2);
 void			   Host_ShutdownServer (qboolean crash);
 void			   Host_WriteConfiguration (void);
+void			   Host_ClearLoad (void);
 void			   Host_WaitForSaveThread (void);
 void			   Host_ShutdownSave (void);
 qboolean		   Host_IsSaving (void);

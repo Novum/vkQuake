@@ -1398,6 +1398,14 @@ static void Host_LoadSaveExtension (const char *line, float *spawn_parms)
 	}
 }
 
+// Host_Error and Host_EndGame can unwind the load command at any point.
+static char *load_file;
+
+void Host_ClearLoad (void)
+{
+	SAFE_FREE (load_file);
+}
+
 /*
 ===============
 Host_Loadgame_f
@@ -1405,8 +1413,6 @@ Host_Loadgame_f
 */
 static void Host_Loadgame_f (void)
 {
-	static char *start;
-
 	char		name[MAX_OSPATH];
 	char		legacy_dir[MAX_OSPATH];
 	char		savename[MAX_OSPATH];
@@ -1451,41 +1457,30 @@ static void Host_Loadgame_f (void)
 
 	cls.demonum = -1; // stop demo loop in case this fails
 
-	// avoid leaking if the previous Host_Loadgame_f failed with a Host_Error
-	if (start != NULL)
-		Mem_Free (start);
-
 	q_snprintf (name, sizeof (name), "%s/%s", com_gamedir, savename);
 	COM_AddExtension (name, ".sav", sizeof (name));
-	start = COM_LoadSaveFile (name);
-	if (!start && COM_GetLegacySaveDir (legacy_dir, sizeof (legacy_dir)))
+	load_file = COM_LoadSaveFile (name);
+	if (!load_file && COM_GetLegacySaveDir (legacy_dir, sizeof (legacy_dir)))
 	{
 		q_snprintf (name, sizeof (name), "%s/%s", legacy_dir, savename);
 		COM_AddExtension (name, ".sav", sizeof (name));
-		start = COM_LoadSaveFile (name);
+		load_file = COM_LoadSaveFile (name);
 	}
-	if (!start)
+	if (!load_file)
 	{
-		SCR_EndLoadingPlaque ();
 		Con_Printf ("ERROR: couldn't open.\n");
-		return;
+		goto failed;
 	}
 
 	Con_Printf ("Loading game from %s...\n", name);
 
-	data = start;
-	data = COM_ParseIntNewline (data, &version);
+	data = COM_ParseIntNewline (load_file, &version);
 	if (version == SAVEGAME_VERSION_KEX)
 	{
 		char game[MAX_QPATH], paths[1024];
 		data = COM_ParseStringNewline (data);
 		if (COM_ModForbiddenChars (com_token) || strlen (com_token) >= sizeof (game))
-		{
-			Mem_Free (start);
-			start = NULL;
 			Host_Error ("Invalid game directory in KEX save");
-			return;
-		}
 		q_strlcpy (game, com_token, sizeof (game));
 		q_snprintf (paths, sizeof (paths), "%s%s%s", GAMENAME, q_strcasecmp (game, GAMENAME) ? ";" : "", q_strcasecmp (game, GAMENAME) ? game : "");
 		if (q_strcasecmp (paths, COM_GetGameNames (true)))
@@ -1497,15 +1492,10 @@ static void Host_Loadgame_f (void)
 			if ((!mod && q_strcasecmp (game, GAMENAME)) || !registered.value)
 			{
 				Con_Printf ("ERROR: cannot switch to mod \"%s\" for this save.\n", game);
-				Mem_Free (start);
-				start = NULL;
-				SCR_EndLoadingPlaque ();
-				return;
+				goto failed;
 			}
-			// Configuration scripts may load another save. Do not retain a parser
-			// pointer into the shared save buffer while executing them.
-			Mem_Free (start);
-			start = NULL;
+			// Configuration scripts may load another save during the switch.
+			Host_ClearLoad ();
 			Host_SwitchGame (paths);
 			Cbuf_Execute ();
 			if (key_dest == key_menu)
@@ -1514,32 +1504,21 @@ static void Host_Loadgame_f (void)
 			was_recording = false;
 			SCR_BeginSaveLoad ();
 
-			Mem_Free (start);
-			start = COM_LoadSaveFile (name);
-			if (!start)
+			load_file = COM_LoadSaveFile (name);
+			if (!load_file)
 			{
-				SCR_EndLoadingPlaque ();
 				Con_Printf ("ERROR: couldn't reopen %s.\n", name);
-				return;
+				goto failed;
 			}
-			data = COM_ParseIntNewline (start, &version);
+			data = COM_ParseIntNewline (load_file, &version);
 			data = COM_ParseStringNewline (data);
 			if (version != SAVEGAME_VERSION_KEX || strcmp (com_token, game))
-			{
-				Mem_Free (start);
-				start = NULL;
 				Host_Error ("Savegame changed while switching games");
-				return;
-			}
 		}
 	}
 	else if (version != SAVEGAME_VERSION)
-	{
-		Mem_Free (start);
-		start = NULL;
 		Host_Error ("Savegame is version %i, not %i or %i", version, SAVEGAME_VERSION, SAVEGAME_VERSION_KEX);
-		return;
-	}
+
 	data = COM_ParseStringNewline (data);
 	for (i = 0; i < NUM_BASIC_SPAWN_PARMS; i++)
 		data = COM_ParseFloatNewline (data, &spawn_parms[i]);
@@ -1566,11 +1545,8 @@ static void Host_Loadgame_f (void)
 	if (!sv.active)
 	{
 		PR_SwitchQCVM (NULL);
-		Mem_Free (start);
-		start = NULL;
-		SCR_EndLoadingPlaque ();
 		Con_Printf ("Couldn't load map\n");
-		return;
+		goto failed;
 	}
 	sv.paused = true; // pause until all clients connect
 	sv.loadgame = true;
@@ -1582,12 +1558,14 @@ static void Host_Loadgame_f (void)
 	for (i = 0; i < MAX_LIGHTSTYLES; i++)
 	{
 		data = COM_ParseStringNewline (data);
+		if (!*com_token)
+			Host_Error ("Missing light styles in savegame");
 		SV_SetLightstyle (i, com_token);
 	}
 
 	// load the edicts out of the savegame file
 	entnum = -1; // -1 is the globals
-	while (*data)
+	for (;;)
 	{
 		data = COM_SkipSpace (data);
 		if (data[0] == '/' && data[1] == '*' && (data[2] == '\r' || data[2] == '\n'))
@@ -1604,13 +1582,15 @@ static void Host_Loadgame_f (void)
 			continue;
 		}
 
-		data = COM_Parse (data);
-		if (!com_token[0])
-			break; // end of file
-		if (strcmp (com_token, "{"))
-		{
-			Host_Error ("First token isn't a brace");
-		}
+		// Only EOF ends the list. An empty or oversized token is an error.
+		stringview_t token;
+		data = COM_ParseToken (data, &token);
+		if (!data)
+			break;
+		if (token.len != 1 || token.data[0] != '{')
+			Host_Error ("Expected opening brace in savegame");
+		if (entnum >= qcvm->max_edicts)
+			Host_Error ("Too many edicts in savegame");
 
 		if (entnum == -1)
 		{ // parse the global vars
@@ -1668,8 +1648,7 @@ static void Host_Loadgame_f (void)
 	// usage, so rebuild it now
 	ED_RebuildFreeList (true);
 
-	Mem_Free (start);
-	start = NULL;
+	Host_ClearLoad ();
 
 	for (i = 0; i < NUM_TOTAL_SPAWN_PARMS; i++)
 		svs.clients->spawn_parms[i] = spawn_parms[i];
@@ -1687,6 +1666,11 @@ static void Host_Loadgame_f (void)
 
 	if (strlen (savename) < sizeof (sv.lastsave) - 1)
 		strcpy (sv.lastsave, savename);
+	return;
+
+failed:
+	Host_ClearLoad ();
+	SCR_EndLoadingPlaque ();
 }
 
 //============================================================================

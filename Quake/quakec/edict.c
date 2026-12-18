@@ -1342,10 +1342,10 @@ const char *ED_ParseGlobals (const char *data)
 	{
 		// parse key
 		data = COM_ParseEx (data, CPE_SAVE);
-		if (com_token[0] == '}')
-			break;
 		if (!data)
 			Host_Error ("ED_ParseEntity: EOF without closing brace");
+		if (com_token[0] == '}')
+			break;
 
 		q_strlcpy (keyname, com_token, sizeof (keyname));
 

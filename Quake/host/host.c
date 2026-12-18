@@ -182,6 +182,7 @@ static void Phys_Ticrate_f (cvar_t *var)
 static void Host_AbortLoad (void)
 {
 	com_filedeps = NULL;
+	Host_ClearLoad ();
 	SV_ClearPrecacheIndices ();
 	SCR_EndLoadingPlaque ();
 }
@@ -1603,6 +1604,7 @@ void Host_Shutdown (void)
 		return;
 	}
 	isdown = true;
+	Host_ClearLoad ();
 	SCR_StopLoadingThread ();
 
 	// keep Con_Printf from trying to update the screen
