@@ -28,11 +28,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 typedef struct qmodel_s	  qmodel_t;
 typedef struct aliashdr_s aliashdr_t;
 
-void	 Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
-void	 Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer);
-void	 Mod_LoadAliasModel (qmodel_t *mod, void *buffer);
-qboolean Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer);
-void	 Mod_LoadMD3Model (qmodel_t *mod, const void *buffer);
+void		Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
+void		Mod_FreeModelLists (qmodel_t *mod);
+const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer);
+void		Mod_LoadAliasModel (qmodel_t *mod, void *buffer);
+qboolean	Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer);
+void		Mod_LoadMD3Model (qmodel_t *mod, const void *buffer);
 
 qmodel_t *Mod_FindName (const char *name);
 byte	 *Mod_DecompressVis (const byte *in, int numvisleafs);

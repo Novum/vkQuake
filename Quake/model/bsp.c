@@ -1455,7 +1455,7 @@ static void Mod_LoadNodes (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
 		Mod_LoadNodes_S (mod, mod_base, l);
 }
 
-static void Mod_ProcessLeafs_S (qmodel_t *mod, byte *in, int filelen)
+static const char *Mod_ProcessLeafs_S (qmodel_t *mod, byte *in, int filelen)
 {
 	mleaf_t *out;
 	int		 i, j, count, p;
@@ -1463,13 +1463,10 @@ static void Mod_ProcessLeafs_S (qmodel_t *mod, byte *in, int filelen)
 	if (filelen % sizeof (dsleaf_t))
 		Sys_Error ("Mod_ProcessLeafs: funny lump size in %s", mod->name);
 	count = filelen / sizeof (dsleaf_t);
-	out = (mleaf_t *)Mem_Alloc (count * sizeof (*out));
-
-	// johnfitz
 	if (count > 32767)
-		Host_Error ("Mod_LoadLeafs: %i leafs exceeds limit of 32767.", count);
-	// johnfitz
+		return va ("Mod_LoadLeafs: %i leafs exceeds limit of 32767.", count);
 
+	out = (mleaf_t *)Mem_Alloc (count * sizeof (*out));
 	mod->leafs = out;
 	mod->numleafs = count;
 
@@ -1500,6 +1497,7 @@ static void Mod_ProcessLeafs_S (qmodel_t *mod, byte *in, int filelen)
 
 		// johnfitz -- removed code to mark surfaces as SURF_UNDERWATER
 	}
+	return NULL;
 }
 
 static void Mod_ProcessLeafs_L1 (qmodel_t *mod, byte *in, int filelen)
@@ -1593,7 +1591,7 @@ static void Mod_ProcessLeafs_L2 (qmodel_t *mod, byte *in, int filelen)
 Mod_LoadLeafs
 =================
 */
-static void Mod_LoadLeafs (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
+static const char *Mod_LoadLeafs (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
 {
 	void *in = (void *)(mod_base + l->fileofs);
 
@@ -1602,7 +1600,8 @@ static void Mod_LoadLeafs (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
 	else if (bsp2)
 		Mod_ProcessLeafs_L1 (mod, in, l->filelen);
 	else
-		Mod_ProcessLeafs_S (mod, in, l->filelen);
+		return Mod_ProcessLeafs_S (mod, in, l->filelen);
+	return NULL;
 }
 
 /*
@@ -1716,7 +1715,7 @@ static void Mod_CheckWaterVis (qmodel_t *mod)
 Mod_LoadClipnodes
 =================
 */
-static void Mod_LoadClipnodes (qmodel_t *mod, byte *mod_base, lump_t *l, qboolean bsp2)
+static const char *Mod_LoadClipnodes (qmodel_t *mod, byte *mod_base, lump_t *l, qboolean bsp2)
 {
 	byte *ins;
 	byte *inl;
@@ -1785,7 +1784,7 @@ static void Mod_LoadClipnodes (qmodel_t *mod, byte *mod_base, lump_t *l, qboolea
 
 			// johnfitz -- bounds check
 			if (out->planenum < 0 || out->planenum >= mod->numplanes)
-				Host_Error ("Mod_LoadClipnodes: planenum out of bounds");
+				return "Mod_LoadClipnodes: planenum out of bounds";
 			// johnfitz
 
 			out->children[0] = ReadLongUnaligned (inl + offsetof (dlclipnode_t, children[0]));
@@ -1801,7 +1800,7 @@ static void Mod_LoadClipnodes (qmodel_t *mod, byte *mod_base, lump_t *l, qboolea
 
 			// johnfitz -- bounds check
 			if (out->planenum < 0 || out->planenum >= mod->numplanes)
-				Host_Error ("Mod_LoadClipnodes: planenum out of bounds");
+				return "Mod_LoadClipnodes: planenum out of bounds";
 			// johnfitz
 
 			// johnfitz -- support clipnodes > 32k
@@ -1815,6 +1814,7 @@ static void Mod_LoadClipnodes (qmodel_t *mod, byte *mod_base, lump_t *l, qboolea
 			// johnfitz
 		}
 	}
+	return NULL;
 }
 
 /*
@@ -1861,57 +1861,27 @@ static void Mod_MakeHull0 (qmodel_t *mod)
 Mod_LoadMarksurfaces
 =================
 */
-static void Mod_LoadMarksurfaces (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
+static const char *Mod_LoadMarksurfaces (qmodel_t *mod, byte *mod_base, lump_t *l, int bsp2)
 {
-	int	 i, j, count;
-	int *out;
-	if (bsp2)
+	const int stride = bsp2 ? sizeof (int) : sizeof (short);
+	if (l->filelen % stride)
+		return "Mod_LoadMarksurfaces: funny lump size";
+
+	const int count = l->filelen / stride;
+	if (!bsp2 && count > 32767)
+		Con_DWarning ("%i marksurfaces exceeds standard limit of 32767.\n", count);
+
+	mod->marksurfaces = Mem_Alloc (count * sizeof (*mod->marksurfaces));
+	mod->nummarksurfaces = count;
+	const byte *in = mod_base + l->fileofs;
+	for (int i = 0; i < count; ++i, in += stride)
 	{
-		byte *in = mod_base + l->fileofs;
-
-		if (l->filelen % sizeof (unsigned int))
-			Host_Error ("Mod_LoadMarksurfaces: funny lump size in %s", mod->name);
-
-		count = l->filelen / sizeof (unsigned int);
-		out = (int *)Mem_Alloc (count * sizeof (*out));
-
-		mod->marksurfaces = out;
-		mod->nummarksurfaces = count;
-
-		for (i = 0; i < count; i++)
-		{
-			j = ReadLongUnaligned (in + (i * sizeof (int)));
-			if (j >= mod->numsurfaces)
-				Host_Error ("Mod_LoadMarksurfaces: bad surface number");
-			out[i] = j;
-		}
+		int surface = bsp2 ? ReadLongUnaligned (in) : (unsigned short)ReadShortUnaligned (in);
+		if (surface < 0 || surface >= mod->numsurfaces)
+			return "Mod_LoadMarksurfaces: bad surface number";
+		mod->marksurfaces[i] = surface;
 	}
-	else
-	{
-		byte *in = mod_base + l->fileofs;
-
-		if (l->filelen % sizeof (short))
-			Host_Error ("Mod_LoadMarksurfaces: funny lump size in %s", mod->name);
-
-		count = l->filelen / sizeof (short);
-		out = (int *)Mem_Alloc (count * sizeof (*out));
-
-		mod->marksurfaces = out;
-		mod->nummarksurfaces = count;
-
-		// johnfitz -- warn mappers about exceeding old limits
-		if (count > 32767)
-			Con_DWarning ("%i marksurfaces exceeds standard limit of 32767.\n", count);
-		// johnfitz
-
-		for (i = 0; i < count; i++)
-		{
-			j = (unsigned short)ReadShortUnaligned (in + (i * sizeof (short))); // johnfitz -- explicit cast as unsigned short
-			if (j >= mod->numsurfaces)
-				Sys_Error ("Mod_LoadMarksurfaces: bad surface number");
-			out[i] = j;
-		}
-	}
+	return NULL;
 }
 
 /*
@@ -2160,40 +2130,19 @@ static FILE *Mod_FindVisibilityExternal (qmodel_t *mod, const char *loadname)
 	return f;
 }
 
-static byte *Mod_LoadVisibilityExternal (FILE *f)
+static byte *Mod_ReadVisLump (FILE *f, int *size)
 {
-	int	  filelen;
-	byte *visdata;
-
-	filelen = 0;
-	if (fread (&filelen, 1, 4, f) != 4)
+	int len;
+	if (fread (&len, sizeof (len), 1, f) != 1)
 		return NULL;
-	filelen = LittleLong (filelen);
-	if (filelen <= 0)
+	*size = LittleLong (len);
+	if (*size <= 0)
 		return NULL;
-	Con_DPrintf ("...%d bytes visibility data\n", filelen);
-	visdata = (byte *)Mem_Alloc (filelen);
-	if (fread (visdata, filelen, 1, f) != 1)
-		return NULL;
-	return visdata;
-}
-
-static void Mod_LoadLeafsExternal (qmodel_t *mod, FILE *f)
-{
-	int	  filelen;
-	void *in;
-
-	filelen = 0;
-	if (fread (&filelen, 1, 4, f) != 4)
-		Sys_Error ("Invalid leaf");
-	filelen = LittleLong (filelen);
-	if (filelen <= 0)
-		return;
-	Con_DPrintf ("...%d bytes leaf data\n", filelen);
-	in = Mem_Alloc (filelen);
-	if (fread (in, filelen, 1, f) != 1)
-		return;
-	Mod_ProcessLeafs_S (mod, (byte *)in, filelen);
+	byte *data = Mem_Alloc (*size);
+	if (fread (data, *size, 1, f) == 1)
+		return data;
+	Mem_Free (data);
+	return NULL;
 }
 
 /*
@@ -2217,9 +2166,9 @@ static int Mod_TextureIndexForSurface (qmodel_t *model, msurface_t *surf)
 	return -1;
 }
 
-static void Mod_CalcSpecialsAndTextures (qmodel_t *model)
+static const char *Mod_CalcSpecialsAndTextures (qmodel_t *model, const qmodel_t *world)
 {
-	qboolean is_submodel = model->name[0] == '*';
+	const qboolean is_submodel = model != world;
 
 	model->used_specials = 0;
 
@@ -2230,19 +2179,15 @@ static void Mod_CalcSpecialsAndTextures (qmodel_t *model)
 		msurface_t *psurf = &model->surfaces[model->firstmodelsurface] + i;
 		model->used_specials |= (SURF_DRAWSKY | SURF_DRAWTURB | SURF_DRAWWATER | SURF_DRAWLAVA | SURF_DRAWSLIME | SURF_DRAWTELE) & psurf->flags;
 
-		if (is_submodel && psurf->texinfo->tex_idx >= 0)
+		const int index = psurf->texinfo->tex_idx;
+		if (!is_submodel || index < 0)
+			continue;
+		if (index >= world->numtextures)
 		{
-			if (psurf->texinfo->tex_idx < model->numtextures)
-			{
-				used_tex[psurf->texinfo->tex_idx] = true;
-			}
-			else
-			{
-				TEMP_FREE (used_tex);
-				// Can we incounter invalid indices tex_idx >= model->numtextures
-				Host_Error ("Mod_CalcSpecialsAndTextures: %s invalid tex_idx %i", model->name, (int)psurf->texinfo->tex_idx);
-			}
+			TEMP_FREE (used_tex);
+			return va ("Mod_CalcSpecialsAndTextures: %s invalid tex_idx %i", model->name, index);
 		}
+		used_tex[index] = true;
 	}
 
 	if (is_submodel)
@@ -2252,14 +2197,13 @@ static void Mod_CalcSpecialsAndTextures (qmodel_t *model)
 			if (used_tex[i])
 				++total;
 
-		texture_t **orig_textures = model->textures;
 		model->textures = (texture_t **)Mem_AllocNonZero (total * sizeof (*model->textures));
 		model->numtextures = total;
 
 		for (int i = 0; placed < total; i++)
 		{
 			if (used_tex[i])
-				model->textures[placed++] = orig_textures[i];
+				model->textures[placed++] = world->textures[i];
 		}
 	}
 
@@ -2301,6 +2245,7 @@ static void Mod_CalcSpecialsAndTextures (qmodel_t *model)
 	TEMP_FREE (tex_offsets);
 	TEMP_FREE (tex_counts);
 	TEMP_FREE (used_tex);
+	return NULL;
 }
 
 /*
@@ -2309,25 +2254,30 @@ Mod_SetupSubmodels
 set up the submodels (FIXME: this is confusing)
 =================
 */
-static void Mod_SetupSubmodels (qmodel_t *mod)
+static const char *Mod_SetupSubmodels (qmodel_t *world)
 {
-	texture_t **const orig_textures = mod->textures;
-	int const		  orig_numtextures = mod->numtextures;
-
-	int		  i, j;
-	float	  radius;
-	dmodel_t *bm;
-
-	// johnfitz -- okay, so that i stop getting confused every time i look at this loop, here's how it works:
-	// we're looping through the submodels starting at 0.  Submodel 0 is the main model, so we don't have to
-	// worry about clobbering data the first time through, since it's the same data.  At the end of the loop,
-	// we create a new copy of the data to use the next time through.
-	for (i = 0; i < mod->numsubmodels; i++)
+	for (int i = 0; i < world->numsubmodels; ++i)
 	{
-		bm = &mod->submodels[i];
+		qmodel_t *mod = world;
+		if (i)
+		{
+			// Inline models share the BSP, but own their texture lists and particles.
+			char name[12];
+			q_snprintf (name, sizeof (name), "*%i", i);
+			mod = Mod_FindName (name);
+			Mod_FreeModelLists (mod);
+			*mod = *world;
+			q_strlcpy (mod->name, name, sizeof (mod->name));
+			mod->textures = NULL;
+			mod->usedtextures = NULL;
+			mod->skytrimem = NULL;
+			mod->skytris = NULL;
+		}
+
+		const dmodel_t *bm = &mod->submodels[i];
 
 		mod->hulls[0].firstclipnode = bm->headnode[0];
-		for (j = 1; j < MAX_MAP_HULLS; j++)
+		for (int j = 1; j < MAX_MAP_HULLS; j++)
 		{
 			mod->hulls[j].firstclipnode = bm->headnode[j];
 			mod->hulls[j].lastclipnode = mod->numclipnodes - 1;
@@ -2340,7 +2290,7 @@ static void Mod_SetupSubmodels (qmodel_t *mod)
 		VectorCopy (bm->mins, mod->mins);
 
 		// johnfitz -- calculate rotate bounds and yaw bounds
-		radius = RadiusFromBounds (mod->mins, mod->maxs);
+		float radius = RadiusFromBounds (mod->mins, mod->maxs);
 		mod->rmaxs[0] = mod->rmaxs[1] = mod->rmaxs[2] = mod->ymaxs[0] = mod->ymaxs[1] = mod->ymaxs[2] = radius;
 		mod->rmins[0] = mod->rmins[1] = mod->rmins[2] = mod->ymins[0] = mod->ymins[1] = mod->ymins[2] = -radius;
 		// johnfitz
@@ -2360,23 +2310,11 @@ static void Mod_SetupSubmodels (qmodel_t *mod)
 
 		mod->numleafs = bm->visleafs;
 
-		mod->textures = orig_textures;
-		mod->numtextures = orig_numtextures;
-		Mod_CalcSpecialsAndTextures (mod);
-
-		if (i < mod->numsubmodels - 1)
-		{ // duplicate the basic information
-			char name[12];
-
-			q_snprintf (name, sizeof (name), "*%i", i + 1);
-			qmodel_t *submodel = Mod_FindName (name);
-			*submodel = *mod;
-			strcpy (submodel->name, name);
-			// Need to NULL this otherwise we double delete in PScript_ClearSurfaceParticles
-			submodel->skytrimem = NULL;
-			mod = submodel;
-		}
+		const char *error = Mod_CalcSpecialsAndTextures (mod, world);
+		if (error)
+			return error;
 	}
+	return NULL;
 }
 
 /*
@@ -2384,7 +2322,7 @@ static void Mod_SetupSubmodels (qmodel_t *mod)
 Mod_LoadBrushModel
 =================
 */
-void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer)
+const char *Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer)
 {
 	int		   i;
 	int		   bsp2;
@@ -2437,37 +2375,42 @@ void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer)
 	Mod_LoadPlanes (mod, mod_base, &header->lumps[LUMP_PLANES]);
 	Mod_LoadTexinfo (mod, mod_base, &header->lumps[LUMP_TEXINFO]);
 	Mod_LoadFaces (mod, mod_base, &header->lumps[LUMP_FACES], bsp2);
-	Mod_LoadMarksurfaces (mod, mod_base, &header->lumps[LUMP_MARKSURFACES], bsp2);
+	const char *error = Mod_LoadMarksurfaces (mod, mod_base, &header->lumps[LUMP_MARKSURFACES], bsp2);
+	if (error)
+		return error;
 
 	if (mod->bspversion == BSPVERSION && external_vis.value && mod->is_worldmodel)
 	{
-		FILE *fvis;
-		Con_DPrintf ("trying to open external vis file\n");
-		fvis = Mod_FindVisibilityExternal (mod, loadname);
+		FILE *fvis = Mod_FindVisibilityExternal (mod, loadname);
 		if (fvis)
 		{
-			mod->leafs = NULL;
-			mod->numleafs = 0;
-			Con_DPrintf ("found valid external .vis file for map\n");
-			mod->visdata = Mod_LoadVisibilityExternal (fvis);
-			if (mod->visdata)
-			{
-				Mod_LoadLeafsExternal (mod, fvis);
-			}
+			int size;
+			mod->visdata = Mod_ReadVisLump (fvis, &size);
+			byte *leafs = mod->visdata ? Mod_ReadVisLump (fvis, &size) : NULL;
 			fclose (fvis);
-			if (mod->visdata && mod->leafs && mod->numleafs)
+			if (leafs)
 			{
-				goto visdone;
+				error = Mod_ProcessLeafs_S (mod, leafs, size);
+				Mem_Free (leafs);
+				if (error)
+					return error;
 			}
-			Con_DPrintf ("External VIS data failed, using standard vis.\n");
+			else
+				SAFE_FREE (mod->visdata);
 		}
 	}
 
-	Mod_LoadVisibility (mod, mod_base, &header->lumps[LUMP_VISIBILITY]);
-	Mod_LoadLeafs (mod, mod_base, &header->lumps[LUMP_LEAFS], bsp2);
-visdone:
+	if (!mod->leafs)
+	{
+		Mod_LoadVisibility (mod, mod_base, &header->lumps[LUMP_VISIBILITY]);
+		error = Mod_LoadLeafs (mod, mod_base, &header->lumps[LUMP_LEAFS], bsp2);
+		if (error)
+			return error;
+	}
 	Mod_LoadNodes (mod, mod_base, &header->lumps[LUMP_NODES], bsp2);
-	Mod_LoadClipnodes (mod, mod_base, &header->lumps[LUMP_CLIPNODES], bsp2);
+	error = Mod_LoadClipnodes (mod, mod_base, &header->lumps[LUMP_CLIPNODES], bsp2);
+	if (error)
+		return error;
 	Mod_LoadSubmodels (mod, mod_base, &header->lumps[LUMP_MODELS]);
 
 	Mod_MakeHull0 (mod);
@@ -2475,7 +2418,7 @@ visdone:
 	mod->numframes = 2; // regular and alternate animation
 
 	Mod_CheckWaterVis (mod);
-	Mod_SetupSubmodels (mod);
+	return Mod_SetupSubmodels (mod);
 }
 
 /*

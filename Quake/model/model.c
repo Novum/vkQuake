@@ -356,11 +356,13 @@ static void Mod_FreeSpriteMemory (msprite_t *psprite)
 	psprite->numframes = 0;
 }
 
-/*
-===================
-Mod_FreeModelMemory
-===================
-*/
+void Mod_FreeModelLists (qmodel_t *mod)
+{
+	PScript_ClearSurfaceParticles (mod);
+	SAFE_FREE (mod->usedtextures);
+	SAFE_FREE (mod->textures);
+}
+
 static void Mod_FreeModelMemory (qmodel_t *mod)
 {
 	if (mod->name[0] != '*')
@@ -398,7 +400,6 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		SAFE_FREE (mod->soa_surfbounds);
 		SAFE_FREE (mod->surfvis);
 		SAFE_FREE (mod->soa_surfplanes);
-		SAFE_FREE (mod->textures);
 		mod->numtextures = 0;
 		SAFE_FREE (mod->visdata);
 		SAFE_FREE (mod->lightdata);
@@ -409,8 +410,7 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		mod->used_water_surfs = 0;
 		mod->water_surfs_specials = 0;
 	}
-	else
-		SAFE_FREE (mod->textures);
+	Mod_FreeModelLists (mod);
 
 	if (!isDedicated)
 		TexMgr_FreeTexturesForOwner (mod);
@@ -513,6 +513,7 @@ Loads a model into the cache
 static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 {
 	int mod_type;
+	const char *error = NULL;
 
 	if (!mod->needload)
 		return mod;
@@ -657,12 +658,14 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	{
 		char loadname[MAX_QPATH];
 		COM_FileBase (mod->name, loadname, sizeof (loadname));
-		Mod_LoadBrushModel (mod, loadname, buf);
+		error = Mod_LoadBrushModel (mod, loadname, buf);
 	}
 	break;
 	}
 
 	Mem_Free (buf);
+	if (error)
+		Host_Error ("%s: %s", mod->name, error);
 	return mod;
 }
 
