@@ -294,6 +294,49 @@ void SetModelSize (edict_t *e, qmodel_t *mod)
 		SetMinMaxSize (e, mod->mins, mod->maxs, true);
 }
 
+// Through baseline creation the precaches only grow. Index entries on demand,
+// including the world and inline models inserted directly by SV_SpawnServer.
+// Discard the borrowed keys before loading a save can replace any slots.
+static int SV_FindPrecacheSlot (precache_index_t *index, const char **names, int limit, const char *name)
+{
+	if (!index->by_name && sv.state != ss_loading)
+	{
+		int i;
+		for (i = 0; i < limit && names[i]; ++i)
+			if (!strcmp (names[i], name))
+				break;
+		return i;
+	}
+
+	if (!index->by_name)
+		index->by_name = HashMap_Create (const char *, int, &HashStr, &HashStrCmp);
+	while (index->count < limit && names[index->count])
+	{
+		int i = index->count++;
+		HashMap_Insert (index->by_name, &names[i], &i);
+	}
+	const int *found = HashMap_Lookup (int, index->by_name, &name);
+	return found ? *found : index->count;
+}
+
+int SV_ModelIndex (const char *name)
+{
+	if (!name || !name[0])
+		return 0;
+	const int i = SV_FindPrecacheSlot (&sv.model_index, sv.model_precache, MAX_MODELS, name);
+	if (i == MAX_MODELS || !sv.model_precache[i])
+		Sys_Error ("SV_ModelIndex: model %s not precached", name);
+	return i;
+}
+
+void SV_ClearPrecacheIndices (void)
+{
+	HashMap_Destroy (sv.model_index.by_name);
+	HashMap_Destroy (sv.sound_index.by_name);
+	sv.model_index = (precache_index_t){0};
+	sv.sound_index = (precache_index_t){0};
+}
+
 /*
 =================
 PF_setmodel
@@ -303,38 +346,21 @@ setmodel(entity, model)
 */
 static void PF_sv_setmodel (void)
 {
-	int			i;
-	const char *m, **check;
-	qmodel_t   *mod;
-	edict_t	   *e;
-
-	e = G_EDICT (OFS_PARM0);
-	m = G_STRING (OFS_PARM1);
-
-	// check to see if model was properly precached
-	for (i = 0, check = sv.model_precache; *check; i++, check++)
+	edict_t	   *e = G_EDICT (OFS_PARM0);
+	const char *m = G_STRING (OFS_PARM1);
+	int			i = SV_FindPrecacheSlot (&sv.model_index, sv.model_precache, MAX_MODELS, m);
+	if (i == MAX_MODELS)
+		PR_RunError ("PF_setmodel: overflow");
+	if (!sv.model_precache[i])
 	{
-		if (!strcmp (*check, m))
-			break;
-	}
-
-	if (!*check)
-	{
-		if (pr_checkextension.value)
-		{
-			//			PR_PrintStatement(pr_statements + pr_xstatement);
-			//			PR_StackTrace();
-			Con_Warning ("PF_setmodel(\"%s\"): Model was not precached\n", m);
-			i = SV_Precache_Model (m);
-		}
-		else
+		if (!pr_checkextension.value)
 			PR_RunError ("no precache: %s", m);
+		Con_Warning ("PF_setmodel(\"%s\"): Model was not precached\n", m);
+		i = SV_Precache_Model (m);
 	}
-	e->v.model = PR_SetEngineString (*check);
-	e->v.modelindex = i; // SV_ModelIndex (m);
-
-	mod = sv.models[(int)e->v.modelindex]; // Mod_ForName (m, true);
-	SetModelSize (e, mod);
+	e->v.model = PR_SetEngineString (sv.model_precache[i]);
+	e->v.modelindex = i;
+	SetModelSize (e, sv.models[i]);
 }
 
 /*
@@ -1099,32 +1125,23 @@ static void PF_precache_file (void)
 }
 
 int SV_Precache_Sound (const char *s)
-{ // must be a persistent string.
-	int i;
-
-	for (i = 0; i < MAX_SOUNDS; i++)
+{
+	int i = SV_FindPrecacheSlot (&sv.sound_index, sv.sound_precache, MAX_SOUNDS, s);
+	if (i == MAX_SOUNDS)
+		return 0;
+	if (sv.state != ss_loading)
+		Con_Warning ("PF_precache_sound(\"%s\"): Precache should only be done in spawn functions\n", s);
+	if (!sv.sound_precache[i])
 	{
-		if (!sv.sound_precache[i])
+		if (sv.state != ss_loading)
 		{
-			if (sv.state != ss_loading) // spike -- moved this so that there's no actual error any more.
-			{
-				Con_Warning ("PF_precache_sound(\"%s\"): Precache should only be done in spawn functions\n", s);
-				// let existing clients know about it
-				MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
-				MSG_WriteShort (&sv.reliable_datagram, i | 0x8000);
-				MSG_WriteString (&sv.reliable_datagram, s);
-			}
-			sv.sound_precache[i] = s;
-			return i;
+			MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
+			MSG_WriteShort (&sv.reliable_datagram, i | 0x8000);
+			MSG_WriteString (&sv.reliable_datagram, s);
 		}
-		if (!strcmp (sv.sound_precache[i], s))
-		{
-			if (sv.state != ss_loading)
-				Con_Warning ("PF_precache_sound(\"%s\"): Precache should only be done in spawn functions\n", s);
-			return i;
-		}
+		sv.sound_precache[i] = PR_PersistString (NULL, s);
 	}
-	return 0;
+	return i;
 }
 
 static void PF_sv_precache_sound (void)
@@ -1139,65 +1156,40 @@ static void PF_sv_precache_sound (void)
 		PR_RunError ("PF_precache_sound: overflow");
 }
 
+static int SV_PrecacheModelInternal (const char *s, qboolean from_qc)
+{
+	int i = SV_FindPrecacheSlot (&sv.model_index, sv.model_precache, MAX_MODELS, s);
+	if (i == MAX_MODELS)
+		return 0;
+	if (from_qc && sv.state != ss_loading && (!sv.model_precache[i] || !pr_checkextension.value))
+		Con_Warning ("PF_precache_model(\"%s\"): Precache should only be done in spawn functions\n", s);
+	if (!sv.model_precache[i])
+	{
+		if (sv.state != ss_loading)
+		{
+			MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
+			MSG_WriteShort (&sv.reliable_datagram, i);
+			MSG_WriteString (&sv.reliable_datagram, s);
+		}
+		sv.model_precache[i] = PR_PersistString (NULL, s);
+		sv.models[i] = Mod_ForName (sv.model_precache[i], i == 1);
+	}
+	return i;
+}
+
 int SV_Precache_Model (const char *s)
 {
-	size_t i;
-	for (i = 0; i < MAX_MODELS; i++)
-	{
-		if (!sv.model_precache[i])
-		{
-			if (sv.state != ss_loading)
-			{
-				// let existing clients know about it
-				MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
-				MSG_WriteShort (&sv.reliable_datagram, i | 0x0000);
-				MSG_WriteString (&sv.reliable_datagram, s);
-			}
-
-			sv.model_precache[i] = s;
-			sv.models[i] = Mod_ForName (s, i == 1);
-			return i;
-		}
-		if (!strcmp (sv.model_precache[i], s))
-			return i;
-	}
-	return 0;
+	return SV_PrecacheModelInternal (s, false);
 }
 
 static void PF_sv_precache_model (void)
 {
-	const char *s;
-	int			i;
-
-	s = G_STRING (OFS_PARM0);
+	const char *s = G_STRING (OFS_PARM0);
 	G_INT (OFS_RETURN) = G_INT (OFS_PARM0);
 	PR_CheckEmptyString (s);
 
-	for (i = 0; i < MAX_MODELS; i++)
-	{
-		if (!sv.model_precache[i])
-		{
-			if (sv.state != ss_loading)
-			{
-				Con_Warning ("PF_precache_model(\"%s\"): Precache should only be done in spawn functions\n", s);
-				// let existing clients know about it
-				MSG_WriteByte (&sv.reliable_datagram, svcdp_precache);
-				MSG_WriteShort (&sv.reliable_datagram, i | 0x8000);
-				MSG_WriteString (&sv.reliable_datagram, s);
-			}
-
-			sv.model_precache[i] = s;
-			sv.models[i] = Mod_ForName (s, i == 1);
-			return;
-		}
-		if (!strcmp (sv.model_precache[i], s))
-		{
-			if (sv.state != ss_loading && !pr_checkextension.value)
-				Con_Warning ("PF_precache_model(\"%s\"): Precache should only be done in spawn functions\n", s);
-			return;
-		}
-	}
-	PR_RunError ("PF_precache_model: overflow");
+	if (!SV_PrecacheModelInternal (s, true))
+		PR_RunError ("PF_precache_model: overflow");
 }
 
 static void PF_coredump (void)

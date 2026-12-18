@@ -50,6 +50,12 @@ typedef enum
 
 typedef struct
 {
+	hash_map_t *by_name;
+	int			count;
+} precache_index_t;
+
+typedef struct
+{
 	qboolean active; // false if only a net client
 
 	qboolean paused;
@@ -87,6 +93,7 @@ typedef struct
 	const char		*model_precache[MAX_MODELS]; // NULL terminated
 	struct qmodel_s *models[MAX_MODELS];
 	const char		*sound_precache[MAX_SOUNDS]; // NULL terminated
+	precache_index_t model_index, sound_index;
 	char			*lightstyles[MAX_LIGHTSTYLES];
 	server_state_t	 state; // some actions are only valid during load
 
@@ -385,6 +392,7 @@ void SV_ClearDatagram (void);
 void SV_ReserveSignonSpace (int numbytes);
 
 void SV_SetLightstyle (int style, const char *value);
+void SV_ClearPrecacheIndices (void);
 int SV_ModelIndex (const char *name);
 
 void SV_SetIdealPitch (void);

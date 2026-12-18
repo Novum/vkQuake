@@ -178,6 +178,13 @@ static void Phys_Ticrate_f (cvar_t *var)
 	}
 }
 
+// Both host aborts bypass the normal return from the load command.
+static void Host_AbortLoad (void)
+{
+	SV_ClearPrecacheIndices ();
+	SCR_EndLoadingPlaque ();
+}
+
 /*
 ================
 Host_EndGame
@@ -193,7 +200,7 @@ void Host_EndGame (const char *message, ...)
 	va_end (argptr);
 	Con_DPrintf ("Host_EndGame: %s\n", string);
 
-	SCR_EndLoadingPlaque ();
+	Host_AbortLoad ();
 	PR_SwitchQCVM (NULL);
 
 	if (sv.active)
@@ -265,7 +272,7 @@ void Host_Error (const char *error, ...)
 		longjmp (*screen_error, 1);
 	}
 
-	SCR_EndLoadingPlaque ();
+	Host_AbortLoad ();
 	if (sv.active)
 		Host_ShutdownServer (false);
 

@@ -1956,41 +1956,33 @@ static qfilesize_t COM_FindFile (const char *filename, int *handle, FILE **file,
 	//
 	for (search = com_searchpaths; search; search = search->next)
 	{
-		if (search->pack) /* look through all the pak file elements */
+		if (search->pack)
 		{
 			pak = search->pack;
-			for (i = 0; i < pak->numfiles; i++)
+			const int *index = HashMap_Lookup (int, pak->files_by_name, &filename);
+			if (!index)
+				continue;
+			const packfile_t *entry = &pak->files[*index];
+			com_filesize = entry->filelen;
+			file_from_pak = 1;
+			if (path_id)
+				*path_id = search->path_id;
+			if (handle)
 			{
-				if (strcmp (pak->files[i].name, filename) != 0)
-					continue;
-				// found it!
-				com_filesize = pak->files[i].filelen;
-				file_from_pak = 1;
-				if (path_id)
-					*path_id = search->path_id;
-				if (handle)
-				{
-					// We can have concurrent reads to the pack (either as file or memory-based)
-					// So we MUST duplicate the pak handle to allow independent reads and seeks.
-					int new_handle = Sys_DuplicateHandle (pak->handle);
-					if (new_handle < 0)
-						Sys_Error ("COM_FindFile: couldn't reopen %s", pak->filename);
-					Sys_FileSeek (new_handle, pak->files[i].filepos);
-					*handle = new_handle;
-					return com_filesize;
-				}
-				else if (file)
-				{ /* open a new file on the pakfile */
-					*file = Sys_fopen (pak->filename, "rb");
-					if (*file)
-						Sys_fseek (*file, pak->files[i].filepos, SEEK_SET);
-					return com_filesize;
-				}
-				else /* for COM_FileExists() */
-				{
-					return com_filesize;
-				}
+				// Concurrent readers need independent seeks.
+				int new_handle = Sys_DuplicateHandle (pak->handle);
+				if (new_handle < 0)
+					Sys_Error ("COM_FindFile: couldn't reopen %s", pak->filename);
+				Sys_FileSeek (new_handle, entry->filepos);
+				*handle = new_handle;
 			}
+			else if (file)
+			{
+				*file = Sys_fopen (pak->filename, "rb");
+				if (*file)
+					Sys_fseek (*file, entry->filepos, SEEK_SET);
+			}
+			return com_filesize;
 		}
 		else /* check a file in the directory tree */
 		{
@@ -2313,6 +2305,16 @@ static pack_t *COM_LoadPackFile (const char *packfile, int packhandle)
 	pack->numfiles = numpackfiles;
 	pack->files = newfiles;
 
+	// Build once before publishing the pack to concurrent readers. Insert in
+	// reverse order so duplicate names still resolve to the first entry.
+	pack->files_by_name = HashMap_Create (const char *, int, &HashStr, &HashStrCmp);
+	HashMap_Reserve (pack->files_by_name, numpackfiles);
+	for (i = numpackfiles - 1; i >= 0; --i)
+	{
+		const char *name = newfiles[i].name;
+		HashMap_Insert (pack->files_by_name, &name, &i);
+	}
+
 	// Sys_Printf ("Added packfile %s (%i files)\n", packfile, numpackfiles);
 	return pack;
 }
@@ -2503,6 +2505,7 @@ static void COM_ResetGameDirectories (const char *newdirs)
 		if (com_searchpaths->pack)
 		{
 			Sys_FileClose (com_searchpaths->pack->handle);
+			HashMap_Destroy (com_searchpaths->pack->files_by_name);
 			Mem_Free (com_searchpaths->pack->files);
 			Mem_Free (com_searchpaths->pack);
 		}

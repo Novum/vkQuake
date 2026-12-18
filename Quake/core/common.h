@@ -344,6 +344,7 @@ typedef struct pack_s
 	int			handle;
 	int			numfiles;
 	packfile_t *files;
+	struct hash_map_s *files_by_name;
 } pack_t;
 
 typedef struct searchpath_s

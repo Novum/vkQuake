@@ -53,6 +53,7 @@ static int	 mod_novis_capacity;
 static byte *mod_decompressed;
 static int	 mod_decompressed_capacity;
 
+static hash_map_t *mod_by_name;
 qmodel_t mod_known[MAX_MODELS];
 int		 mod_numknown;
 
@@ -111,6 +112,7 @@ Mod_Init
 */
 void Mod_Init (void)
 {
+	mod_by_name = HashMap_Create (const char *, qmodel_t *, &HashStr, &HashStrCmp);
 	Cvar_RegisterVariable (&external_vis);
 	Cvar_RegisterVariable (&external_ents);
 	Cvar_RegisterVariable (&wad_external_textures);
@@ -447,7 +449,8 @@ void Mod_ResetAll (void)
 	int		  i;
 	qmodel_t *mod;
 
-	// ericw -- free alias model VBOs
+	// The index borrows its keys from mod_known.
+	HashMap_Clear (mod_by_name);
 	GLMesh_DeleteAllMeshBuffers ();
 	GL_DeleteBModelAccelerationStructures ();
 
@@ -471,29 +474,21 @@ Mod_FindName
 */
 qmodel_t *Mod_FindName (const char *name)
 {
-	int		  i;
-	qmodel_t *mod;
-
 	if (!name[0])
-		Sys_Error ("Mod_FindName: NULL name"); // johnfitz -- was "Mod_ForName"
+		Sys_Error ("Mod_FindName: NULL name");
 
-	//
-	// search the currently loaded models
-	//
-	for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
-		if (!strcmp (mod->name, name))
-			break;
+	qmodel_t **found = HashMap_Lookup (qmodel_t *, mod_by_name, &name);
+	if (found)
+		return *found;
+	if (mod_numknown == MAX_MODELS)
+		Sys_Error ("mod_numknown == MAX_MODELS");
 
-	if (i == mod_numknown)
-	{
-		if (mod_numknown == MAX_MODELS)
-			Sys_Error ("mod_numknown == MAX_MODELS");
-		q_strlcpy (mod->name, name, MAX_QPATH);
-		mod->needload = true;
-		mod_numknown++;
-		InvalidateTraceLineCache ();
-	}
-
+	qmodel_t *mod = &mod_known[mod_numknown++];
+	q_strlcpy (mod->name, name, sizeof (mod->name));
+	mod->needload = true;
+	const char *key = mod->name;
+	HashMap_Insert (mod_by_name, &key, &mod);
+	InvalidateTraceLineCache ();
 	return mod;
 }
 

@@ -3084,27 +3084,6 @@ void SV_ReserveSignonSpace (int numbytes)
 
 /*
 ================
-SV_ModelIndex
-
-================
-*/
-int SV_ModelIndex (const char *name)
-{
-	int i;
-
-	if (!name || !name[0])
-		return 0;
-
-	for (i = 0; i < MAX_MODELS && sv.model_precache[i]; i++)
-		if (!strcmp (sv.model_precache[i], name))
-			return i;
-	if (i == MAX_MODELS || !sv.model_precache[i])
-		Sys_Error ("SV_ModelIndex: model %s not precached", name);
-	return i;
-}
-
-/*
-================
 SV_CreateBaseline
 ================
 */
@@ -3557,6 +3536,7 @@ void SV_SpawnServer (const char *server)
 
 	// create a baseline for more efficient communications
 	SV_CreateBaseline ();
+	SV_ClearPrecacheIndices ();
 
 	// johnfitz -- warn if signon buffer larger than standard server can handle
 	for (i = 0, signonsize = 0; i < sv.num_signon_buffers; i++)
