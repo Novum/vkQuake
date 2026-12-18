@@ -214,6 +214,9 @@
     <ClCompile Include="..\..\Quake\renderer\ssao.c">
       <Filter>Renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\renderer\loading.c">
+      <Filter>Renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\renderer\screen.c">
       <Filter>Renderer</Filter>
     </ClCompile>

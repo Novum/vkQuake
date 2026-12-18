@@ -1397,6 +1397,7 @@ R_InitSamplers
 */
 void R_InitSamplers ()
 {
+	SCR_StopLoadingThread ();
 	GL_WaitForDeviceIdle ();
 	Sys_Printf ("Initializing samplers\n");
 
@@ -1927,8 +1928,6 @@ void R_NewMap (void)
 	if (developer.value || map_checks.value)
 		if (!cl.worldmodel->visdata && COM_FileExists (va ("maps/%s.pts", cl.mapname), NULL, NULL))
 			Cbuf_AddText ("pointfile leak\n");
-
-	GL_UpdateDescriptorSets ();
 }
 
 /*

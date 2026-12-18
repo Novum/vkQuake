@@ -31,8 +31,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <vulkan/vulkan_win32.h>
 #endif
 
-#define MAX_SWAP_CHAIN_IMAGES 8
-
 static uint32_t		  num_images_acquired = 0;
 static VkSwapchainKHR vulkan_swapchain;
 static uint32_t		  num_swap_chain_images;
@@ -444,34 +442,43 @@ qboolean R_AcquireSwapchainImage (uint32_t frame_index, float vsync, float max_l
 	}
 #endif
 
-	VkResult err =
-		fpAcquireNextImageKHR (vulkan_globals.device, vulkan_swapchain, UINT64_MAX, image_acquired_semaphores[frame_index], VK_NULL_HANDLE, &frame->index);
-#if defined(VK_EXT_full_screen_exclusive)
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) || (err == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT))
-#else
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR))
-#endif
-	{
-		vid.restart_next_frame = true;
-		if (err == VK_ERROR_SURFACE_LOST_KHR)
-			vid.surface_lost = true;
-		return false;
-	}
-	else if (err == VK_SUBOPTIMAL_KHR)
-	{
-		vid.restart_next_frame = true;
-	}
-	else if (err != VK_SUCCESS)
-		Sys_Error ("Couldn't acquire next image with code %i", (int)err);
-
-	frame->image = swapchain_images[frame->index];
-	frame->acquired = image_acquired_semaphores[frame_index];
-	frame->rendered = draw_complete_semaphores[frame->index];
-	num_images_acquired += 1;
-	return true;
+	const VkResult result = R_AcquireImage (image_acquired_semaphores[frame_index], UINT64_MAX, frame);
+	R_CheckSwapchainResult (result);
+	return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
 }
 
-void R_PresentSwapchainImage (const swapchain_frame_t *frame)
+VkResult R_AcquireImage (VkSemaphore acquired, uint64_t timeout, swapchain_frame_t *frame)
+{
+	const VkResult err = fpAcquireNextImageKHR (vulkan_globals.device, vulkan_swapchain, timeout, acquired, VK_NULL_HANDLE, &frame->index);
+	if (err != VK_SUCCESS && err != VK_SUBOPTIMAL_KHR)
+		return err;
+
+	frame->image = swapchain_images[frame->index];
+	frame->acquired = acquired;
+	frame->rendered = draw_complete_semaphores[frame->index];
+	num_images_acquired += 1;
+	return err;
+}
+
+VkResult R_SubmitFrame (const swapchain_frame_t *frame, const VkCommandBuffer *commands, uint32_t count, VkFence fence)
+{
+	const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+	const VkSubmitInfo		   submit = {
+				.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+				.waitSemaphoreCount = frame->acquired ? 1 : 0,
+				.pWaitSemaphores = &frame->acquired,
+				.pWaitDstStageMask = &stage,
+				.commandBufferCount = count,
+				.pCommandBuffers = commands,
+				.signalSemaphoreCount = frame->rendered ? 1 : 0,
+				.pSignalSemaphores = &frame->rendered};
+	SDL_LockMutex (vulkan_globals.queue_mutex);
+	VkResult result = vkQueueSubmit (vulkan_globals.queue, 1, &submit, fence);
+	SDL_UnlockMutex (vulkan_globals.queue_mutex);
+	return result;
+}
+
+VkResult R_PresentSwapchainImage (const swapchain_frame_t *frame)
 {
 	VkResult err;
 	ZEROED_STRUCT (VkPresentInfoKHR, present_info);
@@ -499,20 +506,27 @@ void R_PresentSwapchainImage (const swapchain_frame_t *frame)
 	if (swapchain_present_wait)
 		current_present_id = next_present_id;
 #endif
-#if defined(VK_EXT_full_screen_exclusive)
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) || (err == VK_SUBOPTIMAL_KHR) ||
-		(err == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT))
-#else
-	if ((err == VK_ERROR_OUT_OF_DATE_KHR) || (err == VK_ERROR_SURFACE_LOST_KHR) || (err == VK_SUBOPTIMAL_KHR))
-#endif
-	{
-		vid.restart_next_frame = true;
-		if (err == VK_ERROR_SURFACE_LOST_KHR)
-			vid.surface_lost = true;
-	}
-	else if (err != VK_SUCCESS)
-		Sys_Error ("vkQueuePresentKHR failed with code %i", (int)err);
+	num_images_acquired--;
+	return err;
+}
 
-	if (err == VK_SUCCESS || err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_ERROR_SURFACE_LOST_KHR)
-		num_images_acquired -= 1;
+void R_CheckSwapchainResult (VkResult err)
+{
+	switch (err)
+	{
+	case VK_SUCCESS:
+		break;
+	case VK_ERROR_SURFACE_LOST_KHR:
+		vid.surface_lost = true;
+		// fall through
+	case VK_ERROR_OUT_OF_DATE_KHR:
+	case VK_SUBOPTIMAL_KHR:
+#if defined(VK_EXT_full_screen_exclusive)
+	case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT:
+#endif
+		vid.restart_next_frame = true;
+		break;
+	default:
+		Sys_Error ("Swapchain operation failed with code %i", (int)err);
+	}
 }

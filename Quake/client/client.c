@@ -202,9 +202,11 @@ void CL_Disconnect (void)
 
 void CL_Disconnect_f (void)
 {
+	// A cancelled signon won't reach CL_SignonReply.
+	if (scr_disabled_for_loading)
+		SCR_EndLoadingPlaque ();
 	CL_Disconnect ();
-	if (sv.active)
-		Host_ShutdownServer (false);
+	Host_ShutdownServer (false);
 }
 
 /*

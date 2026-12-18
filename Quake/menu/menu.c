@@ -1358,9 +1358,6 @@ static void M_Load_Key (int k)
 		if (!quicksave_selected && !autosave_selected && (save_slot < 0 || save_slot >= MAX_SAVEGAMES || !loadable[save_slot]))
 			return;
 
-		// Draw before leaving the menu so disconnected loads don't expose the console.
-		SCR_BeginLoadingPlaque ();
-
 		m_state = m_none;
 		IN_Activate ();
 		key_dest = key_game;

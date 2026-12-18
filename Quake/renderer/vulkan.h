@@ -40,7 +40,6 @@ qboolean	  GL_BeginRendering (qboolean use_tasks, task_handle_t *begin_rendering
 task_handle_t GL_EndRendering (qboolean use_tasks, qboolean use_swapchain);
 // Waits until the CPU has submitted the frame. The GPU may still be drawing it.
 void		  GL_SynchronizeEndRenderingTask (void);
-void		  GL_UpdateDescriptorSets (void);
 
 extern int glwidth, glheight;
 
@@ -908,6 +907,8 @@ void R_FreeBuffers (const int num_buffers, VkBuffer *buffers, vulkan_memory_t *m
 
 VkDescriptorSet R_AllocateDescriptorSet (vulkan_desc_set_layout_t *layout);
 void			R_FreeDescriptorSet (VkDescriptorSet desc_set, vulkan_desc_set_layout_t *layout);
+
+void R_DrawPostprocess (cb_context_t *cbx);
 
 void  R_InitStagingBuffers (void);
 void  R_SubmitStagingBuffers (void);

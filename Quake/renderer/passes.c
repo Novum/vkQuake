@@ -107,9 +107,10 @@ typedef struct
 	render_pass_binding_t bindings[MAX_PASS_SUBPASSES];
 } physical_pass_t;
 
-static frame_layout_t  pending_layout;
-static frame_layout_t  current_layout;
-static physical_pass_t physical_passes[MAIN_RENDER_PASS_VARIANT_COUNT][MAX_FRAME_PASSES];
+static frame_layout_t			  pending_layout;
+static frame_layout_t			  current_layout;
+static main_render_pass_variant_t framebuffer_variant;
+static physical_pass_t			  physical_passes[MAIN_RENDER_PASS_VARIANT_COUNT][MAX_FRAME_PASSES];
 
 extern VkAccelerationStructureKHR bmodel_tlas;
 
@@ -421,6 +422,17 @@ static void R_CreateGraphicsPasses (
 	}
 }
 
+uint32_t R_GetUIFramebuffers (const VkFramebuffer **buffers, main_render_pass_variant_t *variant)
+{
+	if (!current_layout.variants[framebuffer_variant].pass_count)
+		return 0;
+	*variant = framebuffer_variant;
+	const render_pass_binding_t *binding = R_RenderPassBinding (SUBPASS_UI, *variant);
+	const physical_pass_t		*ui = &physical_passes[*variant][binding->segment];
+	*buffers = ui->framebuffers;
+	return ui->framebuffer_count;
+}
+
 void R_DestroyFrameBuffers (void)
 {
 	for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
@@ -456,6 +468,7 @@ void R_CreateFrameBuffers (const render_framebuffer_images_t *images)
 	const main_render_pass_variant_t variant = R_UseMBOIT () ? MAIN_RENDER_PASS_MBOIT : R_UseWBOIT () ? MAIN_RENDER_PASS_OIT : MAIN_RENDER_PASS_STANDARD;
 	const frame_desc_t				*frame = &current_layout.variants[variant];
 	const bool						 msaa = current_layout.samples != VK_SAMPLE_COUNT_1_BIT;
+	framebuffer_variant = variant;
 	for (uint32_t pass = 0; pass < frame->pass_count; ++pass)
 	{
 		const bool		 ui = frame->passes[pass].target == FRAME_TARGET_UI;

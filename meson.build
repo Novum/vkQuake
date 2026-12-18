@@ -297,6 +297,7 @@ srcs = [
     'Quake/renderer/passes.c',
     'Quake/renderer/pipeline.c',
     'Quake/renderer/render.c',
+    'Quake/renderer/loading.c',
     'Quake/renderer/screen.c',
     'Quake/renderer/screenshot.c',
     'Quake/renderer/sky.c',

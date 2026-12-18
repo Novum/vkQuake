@@ -175,6 +175,7 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\renderer\staging.c" />
     <ClCompile Include="..\..\Quake\renderer\pipeline.c" />
     <ClCompile Include="..\..\Quake\renderer\passes.c" />
+    <ClCompile Include="..\..\Quake\renderer\loading.c" />
     <ClCompile Include="..\..\Quake\renderer\screen.c" />
     <ClCompile Include="..\..\Quake\renderer\sky.c" />
     <ClCompile Include="..\..\Quake\renderer\texmgr.c" />

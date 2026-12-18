@@ -52,10 +52,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define SDL_WaitCondition						SDL_CondWait
 #define SDL_WaitConditionTimeout(cond, mtx, ms) (SDL_CondWaitTimeout (cond, mtx, ms) == 0)
 
-#define SDL_SignalSemaphore		  SDL_SemPost
-#define SDL_Semaphore			  SDL_sem
-#define SDL_TryWaitSemaphore(sem) (SDL_SemTryWait (sem) == 0)
-#define SDL_WaitSemaphore		  SDL_SemWait
+#define SDL_SignalSemaphore				  SDL_SemPost
+#define SDL_Semaphore					  SDL_sem
+#define SDL_TryWaitSemaphore(sem)		  (SDL_SemTryWait (sem) == 0)
+#define SDL_WaitSemaphore				  SDL_SemWait
+#define SDL_WaitSemaphoreTimeout(sem, ms) (SDL_SemWaitTimeout (sem, ms) == 0)
 
 #define SDL_GetNumLogicalCPUCores SDL_GetCPUCount
 #endif
