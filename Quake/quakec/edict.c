@@ -375,17 +375,38 @@ static ddef_t *ED_FieldAtOfs (int ofs)
 	return NULL;
 }
 
-/*
-============
-ED_FindField
-============
-*/
+// Entity keys point into the map or save buffer and need not be NUL terminated.
+static uint32_t ED_HashName (const void *key)
+{
+	const stringview_t *name = key;
+	return COM_HashBlock (name->data, name->len);
+}
+
+static qboolean ED_CompareNames (const void *a, const void *b)
+{
+	const stringview_t *x = a, *y = b;
+	return x->len == y->len && !memcmp (x->data, y->data, x->len);
+}
+
+// PR_MergeEngineFieldDefs can move the field table. Keep indices so
+// findentityfield always gets a pointer into the current table.
+static void ED_IndexField (int index)
+{
+	const char	*name = PR_GetString (qcvm->fielddefs[index].s_name);
+	stringview_t view = {name, strlen (name)};
+	HashMap_Insert (qcvm->fielddefs_map, &view, &index);
+}
+
+static ddef_t *ED_FindFieldView (stringview_t name)
+{
+	const int *index = HashMap_Lookup (int, qcvm->fielddefs_map, &name);
+	return index ? &qcvm->fielddefs[*index] : NULL;
+}
+
 ddef_t *ED_FindField (const char *name)
 {
-	ddef_t **def_ptr = HashMap_Lookup (ddef_t *, qcvm->fielddefs_map, &name);
-	if (def_ptr)
-		return *def_ptr;
-	return NULL;
+	stringview_t view = {name, strlen (name)};
+	return ED_FindFieldView (view);
 }
 
 /*
@@ -1320,7 +1341,7 @@ const char *ED_ParseGlobals (const char *data)
 	while (1)
 	{
 		// parse key
-		data = COM_Parse (data);
+		data = COM_ParseEx (data, CPE_SAVE);
 		if (com_token[0] == '}')
 			break;
 		if (!data)
@@ -1329,7 +1350,7 @@ const char *ED_ParseGlobals (const char *data)
 		q_strlcpy (keyname, com_token, sizeof (keyname));
 
 		// parse value
-		data = COM_Parse (data);
+		data = COM_ParseEx (data, CPE_SAVE);
 		if (!data)
 			Host_Error ("ED_ParseEntity: EOF without closing brace");
 
@@ -1566,131 +1587,118 @@ qboolean ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned)
 	return true;
 }
 
-/*
-====================
-ED_ParseEdict
-
-Parses an edict out of the given string, returning the new position
-ed should be a properly initialized empty edict.
-Used for initial level load and for savegames.
-====================
-*/
-const char *ED_ParseEdict (const char *data, edict_t *ent)
+static qboolean ED_KeyEquals (stringview_t key, const char *name)
 {
-	ddef_t	*key;
-	char	 keyname[256];
-	qboolean anglehack, init;
-	int		 n;
+	return key.len == strlen (name) && !memcmp (key.data, name, key.len);
+}
 
-	init = false;
+static void ED_ApplyField (edict_t *ent, stringview_t name, ddef_t *key, const char *value)
+{
+	// keynames with a leading underscore are used for utility comments,
+	// and are immediately discarded by quake, except for some specific keywords...
+	if (name.len && *name.data == '_')
+	{
+		// spike -- hacks to support func_illusionary with all sorts of mdls, and various particle effects
+		if (qcvm == &sv.qcvm)
+		{
+			if (ED_KeyEquals (name, "_precache_model") && sv.state == ss_loading)
+				SV_Precache_Model (PR_GetString (ED_NewString (value)));
+			else if (ED_KeyEquals (name, "_precache_sound") && sv.state == ss_loading)
+				SV_Precache_Sound (PR_GetString (ED_NewString (value)));
+		}
+		// spike
+		return;
+	}
 
-	// clear it
-	if (ent != qcvm->edicts) // hack, this way never clear edict 0 = world
-		memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+	// johnfitz -- hack to support .alpha even when progs.dat doesn't know about it
+	if (ED_KeyEquals (name, "alpha"))
+		ent->alpha = ENTALPHA_ENCODE (atof (value));
+	// johnfitz
 
-	// go through all the dictionary pairs
+	if (!key)
+	{
+		eval_t *val;
+		if (ED_KeyEquals (name, "traileffect") && qcvm == &sv.qcvm && sv.state == ss_loading)
+		{
+			if ((val = GetEdictFieldValue (ent, qcvm->extfields.traileffectnum)))
+				val->_float = PF_SV_ForceParticlePrecache (value);
+		}
+		else if (ED_KeyEquals (name, "emiteffect") && qcvm == &sv.qcvm && sv.state == ss_loading)
+		{
+			if ((val = GetEdictFieldValue (ent, qcvm->extfields.emiteffectnum)))
+				val->_float = PF_SV_ForceParticlePrecache (value);
+		}
+		// johnfitz -- HACK -- suppress error becuase fog/sky/alpha fields might not be mentioned in defs.qc
+		else if ((name.len < 3 || memcmp (name.data, "sky", 3)) && !ED_KeyEquals (name, "fog") && !ED_KeyEquals (name, "alpha"))
+			Con_DPrintf ("\"%.*s\" is not a field\n", (int)name.len, name.data); // johnfitz -- was Con_Printf
+		return;
+	}
+
+	if (!ED_ParseEpair ((void *)&ent->v, key, value, qcvm != &sv.qcvm))
+		Host_Error ("ED_ParseEdict: parse error");
+}
+
+static const char *ED_ReadEdict (const char **input, edict_t *ent, qboolean from_save)
+{
+	const char *data = *input;
+	qboolean init = false;
+
 	while (1)
 	{
-		// parse key
-		data = COM_Parse (data);
-		if (com_token[0] == '}')
+		stringview_t name;
+		data = COM_ParseToken (data, &name);
+		if (!data || name.len >= COM_PARSE_MAX_TOKEN_SIZE)
+			return "ED_ParseEdict: EOF without closing brace";
+		if (name.len && name.data[0] == '}')
 			break;
-		if (!data)
-			Host_Error ("ED_ParseEdict: EOF without closing brace");
 
-		// anglehack is to allow QuakeEd to write single scalar angles
-		// and allow them to be turned into vectors. (FIXME...)
-		if (!strcmp (com_token, "angle"))
-		{
-			strcpy (com_token, "angles");
-			anglehack = true;
-		}
-		else
-			anglehack = false;
-
-		// FIXME: change light to _light to get rid of this hack
-		if (!strcmp (com_token, "light"))
-			strcpy (com_token, "light_lev"); // hack for single light def
-
-		q_strlcpy (keyname, com_token, sizeof (keyname));
-
-		// another hack to fix keynames with trailing spaces
-		n = strlen (keyname);
-		while (n && keyname[n - 1] == ' ')
-		{
-			keyname[n - 1] = 0;
-			n--;
-		}
+		// QuakeEd writes a scalar angle and uses light for light_lev.
+		qboolean anglehack = ED_KeyEquals (name, "angle");
+		if (anglehack)
+			name = (stringview_t){"angles", 6};
+		else if (ED_KeyEquals (name, "light"))
+			name = (stringview_t){"light_lev", 9};
+		name.len = q_min (name.len, 255); // legacy key length limit
+		while (name.len && name.data[name.len - 1] == ' ')
+			--name.len;
 
 		// parse value
 		// HACK: we allow truncation when reading the wad field,
 		// otherwise maps using lots of wads with absolute paths
 		// could cause a parse error
-		data = COM_ParseEx (data, !strcmp (keyname, "wad") ? CPE_ALLOWTRUNC : CPE_NOTRUNC);
+		cpe_mode mode = from_save ? CPE_SAVE : CPE_NOTRUNC;
+		data = COM_ParseEx (data, ED_KeyEquals (name, "wad") ? CPE_ALLOWTRUNC : mode);
 		if (!data)
-			Host_Error ("ED_ParseEdict: EOF without closing brace");
+			return "ED_ParseEdict: EOF without closing brace";
 
 		if (com_token[0] == '}')
-			Host_Error ("ED_ParseEdict: closing brace without data");
+			return "ED_ParseEdict: closing brace without data";
 
 		init = true;
 
-		// keynames with a leading underscore are used for utility comments,
-		// and are immediately discarded by quake, except for some specific keywords...
-		if (keyname[0] == '_')
-		{
-			// spike -- hacks to support func_illusionary with all sorts of mdls, and various particle effects
-			if (qcvm == &sv.qcvm)
-			{
-				if (!strcmp (keyname, "_precache_model") && sv.state == ss_loading)
-					SV_Precache_Model (PR_GetString (ED_NewString (com_token)));
-				else if (!strcmp (keyname, "_precache_sound") && sv.state == ss_loading)
-					SV_Precache_Sound (PR_GetString (ED_NewString (com_token)));
-			}
-			// spike
-			continue;
-		}
-
-		// johnfitz -- hack to support .alpha even when progs.dat doesn't know about it
-		if (!strcmp (keyname, "alpha"))
-			ent->alpha = ENTALPHA_ENCODE (atof (com_token));
-		// johnfitz
-
-		key = ED_FindField (keyname);
-		if (!key)
-		{
-			eval_t *val;
-			if (!strcmp (keyname, "traileffect") && qcvm == &sv.qcvm && sv.state == ss_loading)
-			{
-				if ((val = GetEdictFieldValue (ent, qcvm->extfields.traileffectnum)))
-					val->_float = PF_SV_ForceParticlePrecache (com_token);
-			}
-			else if (!strcmp (keyname, "emiteffect") && qcvm == &sv.qcvm && sv.state == ss_loading)
-			{
-				if ((val = GetEdictFieldValue (ent, qcvm->extfields.emiteffectnum)))
-					val->_float = PF_SV_ForceParticlePrecache (com_token);
-			}
-			// johnfitz -- HACK -- suppress error becuase fog/sky/alpha fields might not be mentioned in defs.qc
-			else if (strncmp (keyname, "sky", 3) && strcmp (keyname, "fog") && strcmp (keyname, "alpha"))
-				Con_DPrintf ("\"%s\" is not a field\n", keyname); // johnfitz -- was Con_Printf
-			continue;
-		}
-
-		if (anglehack)
+		ddef_t *key = ED_FindFieldView (name);
+		if (anglehack && key)
 		{
 			char temp[32];
 			if (q_strlcpy (temp, com_token, sizeof (temp)) >= sizeof (temp))
-				Host_Error ("ED_ParseEdict: angle value is too long");
+				return "ED_ParseEdict: angle value is too long";
 			q_snprintf (com_token, sizeof (com_token), "0 %s 0", temp);
 		}
 
-		if (!ED_ParseEpair ((void *)&ent->v, key, com_token, qcvm != &sv.qcvm))
-			Host_Error ("ED_ParseEdict: parse error");
+		ED_ApplyField (ent, name, key, com_token);
 	}
 
-	if (!init)
+	if (ent && !init)
 		ED_Free (ent);
+	*input = data;
+	return NULL;
+}
 
+const char *ED_ParseEdict (const char *data, edict_t *ent, qboolean from_save)
+{
+	const char *error = ED_ReadEdict (&data, ent, from_save);
+	if (error)
+		Host_Error ("%s", error);
 	return data;
 }
 
@@ -1746,7 +1754,7 @@ void ED_LoadFromFile (const char *data)
 			ent = EDICT_NUM (0);
 		else
 			ent = ED_Alloc ();
-		data = ED_ParseEdict (data, ent);
+		data = ED_ParseEdict (data, ent, false);
 
 		if (!ent->v.classname)
 		{
@@ -1936,6 +1944,16 @@ struct
 
 };
 
+static void PR_AddEngineField (const char *name, unsigned short type, int offset)
+{
+	int		index = qcvm->progs->numfielddefs++;
+	ddef_t *def = &qcvm->fielddefs[index];
+	def->ofs = offset;
+	def->type = type;
+	def->s_name = ED_NewString (name);
+	ED_IndexField (index);
+}
+
 // makes sure extension fields are actually registered so they can be used for mappers without qc changes. eg so scale can be used.
 static void PR_MergeEngineFieldDefs (void)
 {
@@ -1968,29 +1986,14 @@ static void PR_MergeEngineFieldDefs (void)
 		// allocate the extra defs
 		for (j = 0; j < countof (extrafields); j++)
 		{
-			if (extrafields[j].newidx >= qcvm->progs->entityfields && extrafields[j].newidx < maxofs)
-			{ // looks like its new. make sure ED_FindField can find it.
-				qcvm->fielddefs[qcvm->progs->numfielddefs].ofs = extrafields[j].newidx;
-				qcvm->fielddefs[qcvm->progs->numfielddefs].type = extrafields[j].type;
-				qcvm->fielddefs[qcvm->progs->numfielddefs].s_name = ED_NewString (extrafields[j].fname);
-				const ddef_t *def_ptr = &qcvm->fielddefs[qcvm->progs->numfielddefs];
-				HashMap_Insert (qcvm->fielddefs_map, &extrafields[j].fname, &def_ptr);
-				qcvm->progs->numfielddefs++;
+			const int offset = extrafields[j].newidx;
+			if (offset < qcvm->progs->entityfields || offset >= maxofs)
+				continue;
 
-				if (extrafields[j].type == ev_vector)
-				{ // vectors are weird and annoying.
-					for (a = 0; a < 3; a++)
-					{
-						qcvm->fielddefs[qcvm->progs->numfielddefs].ofs = extrafields[j].newidx + a;
-						qcvm->fielddefs[qcvm->progs->numfielddefs].type = ev_float | DEF_SAVEGLOBAL;
-						const char *fielddef_name = va ("%s_%c", extrafields[j].fname, 'x' + a);
-						qcvm->fielddefs[qcvm->progs->numfielddefs].s_name = ED_NewString (fielddef_name);
-						const ddef_t *def_ptr_v = &qcvm->fielddefs[qcvm->progs->numfielddefs];
-						HashMap_Insert (qcvm->fielddefs_map, &fielddef_name, &def_ptr_v);
-						qcvm->progs->numfielddefs++;
-					}
-				}
-			}
+			PR_AddEngineField (extrafields[j].fname, extrafields[j].type, offset);
+			if (extrafields[j].type == ev_vector)
+				for (a = 0; a < 3; ++a)
+					PR_AddEngineField (va ("%s_%c", extrafields[j].fname, 'x' + a), ev_float | DEF_SAVEGLOBAL, offset + a);
 		}
 		qcvm->progs->entityfields = maxofs;
 	}
@@ -2254,15 +2257,11 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 		qcvm->fielddefs[i].ofs = LittleShort (qcvm->fielddefs[i].ofs);
 		qcvm->fielddefs[i].s_name = LittleLong (qcvm->fielddefs[i].s_name);
 	}
-	qcvm->fielddefs_map = HashMap_Create (const char *, ddef_t *, &HashStr, &HashStrCmp);
+	qcvm->fielddefs_map = HashMap_Create (stringview_t, int, &ED_HashName, &ED_CompareNames);
 	HashMap_Reserve (
 		qcvm->fielddefs_map, qcvm->progs->numfielddefs + countof (extrafields) * 3); // assume size of vectors for all engine autofields, for margin.
 	for (i = qcvm->progs->numfielddefs - 1; i >= 0; --i)
-	{
-		const char	 *fielddef_name = PR_GetString (qcvm->fielddefs[i].s_name);
-		const ddef_t *def_ptr = &qcvm->fielddefs[i];
-		HashMap_Insert (qcvm->fielddefs_map, &fielddef_name, &def_ptr);
-	}
+		ED_IndexField (i);
 
 	for (i = 0; i < qcvm->progs->numglobals; i++)
 		((int *)qcvm->globals)[i] = LittleLong (((int *)qcvm->globals)[i]);

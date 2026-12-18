@@ -1454,12 +1454,12 @@ static void Host_Loadgame_f (void)
 
 	q_snprintf (name, sizeof (name), "%s/%s", com_gamedir, savename);
 	COM_AddExtension (name, ".sav", sizeof (name));
-	start = (char *)COM_LoadMallocFile_TextMode_OSPath (name, NULL);
+	start = COM_LoadSaveFile (name);
 	if (!start && COM_GetLegacySaveDir (legacy_dir, sizeof (legacy_dir)))
 	{
 		q_snprintf (name, sizeof (name), "%s/%s", legacy_dir, savename);
 		COM_AddExtension (name, ".sav", sizeof (name));
-		start = (char *)COM_LoadMallocFile_TextMode_OSPath (name, NULL);
+		start = COM_LoadSaveFile (name);
 	}
 	if (!start)
 	{
@@ -1510,7 +1510,7 @@ static void Host_Loadgame_f (void)
 			was_recording = false;
 
 			Mem_Free (start);
-			start = (char *)COM_LoadMallocFile_TextMode_OSPath (name, NULL);
+			start = COM_LoadSaveFile (name);
 			if (!start)
 			{
 				SCR_EndLoadingPlaque ();
@@ -1632,7 +1632,7 @@ static void Host_Loadgame_f (void)
 				ent->edict_num = entnum;
 #endif
 			}
-			data = ED_ParseEdict (data, ent);
+			data = ED_ParseEdict (data, ent, true);
 
 			// link it into the bsp tree
 			if (!ent->free)

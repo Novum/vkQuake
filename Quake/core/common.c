@@ -1331,22 +1331,14 @@ void COM_AddExtension (char *path, const char *extension, size_t len)
 
 /*
 ==============
-COM_ParseEx
+COM_ParseToken
 
-Parse a token out of a string
-
-The mode argument controls how overflow is handled:
-- CPE_NOTRUNC:		return NULL (abort parsing)
-- CPE_ALLOWTRUNC:	truncate com_token (ignore the extra characters in this token)
+Return a view of the next token without copying it.
 ==============
 */
-const char *COM_ParseEx (const char *data, cpe_mode mode)
+const char *COM_ParseToken (const char *data, stringview_t *token)
 {
 	int c;
-	int len;
-
-	len = 0;
-	com_token[0] = 0;
 
 	if (!data)
 		return NULL;
@@ -1380,50 +1372,60 @@ skipwhite:
 	}
 
 	// handle quoted strings specially
-	if (c == '\"')
+	if (c == '"')
 	{
-		data++;
-		while (1)
-		{
-			if ((c = *data) != 0)
-				++data;
-			if (c == '\"' || !c)
-			{
-				com_token[len] = 0;
-				return data;
-			}
-			if (len < countof (com_token) - 1)
-				com_token[len++] = c;
-			else if (mode == CPE_NOTRUNC)
-				return NULL;
-		}
+		token->data = ++data;
+		const char *end = strchr (data, '"');
+		token->len = end ? (size_t)(end - data) : strlen (data);
+		return end ? end + 1 : data + token->len;
 	}
 
-	// parse single characters
+	token->data = data;
 	if (c == '{' || c == '}' || c == '(' || c == ')' || c == '\'' || c == ':')
 	{
-		if (len < countof (com_token) - 1)
-			com_token[len++] = c;
-		else if (mode == CPE_NOTRUNC)
-			return NULL;
-		com_token[len] = 0;
+		token->len = 1;
 		return data + 1;
 	}
 
-	// parse a regular word
+	// A colon inside a word is allowed for ip:port.
 	do
 	{
-		if (len < countof (com_token) - 1)
-			com_token[len++] = c;
-		else if (mode == CPE_NOTRUNC)
-			return NULL;
-		data++;
-		c = *data;
-		/* commented out the check for ':' so that ip:port works */
-		if (c == '{' || c == '}' || c == '(' || c == ')' || c == '\'' /* || c == ':' */)
-			break;
-	} while (c > 32);
+		c = *++data;
+	} while (c > ' ' && c != '{' && c != '}' && c != '(' && c != ')' && c != '\'');
 
+	token->len = data - token->data;
+	return data;
+}
+
+const char *COM_ParseEx (const char *data, cpe_mode mode)
+{
+	stringview_t token;
+	com_token[0] = 0;
+	data = COM_ParseToken (data, &token);
+	if (!data)
+		return NULL;
+
+	// Only quoted values can contain line breaks. Count the translated
+	// bytes against the token limit, just as a text-mode read would.
+	if (mode == CPE_SAVE && memchr (token.data, '\r', token.len))
+	{
+		size_t len = 0;
+		for (size_t i = 0; i < token.len; ++i)
+		{
+			if (token.data[i] == '\r' && token.data[i + 1] == '\n')
+				++i;
+			if (len == sizeof (com_token) - 1)
+				return NULL;
+			com_token[len++] = token.data[i];
+		}
+		com_token[len] = 0;
+		return data;
+	}
+
+	if (mode != CPE_ALLOWTRUNC && token.len >= sizeof (com_token))
+		return NULL;
+	size_t len = q_min (token.len, sizeof (com_token) - 1);
+	memcpy (com_token, token.data, len);
 	com_token[len] = 0;
 	return data;
 }
@@ -2131,17 +2133,13 @@ byte *COM_LoadFile (const char *path, unsigned int *path_id)
 	return COM_LoadFileWithSize (path, path_id, NULL);
 }
 
-byte *COM_LoadMallocFile_TextMode_OSPath (const char *path, long *len_out)
+static byte *COM_LoadMallocFile_OSPath (const char *path, const char *mode, long *len_out)
 {
 	FILE	   *f;
 	byte	   *data;
 	qfilesize_t len, actuallen;
 
-	// ericw -- this is used by Host_Loadgame_f. Translate CRLF to LF on load games,
-	// othewise multiline messages have a garbage character at the end of each line.
-	// TODO: could handle in a way that allows loading CRLF savegames on mac/linux
-	// without the junk characters appearing.
-	f = Sys_fopen (path, "rt");
+	f = Sys_fopen (path, mode);
 	if (f == NULL)
 		return NULL;
 
@@ -2175,26 +2173,49 @@ byte *COM_LoadMallocFile_TextMode_OSPath (const char *path, long *len_out)
 	return data;
 }
 
+byte *COM_LoadMallocFile_TextMode_OSPath (const char *path, long *len_out)
+{
+	return COM_LoadMallocFile_OSPath (path, "rt", len_out);
+}
+
+char *COM_LoadSaveFile (const char *path)
+{
+	// CR and LF are already whitespace between tokens. Translate line
+	// endings only inside save values instead of rewriting the whole file.
+	char *data = (char *)COM_LoadMallocFile_OSPath (path, "rb", NULL);
+#ifdef _WIN32
+	// Preserve the DOS end-of-file marker recognized by text-mode reads.
+	char *eof = data ? strchr (data, '\x1a') : NULL;
+	if (eof)
+		*eof = 0;
+#endif
+	return data;
+}
+
 const char *COM_ParseIntNewline (const char *buffer, int *value)
 {
-	int consumed = 0;
-	sscanf (buffer, "%i\n%n", value, &consumed);
-	return buffer + consumed;
+	char *end;
+	*value = (int)strtol (buffer, &end, 0);
+	return COM_SkipSpace (end);
 }
 
 const char *COM_ParseFloatNewline (const char *buffer, float *value)
 {
-	int consumed = 0;
-	sscanf (buffer, "%f\n%n", value, &consumed);
-	return buffer + consumed;
+	char *end;
+	*value = strtof (buffer, &end);
+	return COM_SkipSpace (end);
 }
 
 const char *COM_ParseStringNewline (const char *buffer)
 {
-	int consumed = 0;
-	com_token[0] = '\0';
-	sscanf (buffer, "%1023s\n%n", com_token, &consumed);
-	return buffer + consumed;
+	// Keep the old %1023s limit without scanning the rest of the save for each token.
+	buffer = COM_SkipSpace (buffer);
+	size_t len = 0;
+	while (len < 1023 && buffer[len] && !q_isspace ((unsigned char)buffer[len]))
+		++len;
+	memcpy (com_token, buffer, len);
+	com_token[len] = '\0';
+	return COM_SkipSpace (buffer + len);
 }
 
 size_t COM_SanitizeDescriptionString (char *dst, size_t dstsize, const char *src, bool remove_color)

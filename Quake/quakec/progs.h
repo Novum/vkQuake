@@ -173,7 +173,7 @@ void SaveData_Clear (savedata_t *save);
 
 void		ED_Print (edict_t *ed);
 void		ED_Write (savedata_t *save, edict_t *ed);
-const char *ED_ParseEdict (const char *data, edict_t *ent);
+const char *ED_ParseEdict (const char *data, edict_t *ent, qboolean from_save);
 
 void		ED_WriteGlobals (savedata_t *save);
 const char *ED_ParseGlobals (const char *data);

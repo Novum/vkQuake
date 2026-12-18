@@ -245,6 +245,7 @@ typedef enum
 {
 	CPE_NOTRUNC,	// return parse error in case of overflow
 	CPE_ALLOWTRUNC, // truncate com_token in case of overflow
+	CPE_SAVE,		// normalize CRLF in multiline save values
 } cpe_mode;
 
 const char *COM_Parse (const char *data);
@@ -256,6 +257,7 @@ typedef struct
 	size_t		len;
 } stringview_t;
 
+const char *COM_ParseToken (const char *data, stringview_t *token);
 qboolean COM_ParseLine (const char **str, stringview_t *line);
 qboolean COM_ParseMutableLine (char **str, char **line);
 
@@ -390,6 +392,7 @@ byte *COM_LoadFile (const char *path, unsigned int *path_id);
 // Returns NULL on failure, or else a '\0'-terminated malloc'ed buffer.
 // Loads in "t" mode so CRLF to LF translation is performed on Windows.
 byte *COM_LoadMallocFile_TextMode_OSPath (const char *path, long *len_out);
+char *COM_LoadSaveFile (const char *path);
 
 // Attempts to parse an int, followed by a newline.
 // Returns advanced buffer position.

@@ -3920,7 +3920,10 @@ static void PF_parseentitydata (void)
 		end = COM_Parse (data + offset);
 		if (!strcmp (com_token, "{"))
 		{
-			end = ED_ParseEdict (end, ed);
+			// Unlike map and save loading, parseentitydata can target a live edict.
+			if (ed != qcvm->edicts)
+				memset (&ed->v, 0, qcvm->progs->entityfields * 4);
+			end = ED_ParseEdict (end, ed, false);
 			G_FLOAT (OFS_RETURN) = end - data;
 		}
 		else
