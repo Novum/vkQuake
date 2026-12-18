@@ -1386,6 +1386,7 @@ static void Host_Loadgame_f (void)
 	}
 
 	const qboolean want_fastload = !!strstr (Cmd_Argv (0), "fast") || autofastload.value;
+	SCR_BeginSaveLoad ();
 	q_strlcpy (savename, Cmd_Argv (1), sizeof (savename));
 
 	// the file might still be being written
@@ -1460,6 +1461,7 @@ static void Host_Loadgame_f (void)
 				M_ToggleMenu_f ();
 			game_changed = true;
 			was_recording = false;
+			SCR_BeginSaveLoad ();
 
 			Mem_Free (start);
 			start = (char *)COM_LoadMallocFile_TextMode_OSPath (name, NULL);
@@ -1506,8 +1508,9 @@ static void Host_Loadgame_f (void)
 
 	if (!fastload)
 	{
-		SCR_BeginLoadingPlaque ();
-		CL_Disconnect_f ();
+		// A user disconnect cancels the plaque. Keep it through local signon.
+		CL_Disconnect ();
+		Host_ShutdownServer (false);
 	}
 	else if (cls.demorecording) // demo playback can't deal with backward timestamps, so record a map change
 		CL_Stop_f ();
@@ -1745,7 +1748,8 @@ static void Host_Loadgame_f (void)
 	if (cls.state != ca_dedicated && !fastload)
 	{
 		CL_EstablishConnection ("local");
-		Host_Reconnect_f ();
+		if (key_dest == key_game)
+			IN_Activate ();
 	}
 	else
 		SCR_EndLoadingPlaque ();
