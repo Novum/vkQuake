@@ -192,7 +192,7 @@ Offset is filled in to contain the adjustment that must be added to the
 testing object's origin to get a point to use with the returned hull.
 ================
 */
-hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
+static hull_t *SV_HullForEntity (edict_t *ent, const vec3_t origin, vec3_t mins, vec3_t maxs, vec3_t offset)
 {
 	qmodel_t *model;
 	vec3_t	  size;
@@ -225,7 +225,7 @@ hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
 
 		// calculate an offset value to center the origin
 		VectorSubtract (hull->clip_mins, mins, offset);
-		VectorAdd (offset, ent->v.origin, offset);
+		VectorAdd (offset, origin, offset);
 	}
 	else
 	{ // create a temp hull from bounding box sizes
@@ -234,7 +234,7 @@ hull_t *SV_HullForEntity (edict_t *ent, vec3_t mins, vec3_t maxs, vec3_t offset)
 		VectorSubtract (ent->v.maxs, mins, hullmaxs);
 		hull = SV_HullForBox (hullmins, hullmaxs);
 
-		VectorCopy (ent->v.origin, offset);
+		VectorCopy (origin, offset);
 	}
 
 	return hull;
@@ -785,11 +785,19 @@ reenter:
 	}
 	else
 	{
-		t1 = DotProduct (plane->normal, ctx->start) - plane->dist;
-		t2 = DotProduct (plane->normal, ctx->end) - plane->dist;
+		// Use the same precision as the side tests above. Rounding both
+		// dot products to the plane distance would turn the split into 0/0.
+		t1 = DoublePrecisionDotProduct (plane->normal, ctx->start) - plane->dist;
+		t2 = DoublePrecisionDotProduct (plane->normal, ctx->end) - plane->dist;
 	}
 
 	side = t1 < 0;
+	if (t1 == t2)
+	{
+		// A rounded subsegment can straddle a plane parallel to the sweep.
+		num = node->children[side];
+		goto reenter;
+	}
 
 	midf = t1 / (t1 - t2);
 	if (midf < p1f)
@@ -820,13 +828,8 @@ reenter:
 		midf = (t1 - DIST_EPSILON) / (t1 - t2);
 	}
 
-	t1 = DoublePrecisionDotProduct (trace->plane.normal, ctx->start) - trace->plane.dist;
-	t2 = DoublePrecisionDotProduct (trace->plane.normal, ctx->end) - trace->plane.dist;
-	midf = (t1 - DIST_EPSILON) / (t1 - t2);
-
 	midf = CLAMP (0, midf, 1);
 	trace->fraction = midf;
-	VectorCopy (mid, trace->endpos);
 	VectorInterpolate (ctx->start, midf, ctx->end, trace->endpos);
 
 	return rht_impact;
@@ -1003,6 +1006,12 @@ eventually rotation) of the end points
 */
 trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, unsigned int hitcontents)
 {
+	return SV_ClipMoveToEntityAtOrigin (ent, ent->v.origin, start, mins, maxs, end, hitcontents);
+}
+
+trace_t
+SV_ClipMoveToEntityAtOrigin (edict_t *ent, const vec3_t origin, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, unsigned int hitcontents)
+{
 	trace_t trace;
 	vec3_t	offset;
 	vec3_t	start_l, end_l;
@@ -1015,7 +1024,7 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	VectorCopy (end, trace.endpos);
 
 	// get the clipping hull
-	hull = SV_HullForEntity (ent, mins, maxs, offset);
+	hull = SV_HullForEntity (ent, origin, mins, maxs, offset);
 
 	VectorSubtract (start, offset, start_l);
 	VectorSubtract (end, offset, end_l);
@@ -1078,12 +1087,9 @@ static void SV_ClipToLinks (areanode_t *node, moveclip_t *clip, const sv_ignore_
 	{
 		next = l->next;
 		touch = EDICT_FROM_AREA (l);
-		if (touch->v.solid == SOLID_NOT)
+		// QuakeC can change solid without relinking the entity (#362).
+		if (touch == clip->passedict || touch->v.solid == SOLID_NOT || touch->v.solid == SOLID_TRIGGER)
 			continue;
-		if (touch == clip->passedict)
-			continue;
-		if (touch->v.solid == SOLID_TRIGGER)
-			Sys_Error ("Trigger in clipping list");
 
 		if (clip->type == MOVE_NOMONSTERS && touch->v.solid != SOLID_BSP)
 			continue;
@@ -1392,4 +1398,36 @@ trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3
 trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict)
 {
 	return SV_MoveWithEdictIgnoreMask (start, mins, maxs, end, type, passedict, NULL);
+}
+
+qboolean SV_DropToFloor (edict_t *ent)
+{
+	vec3_t end;
+	VectorCopy (ent->v.origin, end);
+	end[2] -= 256;
+	trace_t trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
+	if (trace.fraction == 1 || trace.allsolid)
+		return false;
+
+	// Original maps rely on dropping out of solid. The FTE hull walk
+	// can also cross adjoining solid leaves into a different room (#787).
+	// For ambiguous spawns, keep Quake's decision about escaping the world.
+	if (trace.startsolid)
+	{
+		vec3_t	offset, start;
+		hull_t *hull = SV_HullForEntity (qcvm->edicts, qcvm->edicts->v.origin, ent->v.mins, ent->v.maxs, offset);
+		VectorSubtract (ent->v.origin, offset, start);
+		VectorSubtract (end, offset, end);
+		trace_t world = {.allsolid = true, .fraction = 1};
+		SV_SlowRecursiveHullCheck (hull, hull->firstclipnode, 0, 1, start, end, &world);
+		if (world.allsolid)
+			return false;
+	}
+
+	VectorCopy (trace.endpos, ent->v.origin);
+	SV_LinkEdict (ent, false);
+	ent->v.flags = (int)ent->v.flags | FL_ONGROUND;
+	if (trace.ent)
+		ent->v.groundentity = EDICT_TO_PROG (trace.ent);
+	return true;
 }

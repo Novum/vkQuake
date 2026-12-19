@@ -1278,29 +1278,7 @@ void() droptofloor
 */
 static void PF_droptofloor (void)
 {
-	edict_t *ent;
-	vec3_t	 end;
-	trace_t	 trace;
-
-	ent = PROG_TO_EDICT (pr_global_struct->self);
-
-	VectorCopy (ent->v.origin, end);
-	end[2] -= 256;
-
-	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, false, ent);
-
-	if (trace.fraction == 1 || trace.allsolid)
-		G_FLOAT (OFS_RETURN) = 0;
-	else
-	{
-		VectorCopy (trace.endpos, ent->v.origin);
-		SV_LinkEdict (ent, false);
-		ent->v.flags = (int)ent->v.flags | FL_ONGROUND;
-
-		if (trace.ent)
-			ent->v.groundentity = EDICT_TO_PROG (trace.ent);
-		G_FLOAT (OFS_RETURN) = 1;
-	}
+	G_FLOAT (OFS_RETURN) = SV_DropToFloor (PROG_TO_EDICT (pr_global_struct->self));
 }
 
 /*

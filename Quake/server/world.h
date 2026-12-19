@@ -72,11 +72,14 @@ int SV_TruePointContents (vec3_t p);
 // does not check any entities at all
 // the non-true version remaps the water current contents to content_water
 
+qboolean SV_DropToFloor (edict_t *ent);
 edict_t *SV_TestEntityPosition (edict_t *ent);
 
 #define CONTENTMASK_FROMQ1(c) (1u << (-(c)))
 #define CONTENTMASK_ANYSOLID  (CONTENTMASK_FROMQ1 (CONTENTS_SOLID) | CONTENTMASK_FROMQ1 (CONTENTS_CLIP))
 trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, unsigned int hitcontents);
+trace_t
+SV_ClipMoveToEntityAtOrigin (edict_t *ent, const vec3_t origin, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, unsigned int hitcontents);
 trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict);
 // Entities a move should not clip against, as a list rather than a per-edict
 // array: nothing to allocate or clear between moves. A big elevator can carry
