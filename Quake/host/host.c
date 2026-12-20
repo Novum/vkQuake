@@ -914,8 +914,11 @@ static void Host_CheckAutosave (void)
 {
 	float health_change, speed, elapsed, score;
 
-	if (sv_autosave.value <= 0.0f || sv_autosave_interval.value <= 0.f || svs.maxclients != 1 || sv_player->v.health <= 0.f || cl.intermission ||
-		Host_IsSaving ())
+	// SV_RunClients only sets sv_player for active clients.
+	if (svs.maxclients != 1 || !svs.clients->active)
+		return;
+
+	if (sv_autosave.value <= 0.0f || sv_autosave_interval.value <= 0.f || sv_player->v.health <= 0.f || cl.intermission || Host_IsSaving ())
 		return;
 
 	if (cls.signon == SIGNONS)
