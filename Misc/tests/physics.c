@@ -98,6 +98,70 @@ static void TestServerRate (void)
 	CHECK (fabs (host_netinterval - 1.0 / HOST_NETITERVAL_FREQ) < 1e-8);
 }
 
+// Peril mountain s17. The gondola climbs faster than stair smoothing.
+// Feed snapshots without a local server and render twice per tick.
+static void TestGondolaView (void)
+{
+	static entity_t entities[5];
+	static qmodel_t model;
+	InitSteppedLift (2, 12, vec3_origin, 128);
+	model.type = mod_alias;
+	model.emiteffect = model.traileffect = -1;
+	models[2].emiteffect = models[2].traileffect = -1;
+	sv.active = false;
+	cl.entities = entities;
+	cl.num_entities = cl.max_edicts = countof (entities);
+	cl.viewentity = 3;
+	cl.onground = true;
+	cl.stats[STAT_VIEWHEIGHT] = 22;
+	cl.stats[STAT_HEALTH] = 100;
+	cl.time = cl.mtime[0] = 1;
+	memset (entities, 0, sizeof (entities));
+	for (int i = 1; i < cl.num_entities; ++i)
+		entities[i].model = i == cl.viewentity ? &model : &models[2];
+	for (int tick = 0; tick < 72; ++tick)
+	{
+		const float z = tick * host_frametime * 105.902771;
+		cl.mtime[1] = cl.mtime[0];
+		cl.mtime[0] += host_frametime;
+		for (int i = 1; i < cl.num_entities; ++i)
+		{
+			entities[i].msgtime = cl.mtime[0];
+			VectorCopy (entities[i].msg_origins[0], entities[i].msg_origins[1]);
+			entities[i].msg_origins[0][0] = tick * host_frametime * 169.660263;
+			entities[i].msg_origins[0][2] = z;
+		}
+		// The first brush passes below the rider. The other two meet at
+		// a seam and must contribute their displacement only once.
+		entities[1].msg_origins[0][2] -= 4 + tick * 0.25f;
+		entities[2].msg_origins[0][1] = -128;
+		entities[4].msg_origins[0][1] = 128;
+		// Cross the step at x = -16 in the expanded player hull.
+		entities[3].msg_origins[0][0] += tick < 36 ? -17 : -15;
+		entities[3].msg_origins[0][2] += 24 + DIST_EPSILON + (tick < 36 ? 0 : 12);
+
+		// Starting a recording mid-ride resets the delta stream.
+		if (tick == 0 || tick == 18)
+			for (int i = 1; i < cl.num_entities; ++i)
+			{
+				entities[i].forcelink = true;
+				VectorCopy (entities[i].msg_origins[0], entities[i].msg_origins[1]);
+				VectorCopy (entities[i].msg_origins[0], entities[i].origin);
+			}
+		for (int frame = 1; frame <= 2; ++frame)
+		{
+			cl.oldtime = cl.time;
+			cl.time = cl.mtime[1] + host_frametime * frame / 2;
+			CL_RelinkEntities ();
+			V_SetupFrame ();
+			const double step = CLAMP (0.0, (tick - 36 + frame * 0.5) * host_frametime * 80, 12.0);
+			const double eye = entities[2].origin[2] + 24 + DIST_EPSILON + 22 + step;
+			CHECK (cl.onground && fabs (r_refdef.vieworg[2] - eye - 1.0 / 32) < 0.001);
+			CHECK (fabs (cl.viewent.origin[2] - eye) < 0.001);
+		}
+	}
+}
+
 // #256, #309, #953. Parse a real FitzQuake step update, then render
 // several times between messages. Later finish hints for an unchanged
 // frame must not restart either the pose or the movement.
@@ -395,6 +459,10 @@ int main (int argc, char **argv)
 	else if (!strcmp (argv[1], "physics-client"))
 	{
 		TestMatrix (TestRiderInterpolation);
+		TestMatrix (TestGondolaView);
+		cls.demoplayback = true;
+		TestMatrix (TestGondolaView);
+		cls.demoplayback = false;
 		TestMovementSpeed ();
 		TestInterpolation ();
 	}

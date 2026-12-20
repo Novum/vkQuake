@@ -718,7 +718,6 @@ void V_CalcRefdef (void)
 	vec3_t		  forward, right, up;
 	vec3_t		  angles;
 	float		  bob;
-	static float  oldz = 0;
 	static vec3_t punch = {0, 0, 0}; // johnfitz -- v_gunkick
 	float		  delta;			 // johnfitz -- v_gunkick
 
@@ -845,7 +844,7 @@ void V_CalcRefdef (void)
 	// johnfitz
 
 	// smooth out stair step ups
-	if (!noclip_anglehack && cl.onground && ent->origin[2] - oldz > 0) // johnfitz -- added exception for noclip
+	if (!noclip_anglehack && cl.onground && ent->origin[2] > cl.stair_z) // johnfitz -- added exception for noclip
 	// FIXME: noclip_anglehack is set on the server, so in a nonlocal game this won't work.
 	{
 		float steptime;
@@ -855,16 +854,12 @@ void V_CalcRefdef (void)
 			// FIXME	I_Error ("steptime < 0");
 			steptime = 0;
 
-		oldz += steptime * 80;
-		if (oldz > ent->origin[2])
-			oldz = ent->origin[2];
-		if (ent->origin[2] - oldz > 12)
-			oldz = ent->origin[2] - 12;
-		r_refdef.vieworg[2] += oldz - ent->origin[2];
-		view->origin[2] += oldz - ent->origin[2];
+		cl.stair_z = CLAMP (ent->origin[2] - 12, cl.stair_z + steptime * 80, ent->origin[2]);
+		r_refdef.vieworg[2] += cl.stair_z - ent->origin[2];
+		view->origin[2] += cl.stair_z - ent->origin[2];
 	}
 	else
-		oldz = ent->origin[2];
+		cl.stair_z = ent->origin[2];
 
 	if (chase_active.value)
 		Chase_UpdateForDrawing (); // johnfitz

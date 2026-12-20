@@ -202,7 +202,7 @@ typedef struct
 	double	 laststop;
 
 	float viewheight;
-	float crouch; // local amount for smoothing stepups
+	float stair_z; // smoothed player height, including rendered platform movement
 
 	qboolean paused; // send over by server
 	qboolean onground;

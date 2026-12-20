@@ -635,6 +635,34 @@ static void CL_RocketTrail (entity_t *ent, int type)
 	VectorCopy (ent->origin, ent->trailorg);
 }
 
+// Quake sends onground but not groundentity. Check the standing player
+// hull at the latest snapshot so entity interpolation order doesn't matter.
+static qboolean CL_OnPlatform (const entity_t *player, const entity_t *ent)
+{
+	qmodel_t *model = ent->model;
+	if (model->type != mod_brush || model->needload || ent->netstate.tagentity || !VectorCompare (ent->msg_angles[0], vec3_origin))
+		return false;
+
+	hull_t *hull = &model->hulls[1];
+	if (!hull->clipnodes)
+		return false;
+
+	// Both origins can be rounded to eighths independently.
+	const float tolerance = 0.25f;
+	vec3_t		start, end;
+	VectorSubtract (player->msg_origins[0], ent->msg_origins[0], start);
+	VectorCopy (start, end);
+	start[2] += tolerance;
+	end[2] -= tolerance;
+	for (int i = 0; i < 3; ++i)
+		if (start[i] + hull->clip_maxs[i] < model->mins[i] || end[i] + hull->clip_mins[i] > model->maxs[i])
+			return false;
+
+	trace_t trace = {.allsolid = true, .fraction = 1};
+	SV_RecursiveHullCheck (hull, start, end, &trace, CONTENTMASK_ANYSOLID);
+	return !trace.startsolid && trace.fraction < 1 && trace.plane.normal[2] > 0.7f;
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -693,6 +721,8 @@ void CL_RelinkEntities (void)
 
 	bobjrotate = anglemod (100 * cl.time);
 
+	const entity_t *rider = cl.onground && cl.viewentity > 0 && cl.viewentity < cl.num_entities ? &cl.entities[cl.viewentity] : NULL;
+
 	// start on the entity after the world
 	ent = (cl.entities != NULL) ? (cl.entities + 1) : NULL;
 	for (i = 1; i < cl.num_entities; i++, ent++)
@@ -743,7 +773,21 @@ void CL_RelinkEntities (void)
 		modelflags |= ent->model->flags;
 
 		if (ent->forcelink || teleported)
+		{
 			CL_ResetTrail (ent);
+			if (i == cl.viewentity)
+			{
+				cl.stair_z = ent->origin[2];
+				rider = NULL;
+			}
+		}
+		else if (rider && ent->origin[2] != oldorg[2] && CL_OnPlatform (rider, ent))
+		{
+			// Smooth only steps relative to the rendered deck, once per frame
+			// even at a seam between two moving brushes.
+			cl.stair_z += ent->origin[2] - oldorg[2];
+			rider = NULL;
+		}
 
 		// rotate binary objects locally
 		if (modelflags & EF_ROTATE)
