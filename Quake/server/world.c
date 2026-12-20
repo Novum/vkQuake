@@ -54,34 +54,6 @@ typedef struct
 	edict_t		*passedict;
 } moveclip_t;
 
-static qboolean SV_MoveIgnoresEdict (const sv_ignore_edicts_t *ignore_edicts, edict_t *ent)
-{
-	int lo, hi;
-
-	if (!ignore_edicts)
-		return false;
-
-	if (ignore_edicts->pusher == ent)
-		return true;
-
-	lo = 0;
-	hi = ignore_edicts->num_riders - 1;
-	while (lo <= hi)
-	{
-		const int	   mid = lo + (hi - lo) / 2;
-		edict_t *const at = ignore_edicts->riders[mid];
-
-		if (at == ent)
-			return true;
-		if (at < ent)
-			lo = mid + 1;
-		else
-			hi = mid - 1;
-	}
-
-	return false;
-}
-
 static qboolean SV_BoxNodeInPVS (vec3_t mins, vec3_t maxs, byte *pvs, qmodel_t *worldmodel, mnode_t *node)
 {
 	mplane_t *splitplane;
@@ -336,118 +308,68 @@ void SV_UnlinkEdict (edict_t *ent)
 	ent->area.prev = ent->area.next = NULL;
 }
 
-/*
-====================
-SV_AreaTriggerEdicts
-
-Spike -- just builds a list of entities (as edict nums uint16_t) within the area, rather than walking
-them and risking the list getting corrupt.
-====================
-*/
-static void SV_AreaTriggerEdicts (edict_t *ent, areanode_t *node, uint16_t *list, int *listcount, const int listspace)
+static qboolean SV_TriggerTouches (const edict_t *touch, const edict_t *ent)
 {
-	link_t	*l, *next;
-	edict_t *touch;
-
-	// touch linked edicts
-	for (l = node->trigger_edicts.next; l != &node->trigger_edicts; l = next)
-	{
-		next = l->next;
-		touch = EDICT_FROM_AREA (l);
-		if (touch == ent)
-			continue;
-		if (!touch->v.touch || touch->v.solid != SOLID_TRIGGER)
-			continue;
-		if (ent->v.absmin[0] > touch->v.absmax[0] || ent->v.absmin[1] > touch->v.absmax[1] || ent->v.absmin[2] > touch->v.absmax[2] ||
-			ent->v.absmax[0] < touch->v.absmin[0] || ent->v.absmax[1] < touch->v.absmin[1] || ent->v.absmax[2] < touch->v.absmin[2])
-			continue;
-
-		if (*listcount == listspace)
-			return; // should never happen
-
-		list[*listcount] = NUM_FOR_EDICT (touch);
-		(*listcount)++;
-	}
-
-	// recurse down both sides
-	if (node->axis == -1)
-		return;
-
-	if (ent->v.absmax[node->axis] > node->dist)
-		SV_AreaTriggerEdicts (ent, node->children[0], list, listcount, listspace);
-	if (ent->v.absmin[node->axis] < node->dist)
-		SV_AreaTriggerEdicts (ent, node->children[1], list, listcount, listspace);
+	if (touch->free || !touch->v.touch || touch->v.solid != SOLID_TRIGGER)
+		return false;
+	for (int i = 0; i < 3; ++i)
+		if (ent->v.absmin[i] > touch->v.absmax[i] || ent->v.absmax[i] < touch->v.absmin[i])
+			return false;
+	return true;
 }
 
-/*
-====================
-SV_TouchLinks
+// Reserve the slots while gathering. No callbacks run until the area walk
+// is complete, and each linked edict belongs to exactly one node.
+static void SV_AreaTriggerEdicts (edict_t *ent, areanode_t *node, uint16_t *list, int *count)
+{
+	for (link_t *l = node->trigger_edicts.next; l != &node->trigger_edicts; l = l->next)
+	{
+		edict_t *touch = EDICT_FROM_AREA (l);
+		if (touch == ent || !SV_TriggerTouches (touch, ent))
+			continue;
+		assert (*count < qcvm->num_edicts);
+		ED_Retain (touch);
+		list[(*count)++] = NUM_FOR_EDICT (touch);
+	}
 
-ericw -- copy the touching edicts to an array (on the hunk) so we can avoid
-iteating the trigger_edicts linked list while calling PR_ExecuteProgram
-which could potentially corrupt the list while it's being iterated.
-Based on code from Spike.
-====================
-*/
+	if (node->axis == -1)
+		return;
+	if (ent->v.absmax[node->axis] > node->dist)
+		SV_AreaTriggerEdicts (ent, node->children[0], list, count);
+	if (ent->v.absmin[node->axis] < node->dist)
+		SV_AreaTriggerEdicts (ent, node->children[1], list, count);
+}
+
 static void SV_TouchLinks (edict_t *ent)
 {
-	int old_self, old_other;
-	int listcount, retainedcount;
-
 	assert_always (!ent->free);
-
-	// Make a list of edicts num to take less stack space that edict_t*
-	// TODO : can list be a static variable ? SV_TouchLinks is only called from the main thread,
-	// but it is unclear if recursion could happen.
+	int count = 0;
 	TEMP_ALLOC (uint16_t, list, qcvm->num_edicts);
+	SV_AreaTriggerEdicts (ent, qcvm->areanodes, list, &count);
 
-	listcount = 0;
-	SV_AreaTriggerEdicts (ent, qcvm->areanodes, list, &listcount, qcvm->num_edicts);
-	ED_Retain (ent);
-
-	retainedcount = 0;
-	for (int i = 0; i < listcount; i++)
+	if (count)
 	{
-		edict_t *touch = EDICT_NUM (list[i]);
-		if (touch->free || touch == ent)
-			continue;
+		ED_Retain (ent);
+		const int old_self = pr_global_struct->self;
+		const int old_other = pr_global_struct->other;
+		for (int i = 0; i < count && !ent->free; ++i)
+		{
+			// An earlier callback can remove or move either participant.
+			edict_t *touch = EDICT_NUM (list[i]);
+			if (!SV_TriggerTouches (touch, ent))
+				continue;
+			pr_global_struct->self = EDICT_TO_PROG (touch);
+			pr_global_struct->other = EDICT_TO_PROG (ent);
+			pr_global_struct->time = qcvm->time;
+			PR_ExecuteProgram (touch->v.touch);
+		}
+		pr_global_struct->self = old_self;
+		pr_global_struct->other = old_other;
 
-		ED_Retain (touch);
-		list[retainedcount++] = list[i];
+		while (count)
+			ED_Release (EDICT_NUM (list[--count]));
+		ED_Release (ent);
 	}
-
-	old_self = pr_global_struct->self;
-	old_other = pr_global_struct->other;
-
-	for (int i = 0; i < retainedcount; i++)
-	{
-		edict_t *touch = EDICT_NUM (list[i]);
-		// Touch only live triggers that still overlap the entity.
-		if (touch->free || touch == ent)
-			continue;
-		if (!touch->v.touch || touch->v.solid != SOLID_TRIGGER)
-			continue;
-		if (ent->v.absmin[0] > touch->v.absmax[0] || ent->v.absmin[1] > touch->v.absmax[1] || ent->v.absmin[2] > touch->v.absmax[2] ||
-			ent->v.absmax[0] < touch->v.absmin[0] || ent->v.absmax[1] < touch->v.absmin[1] || ent->v.absmax[2] < touch->v.absmin[2])
-			continue;
-
-		pr_global_struct->self = EDICT_TO_PROG (touch);
-		pr_global_struct->other = EDICT_TO_PROG (ent);
-		pr_global_struct->time = qcvm->time;
-		PR_ExecuteProgram (touch->v.touch);
-
-		// Stop after the moving entity is removed.
-		if (ent->free)
-			break;
-	}
-
-	pr_global_struct->self = old_self;
-	pr_global_struct->other = old_other;
-
-	for (int i = retainedcount - 1; i >= 0; i--)
-		ED_Release (EDICT_NUM (list[i]));
-	ED_Release (ent);
-
 	TEMP_FREE (list);
 }
 
@@ -680,9 +602,12 @@ This could be a lot more efficient...
 */
 edict_t *SV_TestEntityPosition (edict_t *ent)
 {
-	trace_t trace;
+	return SV_TestEntityPositionWithIgnoreMask (ent, NULL);
+}
 
-	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, 0, ent);
+edict_t *SV_TestEntityPositionWithIgnoreMask (edict_t *ent, const sv_ignore_edicts_t *ignore)
+{
+	trace_t trace = SV_MoveWithEdictIgnoreMask (ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, MOVE_NORMAL, ent, ignore);
 
 	if (trace.startsolid)
 		return trace.ent ? trace.ent : qcvm->edicts;
@@ -1101,9 +1026,7 @@ static void SV_ClipToLinks (areanode_t *node, moveclip_t *clip, const sv_ignore_
 		if (clip->passedict && clip->passedict->v.size[0] && !touch->v.size[0])
 			continue; // points never interact
 
-		// last, after the cheap rejections: this walks a list, and almost every
-		// edict reaching this loop is discarded by the bbox test above
-		if (SV_MoveIgnoresEdict (ignore_edicts, touch))
+		if (ignore_edicts && (ignore_edicts->pusher == touch || (ignore_edicts->riders && SV_IgnorePusherRider (ignore_edicts, touch))))
 			continue;
 
 		// might intersect, so do an exact clip

@@ -263,6 +263,9 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     <ClCompile Include="..\..\Quake\server\server.c" />
     <ClCompile Include="..\..\Quake\server\move.c" />
     <ClCompile Include="..\..\Quake\server\physics.c" />
+    <ClCompile Include="..\..\Quake\server\pushers.c" />
+    <ClCompile Include="..\..\Quake\server\contacts.c" />
+    <ClCompile Include="..\..\Quake\server\pushgrid.c" />
     <ClCompile Include="..\..\Quake\server\user.c" />
     <ClCompile Include="..\..\Quake\platform\sys_sdl.c" />
     <ClCompile Include="..\..\Quake\platform\sys_sdl_unix.c">
@@ -1165,6 +1168,7 @@ copy "$(SolutionDir)\..\curl\curl-LICENSE.txt" "$(TargetDir)"</Command>
     <ClInclude Include="..\..\Quake\client\statusbar.h" />
     <ClInclude Include="..\..\Quake\renderer\screen.h" />
     <ClInclude Include="..\..\Quake\server\server.h" />
+    <ClInclude Include="..\..\Quake\server\pushers.h" />
     <ClInclude Include="..\..\Quake\sound\codec.h" />
     <ClInclude Include="..\..\Quake\sound\codec_internal.h" />
     <ClInclude Include="..\..\Quake\sound\flac.h" />

@@ -1344,7 +1344,6 @@ static void Host_Loadgame_f (void)
 	float		time, tfloat;
 	const char *data;
 	int			i;
-	edict_t	   *ent;
 	int			entnum;
 	int			version;
 	float		spawn_parms[NUM_TOTAL_SPAWN_PARMS];
@@ -1663,35 +1662,7 @@ static void Host_Loadgame_f (void)
 			data = ED_ParseGlobals (data);
 		}
 		else
-		{ // parse an edict
-			ent = EDICT_NUM (entnum);
-			if (entnum < qcvm->num_edicts)
-			{
-				ent->free = false;
-				memset (&ent->v, 0, qcvm->progs->entityfields * 4);
-			}
-			else
-			{
-				// adjust qcvm->num_edicts for consistency:
-				qcvm->num_edicts = q_max (qcvm->num_edicts, entnum + 1);
-				memset (ent, 0, qcvm->edict_size);
-
-				assert (!ent->free);
-
-				ent->baseline = nullentitystate;
-#if defined(DEBUG) || defined(_DEBUG)
-				// fill debug fields, they were overwriten above:
-				ent->qcvm_owner = qcvm;
-				ent->edict_ptr = ent;
-				ent->edict_num = entnum;
-#endif
-			}
-			data = ED_ParseEdict (data, ent);
-
-			// link it into the bsp tree
-			if (!ent->free)
-				SV_LinkEdict (ent, false);
-		}
+			data = ED_LoadEdict (data, entnum);
 
 		entnum++;
 	}
@@ -2102,7 +2073,7 @@ static void Host_Spawn_f (void)
 		// set up the edict
 		ent = host_client->edict;
 
-		memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+		ED_ClearFields (ent);
 		ent->v.colormap = NUM_FOR_EDICT (ent);
 		ent->v.team = (host_client->colors & 15) + 1;
 		ent->v.netname = PR_SetEngineString (host_client->name);

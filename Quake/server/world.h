@@ -62,8 +62,9 @@ void SV_LinkEdict (edict_t *ent, qboolean touch_triggers);
 // sets ent->v.absmin and ent->v.absmax
 // if touchtriggers, calls prog functions for the intersected triggers
 
+// Keep the pusher grid current through QuakeC spawns and relinks.
+void SV_PushGridEntityAllocated (edict_t *ent);
 void SV_PushGridEntityLinked (edict_t *ent);
-// server/physics.c: keeps the SV_PushMove spatial grid in sync with entities that move mid-tick
 
 int SV_PointContentsAllBsps (vec3_t p, edict_t *forent); // check all SOLID_BSP ents
 int SV_PointContents (vec3_t p);
@@ -81,19 +82,17 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 trace_t
 SV_ClipMoveToEntityAtOrigin (edict_t *ent, const vec3_t origin, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, unsigned int hitcontents);
 trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict);
-// Entities a move should not clip against, as a list rather than a per-edict
-// array: nothing to allocate or clear between moves. A big elevator can carry
-// hundreds of riders, so `riders` is binary searched and must be sorted
-// ascending by pointer. The pusher is held separately because it is not a rider
-// and would otherwise need inserting into that order.
+// Only the current push can temporarily ignore other riders.
 typedef struct
 {
-	edict_t **riders; /* caller owned, sorted ascending, may be NULL */
-	int		  num_riders;
-	edict_t	 *pusher; /* may be NULL */
+	edict_t					  *pusher;
+	const struct sv_contact_s *riders;
+	qboolean				   pending_only; // At the destination, earlier riders are already in place.
 } sv_ignore_edicts_t;
 
-trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict, const sv_ignore_edicts_t *ignore_edicts);
+qboolean SV_IgnorePusherRider (const sv_ignore_edicts_t *ignore, edict_t *ent);
+edict_t *SV_TestEntityPositionWithIgnoreMask (edict_t *ent, const sv_ignore_edicts_t *ignore);
+trace_t	 SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict, const sv_ignore_edicts_t *ignore_edicts);
 // mins and maxs are reletive
 
 // if the entire move stays in a solid volume, trace.allsolid will be set

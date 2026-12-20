@@ -1061,14 +1061,14 @@ void Host_ServerFrame (void)
 
 	Host_CheckAutosave ();
 
-	extern double sv_speeds_think_ms, sv_speeds_pusher_ms, sv_speeds_build_ms;
+	extern double sv_speeds_think_ms, sv_speeds_pusher_ms, sv_speeds_build_ms, sv_speeds_candidates;
 	extern int	  sv_speeds_thinks, sv_speeds_pushers, sv_speeds_pushables, sv_speeds_grid_entries;
 
 	if (!sv_speeds.value && interval_start != 0)
 	{
 		// reset on toggle so a later enable doesn't average across the gap
 		clients_ms = physics_ms = stats_ms = send_ms = 0;
-		sv_speeds_think_ms = sv_speeds_pusher_ms = sv_speeds_build_ms = 0;
+		sv_speeds_think_ms = sv_speeds_pusher_ms = sv_speeds_build_ms = sv_speeds_candidates = 0;
 		sv_speeds_thinks = sv_speeds_pushers = sv_speeds_pushables = sv_speeds_grid_entries = 0;
 		ticks = 0;
 		interval_start = 0;
@@ -1092,12 +1092,12 @@ void Host_ServerFrame (void)
 			double build = sv_speeds_build_ms / ticks;
 			Con_Printf (
 				"sv_speeds: %3d ticks | clients %.3f | physics %.3f [pushers %.3f (%.0f) thinks %.3f (%.0f) build %.3f loop %.3f] | stats %.3f | send %.3f "
-				"ms/tick | %d edicts, %.0f pushables, %.0f grid entries\n",
+				"ms/tick | %d edicts, %.0f pushables, %.0f grid entries, %.0f candidates\n",
 				ticks, clients_ms / ticks, physics, pushers, (double)sv_speeds_pushers / ticks, thinks, (double)sv_speeds_thinks / ticks, build,
 				physics - pushers - thinks - build, stats_ms / ticks, send_ms / ticks, qcvm->num_edicts, (double)sv_speeds_pushables / ticks,
-				(double)sv_speeds_grid_entries / ticks);
+				(double)sv_speeds_grid_entries / ticks, sv_speeds_candidates / ticks);
 			clients_ms = physics_ms = stats_ms = send_ms = 0;
-			sv_speeds_think_ms = sv_speeds_pusher_ms = sv_speeds_build_ms = 0;
+			sv_speeds_think_ms = sv_speeds_pusher_ms = sv_speeds_build_ms = sv_speeds_candidates = 0;
 			sv_speeds_thinks = sv_speeds_pushers = sv_speeds_pushables = sv_speeds_grid_entries = 0;
 			ticks = 0;
 			interval_start = t4;
@@ -1124,19 +1124,7 @@ static void CL_LoadCSProgs (void)
 			(PR_LoadProgs ("csprogs.dat", false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && qcvm->extfuncs.CSQC_DrawHud) ||
 			(PR_LoadProgs ("progs.dat", false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && qcvm->extfuncs.CSQC_DrawHud))
 		{
-			qcvm->max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
-			qcvm->edicts = (edict_t *)Mem_Alloc (qcvm->max_edicts * qcvm->edict_size);
-			qcvm->num_edicts = qcvm->reserved_edicts = 1;
-#if defined(DEBUG) || defined(_DEBUG)
-			// set debug fiels for all max_edicts
-			for (int i = 0; i < qcvm->max_edicts; i++)
-			{
-				edict_t *e = EDICT_NUM_NO_CHECK (i);
-				e->qcvm_owner = qcvm;
-				e->edict_ptr = e;
-				e->edict_num = i;
-			}
-#endif
+			ED_AllocStorage (CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS), 1);
 			if (!qcvm->extfuncs.CSQC_DrawHud)
 			{ // no simplecsqc entry points... abort entirely!
 				PR_ClearProgs (qcvm);

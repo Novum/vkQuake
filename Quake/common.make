@@ -307,6 +307,9 @@ OBJS := \
 	renderer/warp.o \
 	server/move.o \
 	server/physics.o \
+	server/pushers.o \
+	server/contacts.o \
+	server/pushgrid.o \
 	server/server.o \
 	server/user.o \
 	server/world.o \

@@ -3423,21 +3423,8 @@ void SV_SpawnServer (const char *server)
 	// load progs to get entity field count
 	PR_LoadProgs ("progs.dat", true, PROGHEADER_CRC, pr_ssqcbuiltins, pr_ssqcnumbuiltins);
 
-	// allocate server memory
-	/* Host_ClearMemory() called above already cleared the whole sv structure */
-	qcvm->max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);  // johnfitz -- max_edicts cvar
-	qcvm->edicts = (edict_t *)Mem_Alloc (qcvm->max_edicts * qcvm->edict_size); // ericw -- sv.edicts switched to use malloc()
-
-#if defined(DEBUG) || defined(_DEBUG)
-	for (int j = 0; j < qcvm->max_edicts; j++)
-	{
-		// set debug fiels for all max_edicts
-		edict_t *e = EDICT_NUM_NO_CHECK (j);
-		e->qcvm_owner = qcvm;
-		e->edict_ptr = e;
-		e->edict_num = j;
-	}
-#endif
+	// Reserve the world and client slots at the start of the edict array.
+	ED_AllocStorage (CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS), svs.maxclients + 1);
 
 	sv.datagram.maxsize = sizeof (sv.datagram_buf);
 	sv.datagram.cursize = 0;
@@ -3452,9 +3439,6 @@ void SV_SpawnServer (const char *server)
 	sv.reliable_datagram.data = sv.reliable_datagram_buf;
 
 	SV_AddSignonBuffer ();
-
-	// leave slots at start for clients only:
-	qcvm->num_edicts = qcvm->reserved_edicts = svs.maxclients + 1;
 
 	for (i = 0; i < svs.maxclients; i++)
 	{
@@ -3508,7 +3492,7 @@ void SV_SpawnServer (const char *server)
 
 	// Initialize entity 0 = World
 	ent = EDICT_NUM (0);
-	memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+	ED_ClearFields (ent);
 	ent->free = false;
 	ent->v.model = PR_SetEngineString (qcvm->worldmodel->name);
 	ent->v.modelindex = 1; // world model

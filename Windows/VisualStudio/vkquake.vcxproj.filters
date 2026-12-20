@@ -397,6 +397,15 @@
     <ClCompile Include="..\..\Quake\server\physics.c">
       <Filter>Server</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\server\pushers.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\server\contacts.c">
+      <Filter>Server</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\server\pushgrid.c">
+      <Filter>Server</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\server\user.c">
       <Filter>Server</Filter>
     </ClCompile>
@@ -1123,6 +1132,9 @@
       <Filter>Client</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\server\server.h">
+      <Filter>Server</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Quake\server\pushers.h">
       <Filter>Server</Filter>
     </ClInclude>
     <ClInclude Include="..\..\Quake\model\spritegn.h">

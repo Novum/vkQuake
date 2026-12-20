@@ -49,16 +49,52 @@ cvar_t saved2 = {"saved2", "0", CVAR_ARCHIVE_GAME};
 cvar_t saved3 = {"saved3", "0", CVAR_ARCHIVE_GAME};
 cvar_t saved4 = {"saved4", "0", CVAR_ARCHIVE_GAME};
 
-// The one and only Hook instance : no need to either lock or multiple instances,
-// because ED_* functions are only called from the main thread.
-static ED_AllocHook_func ED_ALLOC_HOOK = NULL;
-
-ED_AllocHook_func ED_AllocSetHook (ED_AllocHook_func alloc_hook)
+static void ED_SetIdentity (edict_t *ent, int num)
 {
-	ED_AllocHook_func previous = ED_ALLOC_HOOK;
-	ED_ALLOC_HOOK = alloc_hook;
+	ent->edict_num = (uint16_t)num;
+#if defined(DEBUG) || defined(_DEBUG)
+	ent->qcvm_owner = qcvm;
+	ent->edict_ptr = ent;
+#endif
+}
 
-	return previous;
+void ED_AllocStorage (int capacity, int reserved)
+{
+	assert (reserved <= capacity && capacity <= MAX_EDICTS);
+	qcvm->max_edicts = capacity;
+	qcvm->num_edicts = qcvm->reserved_edicts = reserved;
+	qcvm->edicts = Mem_Alloc ((size_t)capacity * qcvm->edict_size);
+	qcvm->physics = Mem_Alloc (capacity * sizeof (*qcvm->physics));
+
+	// Debug EDICT_NUM validates even slots that have not been allocated yet.
+#if defined(DEBUG) || defined(_DEBUG)
+	const int count = capacity;
+#else
+	const int count = reserved;
+#endif
+	for (int i = 0; i < count; ++i)
+		ED_SetIdentity (EDICT_NUM_NO_CHECK (i), i);
+}
+
+// Private movement state belongs to the old fields too. In particular,
+// fastload and slot reuse preserve the rest of the edict header.
+void ED_ClearFields (edict_t *ent)
+{
+	sv_physics_state_t *state = ED_Physics (ent);
+	state->support = (sv_pusher_support_t){0};
+	state->push_frame = 0;
+	memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+}
+
+// A new slot can still contain data from a longer, previously loaded save.
+static edict_t *ED_InitSlot (int num)
+{
+	edict_t *ent = EDICT_NUM (num);
+	memset (ent, 0, qcvm->edict_size);
+	ED_SetIdentity (ent, num);
+	qcvm->physics[num] = (sv_physics_state_t){0};
+	ent->baseline = nullentitystate;
+	return ent;
 }
 
 /*
@@ -80,42 +116,21 @@ edict_t *ED_Alloc (void)
 	if (e && ((e->freetime < MAX_EDICT_FREETIME_ALWAYS_REUSE) || (qcvm->time - e->freetime) > MIN_EDICT_AGE_FOR_REUSE))
 	{
 		assert (e->free && !e->retain_count);
-		memset (&e->v, 0, qcvm->progs->entityfields * 4);
+		ED_ClearFields (e);
 		e->free = false;
 
 		// pop HEAD
 		qcvm->free_list.head_index = (qcvm->free_list.head_index + 1) % MAX_EDICTS;
 		qcvm->free_list.size -= 1;
-
-		if (ED_ALLOC_HOOK)
-			ED_ALLOC_HOOK (e);
-
-		return e;
+	}
+	else
+	{
+		if (qcvm->num_edicts == qcvm->max_edicts)
+			Host_Error ("ED_Alloc: no free edicts (max_edicts is %i)", qcvm->max_edicts);
+		e = ED_InitSlot (qcvm->num_edicts++);
 	}
 
-	if (qcvm->num_edicts == qcvm->max_edicts) // johnfitz -- use sv.max_edicts instead of MAX_EDICTS
-		Host_Error ("ED_Alloc: no free edicts (max_edicts is %i)", qcvm->max_edicts);
-
-	e = EDICT_NUM (qcvm->num_edicts++);
-
-	// vso - 'new' free edicts are not necessarily clean after a load/fastload
-	// so completly reset their state from scratch in this case
-	// force clean slate to prevent problems
-	memset (e, 0, qcvm->edict_size);
-	e->free = false;
-
-	e->baseline = nullentitystate;
-
-#if defined(DEBUG) || defined(_DEBUG)
-	// fill debug fields, they were overwriten above:
-	e->qcvm_owner = qcvm;
-	e->edict_ptr = e;
-	e->edict_num = qcvm->num_edicts - 1;
-#endif
-
-	if (ED_ALLOC_HOOK)
-		ED_ALLOC_HOOK (e);
-
+	SV_PushGridEntityAllocated (e);
 	return e;
 }
 
@@ -1504,28 +1519,12 @@ qboolean ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned)
 		// adjust first we need it for consistenecy checks in EDICT_NUM / ED_Free..etc.
 		qcvm->num_edicts = q_max (previous_num_edicts, loaded_ent_num + 1);
 
-		// properly initialize the free edicts in previous_num_edicts..loaded_ent_num - 1 range:
+		// A forward reference reserves its target. Only the intervening
+		// slots are vacant, even if the previous save used the same slots.
 		for (int j = previous_num_edicts; j < loaded_ent_num; j++)
-		{
-			edict_t *new_edict = EDICT_NUM (j);
+			ED_Free (ED_InitSlot (j));
 
-			// proceed to the same init as new edicts in ED_Alloc: wipe all out, then deallocate it
-			// right away
-			memset (new_edict, 0, qcvm->edict_size);
-#if defined(DEBUG) || defined(_DEBUG)
-			// fill debug fields, they were overwriten above:
-			new_edict->qcvm_owner = qcvm;
-			new_edict->edict_ptr = new_edict;
-			new_edict->edict_num = j;
-#endif
-			assert (!new_edict->free);
-
-			ED_Free (new_edict);
-		}
-
-		edict_t *found_edict = EDICT_NUM (loaded_ent_num);
-
-		// mark loaded_ent_num as allocated :
+		edict_t *found_edict = loaded_ent_num >= previous_num_edicts ? ED_InitSlot (loaded_ent_num) : EDICT_NUM (loaded_ent_num);
 		if (found_edict->free)
 		{
 			ED_RemoveFromFreeList (found_edict);
@@ -1573,7 +1572,7 @@ ed should be a properly initialized empty edict.
 Used for initial level load and for savegames.
 ====================
 */
-const char *ED_ParseEdict (const char *data, edict_t *ent)
+static const char *ED_ReadEdict (const char *data, edict_t *ent, qboolean loading)
 {
 	ddef_t	*key;
 	char	 keyname[256];
@@ -1583,8 +1582,8 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 	init = false;
 
 	// clear it
-	if (ent != qcvm->edicts) // hack, this way never clear edict 0 = world
-		memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+	if (loading || ent != qcvm->edicts) // preserve worldspawn defaults only when parsing a map
+		ED_ClearFields (ent);
 
 	// go through all the dictionary pairs
 	while (1)
@@ -1688,7 +1687,51 @@ const char *ED_ParseEdict (const char *data, edict_t *ent)
 
 	if (!init)
 		ED_Free (ent);
+	else if (loading)
+		// Only revive occupied slots. Empty gaps left by forward
+		// references are already free and must not be queued twice.
+		ent->free = false;
 
+	return data;
+}
+
+const char *ED_ParseEdict (const char *data, edict_t *ent)
+{
+	return ED_ReadEdict (data, ent, false);
+}
+
+// Load one save record after its opening brace. Host_Loadgame_f
+// rebuilds the free list after all forward references have been read.
+const char *ED_LoadEdict (const char *data, int num)
+{
+	edict_t *ent;
+	if (num >= qcvm->num_edicts)
+	{
+		qcvm->num_edicts = num + 1;
+		ent = ED_InitSlot (num);
+	}
+	else
+		ent = EDICT_NUM (num);
+
+	data = ED_ReadEdict (data, ent, true);
+	if (ent->free)
+		return data;
+
+	// Older pushers flattened trapped pickups like corpses (#1028).
+	// Restore only a known player hull with the original size and base.
+	if (ent->v.solid == SOLID_TRIGGER && ((int)ent->v.flags & FL_ITEM) && !ent->v.mins[0] && !ent->v.mins[1] && VectorCompare (ent->v.mins, ent->v.maxs))
+	{
+		const hull_t *hull = &qcvm->worldmodel->hulls[1];
+		vec3_t		  size;
+		VectorSubtract (hull->clip_maxs, hull->clip_mins, size);
+		if (ent->v.mins[2] == hull->clip_mins[2] && VectorCompare (ent->v.size, size))
+		{
+			VectorCopy (hull->clip_mins, ent->v.mins);
+			VectorCopy (hull->clip_maxs, ent->v.maxs);
+		}
+	}
+
+	SV_LinkEdict (ent, false);
 	return data;
 }
 
@@ -1886,13 +1929,12 @@ void PR_ClearProgs (qcvm_t *vm)
 		Mem_Free ((void *)qcvm->knownstrings);
 		Mem_Free (qcvm->knownstringsowned);
 	}
+	Mem_Free (qcvm->physics);
 	Mem_Free (qcvm->edicts); // ericw -- sv.edicts switched to use malloc()
 	if (qcvm->fielddefs != (ddef_t *)((byte *)qcvm->progs + qcvm->progs->ofs_fielddefs))
 		Mem_Free (qcvm->fielddefs);
 	Mem_Free (qcvm->entityfieldofs);
 	Mem_Free (qcvm->progs); // spike -- pr_progs switched to use malloc (so menuqc doesn't end up stuck on the early hunk nor wiped on every map change)
-	if (qcvm->pusher_support)
-		HashMap_Destroy (qcvm->pusher_support);
 	HashMap_Destroy (qcvm->function_map);
 	HashMap_Destroy (qcvm->fielddefs_map);
 	HashMap_Destroy (qcvm->globaldefs_map);

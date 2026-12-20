@@ -2431,7 +2431,7 @@ static void PF_spawnclient (void)
 				SV_ConnectClient (i);
 				svs.clients[i].spawned = true;
 				ent = svs.clients[i].edict;
-				memset (&ent->v, 0, qcvm->progs->entityfields * 4);
+				ED_ClearFields (ent);
 				ent->v.colormap = NUM_FOR_EDICT (ent);
 				ent->v.team = (svs.clients[i].colors & 15) + 1;
 				ent->v.netname = PR_SetEngineString (svs.clients[i].name);

@@ -61,8 +61,6 @@ typedef struct edict_s
 	edict_t *edict_ptr;
 	// edicts are allocated and owned by one qcvm:
 	qcvm_t	*qcvm_owner;
-	// edict num is fixed after creation
-	uint64_t edict_num;
 #endif
 	link_t area; /* linked to a division node or leaf */
 
@@ -84,6 +82,7 @@ typedef struct edict_s
 
 	float		 freetime; /* sv.time when the object was freed */
 	qboolean	 free;
+	uint16_t	 edict_num;	   // stable index into per-VM arrays
 	unsigned int retain_count; /* prevents slot reuse while C code retains this edict */
 
 	entvars_t v; /* C exported fields from progs */
@@ -136,6 +135,8 @@ void		PR_ClearEngineString (int num);
 
 void PR_Profile_f (void);
 
+void	 ED_AllocStorage (int capacity, int reserved);
+void	 ED_ClearFields (edict_t *ent);
 edict_t *ED_Alloc (void);
 void	 ED_Free (edict_t *ed);
 void	 ED_Retain (edict_t *ed);
@@ -143,12 +144,6 @@ void	 ED_Release (edict_t *ed);
 void	 ED_RemoveFromFreeList (edict_t *ed);
 void	 ED_CheckFreeList (void);
 void	 ED_RebuildFreeList (bool force_free_reuse);
-
-typedef void (*ED_AllocHook_func) (edict_t *allocated_ed);
-
-// register a ED_AllocHook_func that will be called at each ED_Alloc,
-// passing the newly allocated allocated_ed. Returns the previously registered ED_AllocHook.
-ED_AllocHook_func ED_AllocSetHook (ED_AllocHook_func alloc_hook);
 
 // snapshot of the server state for writing a savegame on the save thread
 typedef struct savedata_s
@@ -174,6 +169,7 @@ void SaveData_Clear (savedata_t *save);
 void		ED_Print (edict_t *ed);
 void		ED_Write (savedata_t *save, edict_t *ed);
 const char *ED_ParseEdict (const char *data, edict_t *ent);
+const char *ED_LoadEdict (const char *data, int num);
 
 void		ED_WriteGlobals (savedata_t *save);
 const char *ED_ParseGlobals (const char *data);
@@ -398,6 +394,27 @@ typedef struct freelist_s
 	uint16_t circular_buffer[MAX_EDICTS];
 } freelist_t;
 
+// A blocked push restores the rider's support without rewinding the grid.
+typedef struct
+{
+	uint32_t frame, carry_frame;
+	uint16_t pusher, floor; // zero pusher means no confirmed ride
+} sv_pusher_support_t;
+
+// Indexed by edict number. Private physics state stays out of save snapshots.
+typedef struct
+{
+	sv_pusher_support_t support;
+
+	// Horizontal sections can translate before their scheduled think.
+	uint32_t push_frame;
+	float	 push_oldltime;
+	uint16_t push_parent;
+
+	// Hints validated against the current grid query and contact queue.
+	uint16_t push_candidate, push_contact;
+} sv_physics_state_t;
+
 struct qcvm_s
 {
 	dprograms_t	 *progs;
@@ -468,15 +485,18 @@ struct qcvm_s
 	areanode_t areanodes[AREA_NODES];
 	int		   numareanodes;
 
-	// pusher support records, keyed by edict number: only entities riding a
-	// pusher have one, so this stays far smaller than max_edicts
-	hash_map_t *pusher_support;
-	unsigned	pusher_support_frame;
+	sv_physics_state_t *physics;
+	uint32_t			physics_frame;
 };
 extern globalvars_t *pr_global_struct;
 
 extern qcvm_t *qcvm;
 void		   PR_SwitchQCVM (qcvm_t *nvm);
+
+static inline sv_physics_state_t *ED_Physics (const edict_t *ent)
+{
+	return &qcvm->physics[ent->edict_num];
+}
 
 extern const builtin_t pr_ssqcbuiltins[];
 extern const int	   pr_ssqcnumbuiltins;
