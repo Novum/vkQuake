@@ -358,6 +358,7 @@ typedef struct searchpath_s
 } searchpath_t;
 
 extern searchpath_t *com_searchpaths;
+pack_t				*COM_LoadEmbeddedPak (void);
 extern searchpath_t *com_base_searchpaths;
 
 extern THREAD_LOCAL qfileofs_t com_filesize;

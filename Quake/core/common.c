@@ -2369,6 +2369,24 @@ qboolean COM_GameDirMatches (const char *tdirs)
 	return false;
 }
 
+pack_t *COM_LoadEmbeddedPak (void)
+{
+	static byte *data;
+	if (!data)
+	{
+		data = Mem_Alloc (vkquake_pak_decompressed_size);
+		if (tinfl_decompress_mem_to_mem (data, vkquake_pak_decompressed_size, vkquake_pak, vkquake_pak_size, 0) != (size_t)vkquake_pak_decompressed_size)
+			Sys_Error ("Error extracting embedded pack");
+	}
+
+	int			   handle;
+	const qboolean modified = com_modified;
+	Sys_MemFileOpenRead (data, vkquake_pak_decompressed_size, &handle);
+	pack_t *pak = COM_LoadPackFile ("vkquake.pak", handle);
+	com_modified = modified;
+	return pak;
+}
+
 /*
 =================
 COM_AddGameDirectory -- johnfitz -- modified based on topaz's tutorial
@@ -2380,7 +2398,6 @@ static void COM_AddGameDirectoryRoot (const char *base, const char *dir, unsigne
 	searchpath_t *search;
 	pack_t		 *pak;
 	char		  pakfile[MAX_OSPATH];
-	static byte	 *vkquake_pak_extracted;
 
 	q_strlcpy (com_gamedir, va ("%s/%s", base, dir), sizeof (com_gamedir));
 
@@ -2411,30 +2428,13 @@ static void COM_AddGameDirectoryRoot (const char *base, const char *dir, unsigne
 
 		if ((i == 0) && (path_id == 1) && add_embedded)
 		{
-			size_t vkquake_pak_size_compressed = vkquake_pak_size, vkquake_pak_size_extracted = vkquake_pak_decompressed_size;
-			if (!vkquake_pak_extracted)
-			{
-				tinfl_decompressor inflator;
-				tinfl_init (&inflator);
-				vkquake_pak_extracted = Mem_Alloc (vkquake_pak_size_extracted);
-
-				tinfl_status decomp_status = tinfl_decompress (
-					&inflator, vkquake_pak, &vkquake_pak_size_compressed, vkquake_pak_extracted, vkquake_pak_extracted, &vkquake_pak_size_extracted,
-					TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-
-				if (TINFL_STATUS_DONE != decomp_status)
-					Sys_Error ("Error extracting embedded pack");
-			}
-			qboolean pak0_modified = com_modified;
-			Sys_MemFileOpenRead (vkquake_pak_extracted, vkquake_pak_size_extracted, &packhandle);
-			pak = COM_LoadPackFile ("vkquake.pak", packhandle);
+			pak = COM_LoadEmbeddedPak ();
 			search = (searchpath_t *)Mem_Alloc (sizeof (searchpath_t));
 			search->path_id = path_id;
 			search->pack = pak;
 			q_strlcpy (search->dir, dir, sizeof (search->dir));
 			search->next = com_searchpaths;
 			com_searchpaths = search;
-			com_modified = pak0_modified;
 		}
 
 		if (!pak)

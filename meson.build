@@ -274,7 +274,6 @@ srcs = [
     'Quake/net/loopback.c',
     'Quake/net/msg.c',
     'Quake/net/net.c',
-    'Quake/platform/main.c',
     'Quake/platform/steam.c',
     'Quake/platform/sys_sdl.c',
     'Quake/quakec/builtins.c',
@@ -513,9 +512,26 @@ incdirs = [
 
 executable(
     'vkquake',
-    [srcs, shaders_c],
+    ['Quake/platform/main.c', srcs, shaders_c],
     dependencies : deps,
     include_directories : incdirs,
     c_args : cflags,
     c_pch : 'Quake/pch.h',
     win_subsystem : 'windows')
+
+# Run server physics against a small in-memory world without starting SDL.
+physics_progs = custom_target('embed-physics-progs',
+    input : 'Misc/tests/qc/progs.dat',
+    output : 'physics_progs.c',
+    command : [bintoc, '@INPUT@', 'physics_progs', '@OUTPUT@'])
+pushers = executable(
+    'test-pushers',
+    ['Misc/tests/physics.c', 'Misc/tests/pushers.c', 'Misc/tests/collision.c', physics_progs, srcs, shaders_c],
+    dependencies : deps,
+    include_directories : incdirs,
+    c_args : cflags,
+    c_pch : 'Quake/pch.h',
+    build_by_default : false)
+foreach group : ['pushers', 'physics-saves', 'physics-collision', 'physics-rogue', 'physics-sections', 'physics-client']
+    test(group, pushers, args : [group], suite : 'physics')
+endforeach
