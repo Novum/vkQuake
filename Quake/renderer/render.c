@@ -1140,7 +1140,7 @@ static void R_ShowBoundingBoxes (cb_context_t *cbx)
 			if (pass == 1)
 			{
 				char text[16];
-				q_snprintf (text, sizeof (text), "%i", i);
+				q_snprintf (text, sizeof (text), "%i", ed->edict_num);
 				for (char *c = text; *c; c++)
 					*c |= 0x80; // the lines are already white so gold is more legible
 				Draw_String_3D (cbx, center, 8, text);
