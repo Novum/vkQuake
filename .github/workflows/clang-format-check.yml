@@ -10,7 +10,7 @@ jobs:
           - check: 'Quake'
           - check: 'Shaders'
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - uses: DoozyX/clang-format-lint-action@v0.18
       with:
         source: ${{ matrix.path['check'] }}

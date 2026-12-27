@@ -1,4 +1,4 @@
-name: Windows CI (mingw)
+name: Windows x86_64 CI (MSYS2)
 
 on: [push, pull_request]
 
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-        - { name: Windows (mingw64),  os: windows-latest, shell: 'msys2 {0}', msystem: mingw64, msys-env: mingw-w64-x86_64, makefile: Makefile.w64 }
+        - { name: Windows (ucrt64), os: windows-latest, shell: 'msys2 {0}', msystem: ucrt64, msys-env: mingw-w64-ucrt-x86_64, makefile: Makefile.w64 }
 
     steps:
     - name: Set up MSYS2
@@ -26,7 +26,7 @@ jobs:
           ${{ matrix.platform.msys-env }}-gcc
           ${{ matrix.platform.msys-env }}-glslang
 
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
 
     - name: Build MinGW
       run: |
