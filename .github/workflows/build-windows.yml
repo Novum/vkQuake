@@ -14,7 +14,7 @@ jobs:
         configuration: [Release, Debug]
         platform: [x64]
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Determine version
       id: version
       run: |
@@ -25,7 +25,7 @@ jobs:
         }
         "version=$version" >> $env:GITHUB_OUTPUT
     - name: Install Vulkan SDK
-      uses: jakoch/install-vulkan-sdk-action@v1.6.0
+      uses: jakoch/install-vulkan-sdk-action@v1.8.2
       with:
         vulkan_version: 1.4.341.1
         install_runtime: false
@@ -78,7 +78,7 @@ jobs:
             Packaging\Windows\vkQuake-Installer-*.exe
     - name: Attach to release
       if: matrix.configuration == 'Release' && startsWith(github.ref, 'refs/tags/')
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@v3
       with:
         draft: true
         files: |
