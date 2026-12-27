@@ -29,17 +29,17 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define FITZQUAKE_VERSION	 0.85 // johnfitz
 #define QUAKESPASM_VERSION	 0.97
-#define QUAKESPASM_VER_PATCH 0 // helper to print a string like 0.97.0
+#define QUAKESPASM_VER_PATCH 1 // helper to print a string like 0.97.1
 #ifndef QUAKESPASM_VER_SUFFIX
 #define QUAKESPASM_VER_SUFFIX // optional version suffix string literal like "-beta1"
 #endif
 
 #define VKQUAKE_VERSION_MAJOR 1
 #define VKQUAKE_VERSION_MINOR 38
-#define VKQUAKE_VER_PATCH	  0
+#define VKQUAKE_VER_PATCH	  1
 
 #define VKQUAKE_VERSION		   1.38
-#define VKQUAKE_COPYRIGHT_YEAR "2026"
+#define VKQUAKE_COPYRIGHT_YEAR "2027"
 
 #define LINUX_VERSION VKQUAKE_VERSION
 
