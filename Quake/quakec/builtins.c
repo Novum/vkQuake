@@ -1246,7 +1246,7 @@ static void PF_walkmove (void)
 	yaw = G_FLOAT (OFS_PARM0);
 	dist = G_FLOAT (OFS_PARM1);
 
-	if (!((int)ent->v.flags & (FL_ONGROUND | FL_FLY | FL_SWIM)))
+	if (ent->free || !((int)ent->v.flags & (FL_ONGROUND | FL_FLY | FL_SWIM)))
 	{
 		G_FLOAT (OFS_RETURN) = 0;
 		return;
