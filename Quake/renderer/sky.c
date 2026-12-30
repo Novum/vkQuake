@@ -92,6 +92,11 @@ static filedeps_t skybox_files;
 //
 //==============================================================================
 
+static int Sky_Layer_Compare (const void *left, const void *right)
+{
+	// order by the smallest texture_index.
+	return ((const skylayertexture_t *)left)->texture_index - ((const skylayertexture_t *)right)->texture_index;
+}
 /*
 =============
 Sky_LoadTexture
@@ -164,6 +169,10 @@ void Sky_LoadTexture (qmodel_t *mod, texture_t *mt, int tex_index)
 		.texture_index = tex_index};
 
 	VEC_PUSH (skylayers, loaded_skylayer);
+
+	// sort by smallest tex_index:
+	if (VEC_SIZE (skylayers) > 1)
+		qsort (skylayers, VEC_SIZE (skylayers), sizeof (*skylayers), Sky_Layer_Compare);
 
 	SDL_UnlockMutex (load_skytexture_mutex);
 
@@ -238,6 +247,10 @@ void Sky_LoadTextureQ64 (qmodel_t *mod, texture_t *mt, int tex_index)
 
 	VEC_PUSH (skylayers, loaded_skylayer);
 
+	// sort by smallest tex_index:
+	if (VEC_SIZE (skylayers) > 1)
+		qsort (skylayers, VEC_SIZE (skylayers), sizeof (*skylayers), Sky_Layer_Compare);
+
 	SDL_UnlockMutex (load_skytexture_mutex);
 
 	Mem_Free (front_rgba);
@@ -253,7 +266,9 @@ return the unique applicable skylayer, if any else return NULL.
 skylayertexture_t *Sky_GetSkyLayer (void)
 {
 	// TODO : We may have several loaded skylayers but only 1 is supported for now,
-	// so return the one with the smallest tex_index.
+	// so return the one with the smallest tex_index, i.e the first one of the list
+	// thanks to the Sky_Layer_Compare sorting.
+	//
 	skylayertexture_t *current_layer = NULL;
 
 	SDL_LockMutex (load_skytexture_mutex);
@@ -262,18 +277,7 @@ skylayertexture_t *Sky_GetSkyLayer (void)
 
 	if (nb_skylayers > 0)
 	{
-		int min_tex_index = INT_MAX;
-		int min_skylayer_index = INT_MAX;
-		for (int i = 0; i < nb_skylayers; i++)
-		{
-			if (skylayers[i].texture_index < min_tex_index)
-			{
-				min_skylayer_index = i;
-				min_tex_index = skylayers[i].texture_index;
-			}
-		}
-
-		current_layer = &skylayers[min_skylayer_index];
+		current_layer = &skylayers[0];
 	}
 
 	SDL_UnlockMutex (load_skytexture_mutex);
