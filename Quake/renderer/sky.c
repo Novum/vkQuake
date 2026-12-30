@@ -316,11 +316,15 @@ Returns the number of sky layers
 */
 size_t Sky_SkyLayersNb (void)
 {
+	size_t nb_layers = 0;
+
 	SDL_LockMutex (load_skytexture_mutex);
 
-	return VEC_SIZE (skylayers);
+	nb_layers = VEC_SIZE (skylayers);
 
 	SDL_UnlockMutex (load_skytexture_mutex);
+
+	return nb_layers;
 }
 
 static bool Skywind_is_enabled (void)
