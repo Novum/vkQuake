@@ -260,29 +260,24 @@ void Sky_LoadTextureQ64 (qmodel_t *mod, texture_t *mt, int tex_index)
 =============
 Sky_GetSkyLayer
 
-return the unique applicable skylayer, if any else return NULL.
+Return the skylayer of index layer_index, if any, else return a "void" skylayer.
 ==============
 */
-skylayertexture_t *Sky_GetSkyLayer (void)
+skylayertexture_t Sky_GetSkyLayer (size_t layer_index)
 {
-	// TODO : We may have several loaded skylayers but only 1 is supported for now,
-	// so return the one with the smallest tex_index, i.e the first one of the list
-	// thanks to the Sky_Layer_Compare sorting.
-	//
-	skylayertexture_t *current_layer = NULL;
-
 	SDL_LockMutex (load_skytexture_mutex);
 
-	const int nb_skylayers = VEC_SIZE (skylayers);
+	const size_t nb_skylayers = VEC_SIZE (skylayers);
 
-	if (nb_skylayers > 0)
+	if (nb_skylayers > 0 && layer_index < nb_skylayers)
 	{
-		current_layer = &skylayers[0];
+		SDL_UnlockMutex (load_skytexture_mutex);
+		return skylayers[layer_index];
 	}
 
 	SDL_UnlockMutex (load_skytexture_mutex);
 
-	return current_layer;
+	return (skylayertexture_t){0};
 }
 
 /*
@@ -308,7 +303,22 @@ void Sky_ClearSkyLayers (void)
 		}
 	}
 
-	VEC_FREE (skylayers);
+	VEC_CLEAR (skylayers);
+	SDL_UnlockMutex (load_skytexture_mutex);
+}
+
+/*
+=============
+Sky_SkyLayersNb
+Returns the number of sky layers
+==============
+*/
+size_t Sky_SkyLayersNb (void)
+{
+	SDL_LockMutex (load_skytexture_mutex);
+
+	return VEC_SIZE (skylayers);
+
 	SDL_UnlockMutex (load_skytexture_mutex);
 }
 
@@ -641,12 +651,14 @@ const char *Sky_GetSkyCommand (qboolean always)
 // absent from the next save's precache. Let a fresh load select both.
 qboolean Sky_CanReuseLayers (const qmodel_t *world)
 {
-	const skylayertexture_t *current_layer = Sky_GetSkyLayer ();
+	const skylayertexture_t current_layer = Sky_GetSkyLayer (0);
 
-	if (!current_layer)
+	if (!current_layer.solidskytexture)
 		return true;
 
-	return (current_layer->solidskytexture->owner == world) && (current_layer->alphaskytexture->owner == world);
+	assert (current_layer.alphaskytexture);
+
+	return (current_layer.solidskytexture->owner == world) && (current_layer.alphaskytexture->owner == world);
 }
 
 /*
@@ -1347,15 +1359,15 @@ void Sky_DrawSky (cb_context_t *cbx)
 	}
 
 	// current sky layer, if any:
-	const skylayertexture_t *sky_layer = Sky_GetSkyLayer ();
+	const skylayertexture_t sky_layer = Sky_GetSkyLayer (0);
 
 	float fog_density = (Fog_GetDensity () > 0) ? skyfog : 0.0f;
 
 	float color[4] = {0};
 	if (Fog_GetDensity () > 0)
 		Fog_GetColor (color); // color[3] is not used
-	else if (sky_layer)
-		memcpy (color, sky_layer->skyflatcolor, 3 * sizeof (float));
+	else if (sky_layer.solidskytexture)
+		memcpy (color, sky_layer.skyflatcolor, 3 * sizeof (float));
 
 	float constant_values[27];
 	memcpy (constant_values, vulkan_globals.view_projection_matrix, sizeof (vulkan_globals.view_projection_matrix));
@@ -1387,13 +1399,14 @@ void Sky_DrawSky (cb_context_t *cbx)
 	}
 	else if (!skybox.name[0])
 	{
-		if (!sky_layer)
+		if (!sky_layer.solidskytexture)
 		{
+			assert (!sky_layer.alphaskytexture);
 			R_EndDebugUtilsLabel (cbx);
 			return;
 		}
 		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect]);
-		VkDescriptorSet descriptor_sets[2] = {sky_layer->solidskytexture->descriptor_set, sky_layer->alphaskytexture->descriptor_set};
+		VkDescriptorSet descriptor_sets[2] = {sky_layer.solidskytexture->descriptor_set, sky_layer.alphaskytexture->descriptor_set};
 		vkCmdBindDescriptorSets (
 			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect].layout.handle, 0, 2, descriptor_sets, 0, NULL);
 		memcpy (&constant_values[20], r_refdef.vieworg, sizeof (r_refdef.vieworg));

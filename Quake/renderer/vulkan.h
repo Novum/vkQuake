@@ -813,8 +813,9 @@ typedef struct
 	int			 texture_index;
 } skylayertexture_t;
 
-skylayertexture_t *Sky_GetSkyLayer (void);
-void			   Sky_ClearSkyLayers (void);
+size_t			  Sky_SkyLayersNb (void);
+skylayertexture_t Sky_GetSkyLayer (size_t layer_index);
+void			  Sky_ClearSkyLayers (void);
 
 void R_ClearTextureChains (qmodel_t *mod, texchain_t chain);
 void R_ChainSurface (msurface_t *surf, texchain_t chain);
