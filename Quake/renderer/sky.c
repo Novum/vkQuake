@@ -29,10 +29,13 @@ float Fog_GetDensity (void);
 void  Fog_GetColor (float *c);
 
 extern atomic_uint32_t rs_skypolys; // for scr_speeds readout
-static float		   skyflatcolor[3];
 static float		   skymins[2][6], skymaxs[2][6];
 
-static gltexture_t *solidskytexture, *alphaskytexture;
+// vk only supports 1 sky layer but we still load all of them in (skylayers)
+// due to multithreaded loading (skylayers)
+// changes must be protected by load_skytexture_mutex
+static skylayertexture_t *skylayers;
+static SDL_Mutex		 *load_skytexture_mutex;
 
 extern cvar_t gl_farclip;
 cvar_t		  r_fastsky = {"r_fastsky", "0", CVAR_NONE};
@@ -55,9 +58,6 @@ static const int vec_to_st[6][3] = {{-2, 3, 1}, {2, 3, -1}, {1, 3, 2}, {-1, 3, -
 static float skyfog; // ericw
 
 #define SKYWIND_CFG "wind.cfg"
-
-static SDL_Mutex *load_skytexture_mutex;
-static int		  max_skytexture_index = -1;
 
 qboolean need_bounds;
 
@@ -122,7 +122,8 @@ void Sky_LoadTexture (qmodel_t *mod, texture_t *mt, int tex_index)
 		memcpy (back_data + y * halfwidth, src + halfwidth + y * mt->width, halfwidth);
 
 	q_snprintf (texturename, sizeof (texturename), "%s:%s_back", mod->name, mt->name);
-	solidskytexture = TexMgr_LoadImage (mod, texturename, halfwidth, mt->height, SRC_INDEXED, back_data, "", (src_offset_t)back_data, TEXPREF_NONE);
+	gltexture_t *solidskytexture =
+		TexMgr_LoadImage (mod, texturename, halfwidth, mt->height, SRC_INDEXED, back_data, "", (src_offset_t)back_data, TEXPREF_NONE);
 
 	// extract front layer and upload
 	r = g = b = count = 0;
@@ -145,21 +146,25 @@ void Sky_LoadTexture (qmodel_t *mod, texture_t *mt, int tex_index)
 		}
 	}
 
+	// reset  front_data because incremented in the loop above
 	front_data = back_data + halfwidth * mt->height;
 	q_snprintf (texturename, sizeof (texturename), "%s:%s_front", mod->name, mt->name);
 
-	// This is horrible but it matches the non-threaded behavior. Does this even make sense?
-	SDL_LockMutex (load_skytexture_mutex);
-	if (tex_index > max_skytexture_index)
-	{
-		max_skytexture_index = tex_index;
-		alphaskytexture = TexMgr_LoadImage (mod, texturename, halfwidth, mt->height, SRC_INDEXED, front_data, "", (src_offset_t)front_data, TEXPREF_ALPHA);
+	gltexture_t *alphaskytexture =
+		TexMgr_LoadImage (mod, texturename, halfwidth, mt->height, SRC_INDEXED, front_data, "", (src_offset_t)front_data, TEXPREF_ALPHA);
 
-		// calculate r_fastsky color based on average of all opaque foreground colors
-		skyflatcolor[0] = (float)r / (count * 255);
-		skyflatcolor[1] = (float)g / (count * 255);
-		skyflatcolor[2] = (float)b / (count * 255);
-	}
+	// add to skylayers:
+	SDL_LockMutex (load_skytexture_mutex);
+
+	const skylayertexture_t loaded_skylayer = (skylayertexture_t){
+		.solidskytexture = solidskytexture,
+		.alphaskytexture = alphaskytexture,
+		// Re- calculate r_fastsky color based on average of all opaque foreground colors
+		.skyflatcolor = {(float)r / (count * 255), (float)g / (count * 255), (float)b / (count * 255)},
+		.texture_index = tex_index};
+
+	VEC_PUSH (skylayers, loaded_skylayer);
+
 	SDL_UnlockMutex (load_skytexture_mutex);
 
 	Mem_Free (back_data);
@@ -193,7 +198,7 @@ void Sky_LoadTextureQ64 (qmodel_t *mod, texture_t *mt, int tex_index)
 
 	// Normal indexed texture for the back layer
 	q_snprintf (texturename, sizeof (texturename), "%s:%s_back", mod->name, mt->name);
-	solidskytexture = TexMgr_LoadImage (mod, texturename, mt->width, halfheight, SRC_INDEXED, back, "", (src_offset_t)back, TEXPREF_NONE);
+	gltexture_t *solidskytexture = TexMgr_LoadImage (mod, texturename, mt->width, halfheight, SRC_INDEXED, back, "", (src_offset_t)back, TEXPREF_NONE);
 
 	// front layer, convert to RGBA and upload
 	p = r = g = b = count = 0;
@@ -217,23 +222,90 @@ void Sky_LoadTextureQ64 (qmodel_t *mod, texture_t *mt, int tex_index)
 	}
 
 	q_snprintf (texturename, sizeof (texturename), "%s:%s_front", mod->name, mt->name);
-	// This is horrible but it matches the non-threaded behavior. Does this even make sense?
-	SDL_LockMutex (load_skytexture_mutex);
-	if (tex_index > max_skytexture_index)
-	{
-		max_skytexture_index = tex_index;
-		if (alphaskytexture)
-			TexMgr_FreeTexture (alphaskytexture);
 
-		alphaskytexture = TexMgr_LoadImage (mod, texturename, mt->width, halfheight, SRC_RGBA, front_rgba, "", (src_offset_t)front_rgba, TEXPREF_ALPHA);
-		// calculate r_fastsky color based on average of all opaque foreground colors
-		skyflatcolor[0] = (float)r / (count * 255);
-		skyflatcolor[1] = (float)g / (count * 255);
-		skyflatcolor[2] = (float)b / (count * 255);
-	}
+	gltexture_t *alphaskytexture =
+		TexMgr_LoadImage (mod, texturename, mt->width, halfheight, SRC_RGBA, front_rgba, "", (src_offset_t)front_rgba, TEXPREF_ALPHA);
+
+	// add to skylayers:
+	SDL_LockMutex (load_skytexture_mutex);
+
+	const skylayertexture_t loaded_skylayer = (skylayertexture_t){
+		.solidskytexture = solidskytexture,
+		.alphaskytexture = alphaskytexture,
+		// Re- calculate r_fastsky color based on average of all opaque foreground colors
+		.skyflatcolor = {(float)r / (count * 255), (float)g / (count * 255), (float)b / (count * 255)},
+		.texture_index = tex_index};
+
+	VEC_PUSH (skylayers, loaded_skylayer);
+
 	SDL_UnlockMutex (load_skytexture_mutex);
 
 	Mem_Free (front_rgba);
+}
+
+/*
+=============
+Sky_GetSkyLayer
+
+return the unique applicable skylayer, if any else return NULL.
+==============
+*/
+skylayertexture_t *Sky_GetSkyLayer (void)
+{
+	// TODO : We may have several loaded skylayers but only 1 is supported for now,
+	// so return the one with the smallest tex_index.
+	skylayertexture_t *current_layer = NULL;
+
+	SDL_LockMutex (load_skytexture_mutex);
+
+	const int nb_skylayers = VEC_SIZE (skylayers);
+
+	if (nb_skylayers > 0)
+	{
+		int min_tex_index = INT_MAX;
+		int min_skylayer_index = INT_MAX;
+		for (int i = 0; i < nb_skylayers; i++)
+		{
+			if (skylayers[i].texture_index < min_tex_index)
+			{
+				min_skylayer_index = i;
+				min_tex_index = skylayers[i].texture_index;
+			}
+		}
+
+		current_layer = &skylayers[min_skylayer_index];
+	}
+
+	SDL_UnlockMutex (load_skytexture_mutex);
+
+	return current_layer;
+}
+
+/*
+=============
+Sky_ClearSkyLayers
+==============
+*/
+void Sky_ClearSkyLayers (void)
+{
+	SDL_LockMutex (load_skytexture_mutex);
+
+	const int nb_skylayers = VEC_SIZE (skylayers);
+
+	if (nb_skylayers > 0)
+	{
+		for (int i = 0; i < nb_skylayers; i++)
+		{
+			if (skylayers[i].solidskytexture)
+				TexMgr_FreeTexture (skylayers[i].solidskytexture);
+
+			if (skylayers[i].alphaskytexture)
+				TexMgr_FreeTexture (skylayers[i].alphaskytexture);
+		}
+	}
+
+	VEC_FREE (skylayers);
+	SDL_UnlockMutex (load_skytexture_mutex);
 }
 
 static bool Skywind_is_enabled (void)
@@ -565,7 +637,12 @@ const char *Sky_GetSkyCommand (qboolean always)
 // absent from the next save's precache. Let a fresh load select both.
 qboolean Sky_CanReuseLayers (const qmodel_t *world)
 {
-	return (!solidskytexture || solidskytexture->owner == world) && (!alphaskytexture || alphaskytexture->owner == world);
+	const skylayertexture_t *current_layer = Sky_GetSkyLayer ();
+
+	if (!current_layer)
+		return true;
+
+	return (current_layer->solidskytexture->owner == world) && (current_layer->alphaskytexture->owner == world);
 }
 
 /*
@@ -608,9 +685,7 @@ void Sky_ClearAll (qboolean keep_brush)
 
 	if (!keep_brush)
 	{
-		solidskytexture = NULL;
-		alphaskytexture = NULL;
-		max_skytexture_index = -1;
+		Sky_ClearSkyLayers ();
 	}
 }
 
@@ -1267,13 +1342,16 @@ void Sky_DrawSky (cb_context_t *cbx)
 		skymaxs[0][i] = skymaxs[1][i] = -FLT_MAX;
 	}
 
+	// current sky layer, if any:
+	const skylayertexture_t *sky_layer = Sky_GetSkyLayer ();
+
 	float fog_density = (Fog_GetDensity () > 0) ? skyfog : 0.0f;
 
-	float color[4];
+	float color[4] = {0};
 	if (Fog_GetDensity () > 0)
 		Fog_GetColor (color); // color[3] is not used
-	else
-		memcpy (color, skyflatcolor, 3 * sizeof (float));
+	else if (sky_layer)
+		memcpy (color, sky_layer->skyflatcolor, 3 * sizeof (float));
 
 	float constant_values[27];
 	memcpy (constant_values, vulkan_globals.view_projection_matrix, sizeof (vulkan_globals.view_projection_matrix));
@@ -1305,13 +1383,13 @@ void Sky_DrawSky (cb_context_t *cbx)
 	}
 	else if (!skybox.name[0])
 	{
-		if (!solidskytexture || !alphaskytexture)
+		if (!sky_layer)
 		{
 			R_EndDebugUtilsLabel (cbx);
 			return;
 		}
 		R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect]);
-		VkDescriptorSet descriptor_sets[2] = {solidskytexture->descriptor_set, alphaskytexture->descriptor_set};
+		VkDescriptorSet descriptor_sets[2] = {sky_layer->solidskytexture->descriptor_set, sky_layer->alphaskytexture->descriptor_set};
 		vkCmdBindDescriptorSets (
 			cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.sky_layer_pipeline[variant][indirect].layout.handle, 0, 2, descriptor_sets, 0, NULL);
 		memcpy (&constant_values[20], r_refdef.vieworg, sizeof (r_refdef.vieworg));

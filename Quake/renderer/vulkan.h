@@ -805,6 +805,17 @@ void		Sky_LoadSkyBox (const char *name);
 const char *Sky_GetSkyCommand (qboolean always);
 void		Sky_SetSkyfog (float value);
 
+typedef struct
+{
+	gltexture_t *solidskytexture;
+	gltexture_t *alphaskytexture;
+	float		 skyflatcolor[3];
+	int			 texture_index;
+} skylayertexture_t;
+
+skylayertexture_t *Sky_GetSkyLayer (void);
+void			   Sky_ClearSkyLayers (void);
+
 void R_ClearTextureChains (qmodel_t *mod, texchain_t chain);
 void R_ChainSurface (msurface_t *surf, texchain_t chain);
 void R_DrawTextureChains (cb_context_t *cbx, qmodel_t *model, entity_t *ent, texchain_t chain);
