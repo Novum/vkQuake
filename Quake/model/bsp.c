@@ -292,9 +292,9 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 	const unsigned int effective_min_path_id = (mod->is_worldmodel ? 0 : mod->path_id);
 
 #ifdef BSP29_VALVE
-	if (mod->bspversion != BSPVERSION_VALVE && !q_strncasecmp (tx->name, "sky", 3))
+	if (mod->bspversion != BSPVERSION_VALVE && (tx->type == TEXTYPE_SKY))
 #else
-	if (!q_strncasecmp (tx->name, "sky", 3)) // sky texture //also note -- was strncmp, changed to match qbsp
+	if (tx->type == TEXTYPE_SKY) // sky texture //also note -- was strncmp, changed to match qbsp
 #endif
 	{
 		if (mod->bspversion == BSPVERSION_QUAKE64)
@@ -302,7 +302,7 @@ static void Mod_LoadTextureTask (int i, qmodel_t **ppmod)
 		else
 			Sky_LoadTexture (mod, tx, i);
 	}
-	else if (tx->name[0] == '*' || tx->name[0] == '!') // warping texture
+	else if (TEXTYPE_ISLIQUID (tx->type)) // warping texture
 	{
 		// external textures -- first look in "textures/mapname/" then look in "textures/"
 		COM_StripExtension (mod->name + 5, mapname, sizeof (mapname));
