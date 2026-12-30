@@ -265,19 +265,20 @@ Return the skylayer of index layer_index, if any, else return a "void" skylayer.
 */
 skylayertexture_t Sky_GetSkyLayer (size_t layer_index)
 {
+	skylayertexture_t returned_skylayer = {0};
+
 	SDL_LockMutex (load_skytexture_mutex);
 
 	const size_t nb_skylayers = VEC_SIZE (skylayers);
 
 	if (nb_skylayers > 0 && layer_index < nb_skylayers)
 	{
-		SDL_UnlockMutex (load_skytexture_mutex);
-		return skylayers[layer_index];
+		returned_skylayer = skylayers[layer_index];
 	}
 
 	SDL_UnlockMutex (load_skytexture_mutex);
 
-	return (skylayertexture_t){0};
+	return returned_skylayer;
 }
 
 /*
