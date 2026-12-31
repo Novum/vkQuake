@@ -28,6 +28,7 @@ enum
 cvar_t					 r_ssao = {"r_ssao", "1", CVAR_ARCHIVE};
 static cvar_t			 r_ssao_radius = {"r_ssao_radius", "32", CVAR_ARCHIVE};
 static cvar_t			 r_ssao_strength = {"r_ssao_strength", "1.0", CVAR_ARCHIVE};
+static cvar_t			 r_ssao_noise_phases = {"r_ssao_noise_phases", "4", CVAR_ARCHIVE};
 vulkan_pipeline_layout_t ssao_layout;
 vulkan_pipeline_t		 ssao_pipelines[MAIN_RENDER_PASS_VARIANT_COUNT];
 vulkan_pipeline_layout_t ssao_compute_layout;
@@ -59,6 +60,7 @@ void R_InitSSAO (void)
 	Cvar_RegisterVariable (&r_ssao);
 	Cvar_RegisterVariable (&r_ssao_radius);
 	Cvar_RegisterVariable (&r_ssao_strength);
+	Cvar_RegisterVariable (&r_ssao_noise_phases);
 #ifdef _DEBUG
 	Cvar_RegisterVariable (&r_ssao_debug);
 #endif
@@ -477,8 +479,18 @@ void R_ComputeSSAO (cb_context_t *cbx)
 	vulkan_globals.vk_cmd_pipeline_barrier (
 		cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &read_barrier, 0, NULL, 0, NULL);
 
+	// Frame index for noise.
+	static uint8_t frame_index = 0; // TODO: global frame index?
+	int			   frame_index_effective = frame_index;
+	if (r_ssao_noise_phases.value > 0)
+	{
+		frame_index++;
+		frame_index_effective = (frame_index + 1) % (int)r_ssao_noise_phases.value;
+		frame_index_effective *= 288; // good fudge
+	}
+	constants.settings[2] = frame_index_effective; 
+
 	// Match texture coordinates to the actual view rectangle.
-	constants.settings[2] = 0; // Only the second denoiser pass applies final weighting and visibility scaling.
 	constants.viewport[0] = ao_width;
 	constants.viewport[1] = ao_height;
 	constants.viewport[2] = 2.0f * ao_width * scale / r_scene_vrect.width / vulkan_globals.projection_matrix[0];
@@ -500,6 +512,7 @@ void R_ComputeSSAO (cb_context_t *cbx)
 		cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &read_barrier, 0, NULL, 0, NULL);
 
 	// Each denoiser invocation writes two horizontal pixels.
+	constants.settings[2] = 0; // Only the second denoiser pass applies final weighting and visibility scaling.
 	constants.viewport[0] = ao_width;
 	constants.viewport[1] = ao_height;
 	const uint32_t		  filter_groups_x = (ao_width + 15) / 16;
@@ -516,6 +529,22 @@ void R_ComputeSSAO (cb_context_t *cbx)
 		.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
 	vulkan_globals.vk_cmd_pipeline_barrier (
 		cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &filter_barrier, 0, NULL, 0, NULL);
+
+	if (half_resolution) // Do more denoise for 1/2 resolution.
+	{
+		const VkDescriptorSet filter_sets1[] = {working_read[filtered_image], working_read[edges_image], working_write[ao_image]}; // flipped in & out
+		vulkan_globals.vk_cmd_bind_descriptor_sets (
+			cb, VK_PIPELINE_BIND_POINT_COMPUTE, ssao_filter_pipeline.layout.handle, 0, countof (filter_sets1), filter_sets1, 0, NULL);
+		vulkan_globals.vk_cmd_dispatch (cb, filter_groups_x, (ao_height + 7) / 8, 1);
+		vulkan_globals.vk_cmd_pipeline_barrier (
+			cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &filter_barrier, 0, NULL, 0, NULL);
+
+		vulkan_globals.vk_cmd_bind_descriptor_sets (
+			cb, VK_PIPELINE_BIND_POINT_COMPUTE, ssao_filter_pipeline.layout.handle, 0, countof (filter_sets), filter_sets, 0, NULL);
+		vulkan_globals.vk_cmd_dispatch (cb, filter_groups_x, (ao_height + 7) / 8, 1);
+		vulkan_globals.vk_cmd_pipeline_barrier (
+			cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &filter_barrier, 0, NULL, 0, NULL);
+	}
 
 	const VkDescriptorSet final_sets[] = {working_read[filtered_image], working_read[edges_image], working_write[ao_image]};
 	constants.settings[2] = 1; // Apply the final visibility scale.

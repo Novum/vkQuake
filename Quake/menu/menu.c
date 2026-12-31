@@ -2679,7 +2679,7 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 		const int row = GRAPHICS_OPT_AMBIENT_OCCLUSION - (vulkan_globals.ray_query ? 0 : 1);
 		M_PreviewRow (cbx, row, top + CHARACTER_SIZE * row);
 		M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * row, "Ambient Occlusion");
-		const char *ao_modes[] = {"off", "low", "medium", "high"};
+		const char *ao_modes[] = {"off", "high (1/2 res)", "medium", "high"};
 		M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * row, ao_modes[(int)CLAMP (0, r_ssao.value, 3)]);
 	}
 

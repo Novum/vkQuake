@@ -32,6 +32,16 @@ layout (r8, set = 3, binding = 0) uniform writeonly image2D out_working_edges;
 #include "gtao.inc"
 #include "thread_group_tiling.inc"
 
+// Luma XeGTAO.hlsl
+#ifndef VISIBILITY_BITMASK
+#define VISIBILITY_BITMASK 1
+#endif
+
+// Luma XeGTAO.hlsl
+#ifndef VIEW_CENTERED_SLICES_ENABLED
+#define VIEW_CENTERED_SLICES_ENABLED 1
+#endif
+
 // Precision boundaries follow XeGTAO_MainPass and its helpers (see gtao.inc).
 
 vec3 compute_viewspace_position (vec2 screen_pos, float viewspace_depth)
@@ -121,6 +131,54 @@ bool matching_depth_footprint (uvec2 pixel, vec2 pixel_size, float radius)
 	return true;
 }
 
+#if VISIBILITY_BITMASK > 0
+#define SECTOR_COUNT 32u
+#define THICKNESS_RATIO 0.55
+uint vb_update_sectors (float min_horizon, float max_horizon)
+{
+	uint start = uint (min_horizon * float (SECTOR_COUNT));
+	uint angle = uint (round ((max_horizon - min_horizon) * float (SECTOR_COUNT)));
+	if (angle == 0u) 
+		return 0u;
+	uint angle_bitfield = 0xffffffffu >> (SECTOR_COUNT - angle);
+	return angle_bitfield << start;
+}
+uint vb_process_sample (vec3 delta, half3 view_vec, half n, float sampling_direction, float effect_radius)
+{
+	float distance_squared = dot (delta, delta);
+	if (distance_squared <= 0.0 || distance_squared >= effect_radius * effect_radius)
+		return 0u;
+
+	vec3 view = normalize (vec3 (view_vec));
+	vec3 delta_back = delta - view * (effect_radius * THICKNESS_RATIO);
+	if (dot (delta_back, delta_back) <= 0.0)
+		return 0u;
+
+	vec2 horizon_cos = vec2 (dot (normalize (delta), view), dot (normalize (delta_back), view));
+	vec2 horizon = vec2 (fast_acos (half (horizon_cos.x)), fast_acos (half (horizon_cos.y)));
+	horizon = smoothstep (0.0, 1.0, (sampling_direction * -horizon - float (n) + 1.570796) / 3.141593);
+	horizon = sampling_direction >= 0.0 ? horizon.yx : horizon.xy;
+
+	return vb_update_sectors (horizon.x, horizon.y);
+}
+#endif
+
+#if VIEW_CENTERED_SLICES_ENABLED > 0
+vec3 vcs_direction(vec3 viewVec, float cosAngle, float sinAngle)
+{
+	float k = 1.0 / (1.0 - viewVec.z);
+	float xy = -viewVec.x * viewVec.y * k;
+	vec3 axisX = vec3 (1.0 - viewVec.x * viewVec.x * k, xy, viewVec.x);
+	vec3 axisY = vec3 (xy, 1.0 - viewVec.y * viewVec.y * k, viewVec.y);
+	return axisX * cosAngle + axisY * sinAngle;
+}
+
+vec2 vcs_project_slice(vec3 sliceDir, vec3 pixCenterPos, vec2 viewMulPixelSize)
+{
+	return normalize ((sliceDir.xy * pixCenterPos.z - pixCenterPos.xy * sliceDir.z) / viewMulPixelSize);
+}
+#endif
+
 void main ()
 {
 	uvec2		   pixel = tiled_global_invocation_id ();
@@ -134,10 +192,11 @@ void main ()
 		return;
 	}
 	uint  index = texelFetch (hilbert_lut, ivec2 (pixel & 63u), 0).r;
+	index += int(pc.settings.z);
 	half2 noise = half2 (fract (0.5 + float (index) * vec2 (0.75487766624669276, 0.56984029099805326)));
-	// Low: half resolution with Medium's 2x2x2 samples; High: 3x3x2.
-	half  slice_count = half (pc.settings.w);
-	half  steps_per_slice = slice_count < half (3.0) ? half (2.0) : half (3.0);
+	// HalfRes: 4x3x2; Medium 2x3x2; High: 3x3x2.
+	half  slice_count = half (quality == 1u ? 4u : quality);
+	half  steps_per_slice = half (3.0);
 
 	vec2 normalized_screen_pos = (pixel + vec2 (0.5)) * c.viewport_pixel_size;
 
@@ -154,8 +213,13 @@ void main ()
 	half4 edges_lrtb = calculate_edges (viewspace_z, pix_lz, pix_rz, pix_tz, pix_bz);
 	imageStore (out_working_edges, ivec2 (pixel), vec4 (pack_edges (edges_lrtb)));
 
+	half effect_radius = half (c.effect_radius);
+#if VISIBILITY_BITMASK == 0
+	effect_radius *= half (1.457);
+#endif
+
 	half mask_z = viewspace_z * half (0.99920);
-	half mask_radius = half (c.effect_radius) * half (1.457) / half (float (mask_z) * c.ndc_to_view_mul_x_pixel_size.x);
+	half mask_radius = effect_radius / half (float (mask_z) * c.ndc_to_view_mul_x_pixel_size.x);
 	if (matching_depth_footprint (pixel, c.viewport_pixel_size, float (mask_radius)))
 	{
 		imageStore (out_working_ao_term, ivec2 (pixel), vec4 (2.0 / 3.0));
@@ -175,14 +239,15 @@ void main ()
 	vec3  pix_center_pos = compute_viewspace_position (normalized_screen_pos, viewspace_z);
 	half3 view_vec = half3 (normalize (-pix_center_pos));
 
-	half effect_radius = half (c.effect_radius) * half (1.457);
 	half sample_distribution_power = half (2.0);
-	half falloff_range = half (0.615) * effect_radius;
 
+#if VISIBILITY_BITMASK == 0
+	half falloff_range = half (0.615) * effect_radius;
 	half falloff_from = effect_radius * (half (1.0) - half (c.effect_falloff_range));
 
 	half falloff_mul = half (-1.0) / falloff_range;
 	half falloff_add = falloff_from / falloff_range + half (1.0);
+#endif
 
 	half world_visibility = half (0.0);
 	half scene_visibility = half (0.0);
@@ -198,26 +263,37 @@ void main ()
 
 	half screenspace_radius = effect_radius / half (pixel_dir_rb_viewspace_size_at_center_z.x);
 
+#if VISIBILITY_BITMASK == 0
 	half small_radius_fade = clamp ((half (10.0) - screenspace_radius * resolution_scale) / half (100.0), half (0.0), half (1.0)) * half (0.5);
 	world_visibility += small_radius_fade;
 	scene_visibility += small_radius_fade;
+#endif
 
 	half min_s = pixel_too_close_threshold / screenspace_radius;
 
-	for (half slice = half (0.0); slice < half (max (quality, 2u)); slice++)
+	for (half slice = half (0.0); slice < half (quality == 1u ? 4u : quality); slice++)
 	{
 		half slice_k = (slice + noise_slice) / slice_count;
 
 		half  phi = slice_k * half (3.1415926535897932384626433832795);
 		half  cos_phi = cos (phi);
 		half  sin_phi = sin (phi);
+
+#if VIEW_CENTERED_SLICES_ENABLED == 0
 		half2 omega = half2 (cos_phi, -sin_phi);
+#else
+	vec3  slice_dir = vcs_direction (normalize (-pix_center_pos), float (cos_phi), float (sin_phi));
+	half3 ortho_direction_vec = half3 (slice_dir);
+	half2 omega = half2 (vcs_project_slice (slice_dir, pix_center_pos, c.ndc_to_view_mul_x_pixel_size));
+#endif
 
 		omega *= screenspace_radius;
 
+#if VIEW_CENTERED_SLICES_ENABLED == 0
 		half3 direction_vec = half3 (cos_phi, sin_phi, half (0.0));
 
 		half3 ortho_direction_vec = direction_vec - (dot (direction_vec, view_vec) * view_vec);
+#endif
 
 		half3 axis_vec = normalize (cross (ortho_direction_vec, view_vec));
 
@@ -230,6 +306,10 @@ void main ()
 
 		half n = sign_norm * fast_acos (cos_norm);
 
+#if VISIBILITY_BITMASK == 1
+		uint global_occluded_bitfield_world = 0u;
+		uint global_occluded_bitfield_scene = 0u;
+#else
 		half low_horizon_cos0 = cos (n + half (1.5707963267948966192313216916398));
 		half low_horizon_cos1 = cos (n - half (1.5707963267948966192313216916398));
 
@@ -237,8 +317,9 @@ void main ()
 		half world_horizon_cos1 = low_horizon_cos1;
 		half scene_horizon_cos0 = low_horizon_cos0;
 		half scene_horizon_cos1 = low_horizon_cos1;
+#endif
 
-		for (half step = half (0.0); step < half (quality < 3u ? 2u : 3u); step++)
+		for (half step = half (0.0); step < half (3.0); step++)
 		{
 			half step_base_noise = (slice + step * steps_per_slice) * half (0.6180339887498948482);
 			half step_noise = fract (noise_sample + step_base_noise);
@@ -267,6 +348,11 @@ void main ()
 
 			vec3 world_sample_delta0 = world_sample_pos0 - pix_center_pos;
 			vec3 world_sample_delta1 = world_sample_pos1 - pix_center_pos;
+
+			bool in_bounds0 = all (greaterThanEqual (sample_screen_pos0, vec2 (0))) && all (lessThanEqual (sample_screen_pos0, vec2 (1)));
+			bool in_bounds1 = all (greaterThanEqual (sample_screen_pos1, vec2 (0))) && all (lessThanEqual (sample_screen_pos1, vec2 (1)));
+
+#if VISIBILITY_BITMASK == 0
 			half world_sample_dist0 = half (length (world_sample_delta0));
 			half world_sample_dist1 = half (length (world_sample_delta1));
 
@@ -274,8 +360,6 @@ void main ()
 			half3 world_sample_horizon_vec1 = half3 (world_sample_delta1 / float (world_sample_dist1));
 			half  world_weight0 = clamp (world_sample_dist0 * falloff_mul + falloff_add, half (0.0), half (1.0));
 			half  world_weight1 = clamp (world_sample_dist1 * falloff_mul + falloff_add, half (0.0), half (1.0));
-			bool  in_bounds0 = all (greaterThanEqual (sample_screen_pos0, vec2 (0))) && all (lessThanEqual (sample_screen_pos0, vec2 (1)));
-			bool  in_bounds1 = all (greaterThanEqual (sample_screen_pos1, vec2 (0))) && all (lessThanEqual (sample_screen_pos1, vec2 (1)));
 			world_weight0 *= sample_depth0.x < 65504.0 && in_bounds0 ? half (1.0) : half (0.0);
 			world_weight1 *= sample_depth1.x < 65504.0 && in_bounds1 ? half (1.0) : half (0.0);
 
@@ -315,8 +399,38 @@ void main ()
 			world_horizon_cos1 = max (world_horizon_cos1, world_shc1);
 			scene_horizon_cos0 = max (scene_horizon_cos0, scene_shc0);
 			scene_horizon_cos1 = max (scene_horizon_cos1, scene_shc1);
+#else
+			uint world_sectors0 = in_bounds0 && sample_depth0.x < 65504.0 ? vb_process_sample (world_sample_delta0, view_vec, n, -1.0, float (effect_radius)) : 0u;
+			uint world_sectors1 = in_bounds1 && sample_depth1.x < 65504.0 ? vb_process_sample (world_sample_delta1, view_vec, n,  1.0, float (effect_radius)) : 0u;
+
+			uint scene_sectors0 = world_sectors0;
+			uint scene_sectors1 = world_sectors1;
+
+			if (sample_depth0.x != sample_depth0.y)
+			{
+				scene_sectors0 = 0u;
+				if (in_bounds0 && sample_depth0.y < 65504.0)
+				{
+					vec3 scene_delta = compute_viewspace_position (sample_screen_pos0, sample_depth0.y) - pix_center_pos;
+					scene_sectors0 = vb_process_sample (scene_delta, view_vec, n, -1.0, float (effect_radius));
+				}
+			}
+			if (sample_depth1.x != sample_depth1.y)
+			{
+				scene_sectors1 = 0u;
+				if (in_bounds1 && sample_depth1.y < 65504.0)
+				{
+					vec3 scene_delta = compute_viewspace_position (sample_screen_pos1, sample_depth1.y) - pix_center_pos;
+					scene_sectors1 = vb_process_sample (scene_delta, view_vec, n, 1.0, float (effect_radius));
+				}
+			}
+
+			global_occluded_bitfield_world |= world_sectors0 | world_sectors1;
+			global_occluded_bitfield_scene |= scene_sectors0 | scene_sectors1;
+#endif
 		}
 
+#if VISIBILITY_BITMASK == 0
 		projected_normal_vec_length = mix (projected_normal_vec_length, half (1.0), half (0.05));
 
 		half world_h0 = -fast_acos (world_horizon_cos1);
@@ -339,6 +453,10 @@ void main ()
 		world_visibility += world_local_visibility;
 		half scene_local_visibility = projected_normal_vec_length * (scene_iarc0 + scene_iarc1);
 		scene_visibility += scene_local_visibility;
+#else
+		world_visibility += half (SECTOR_COUNT - uint (bitCount (global_occluded_bitfield_world)));
+		scene_visibility += half (SECTOR_COUNT - uint (bitCount (global_occluded_bitfield_scene)));
+#endif
 	}
 	// Divide out world-only occlusion so only the entities' additional occlusion remains.
 	// The world/scene ratio is vkQuake-specific; retain its FP32 division before XeGTAO output processing.
