@@ -67,6 +67,7 @@ static int hudtype;
 #define rogue	 (hudtype == 2)
 
 extern cvar_t scr_style;
+extern cvar_t scr_sbarautohide;
 
 void Sbar_MiniDeathmatchOverlay (cb_context_t *cbx);
 void Sbar_DeathmatchOverlay (cb_context_t *cbx);
@@ -1257,6 +1258,35 @@ static void Sbar_DrawModern (cb_context_t *cbx)
 
 /*
 ===============
+Sbar_AutoHideUpdate
+===============
+*/
+bool Sbar_AutoHideUpdate (void) // returns if hide
+{
+	static double show_timestamp = 0;
+	static int health = 0;
+	static int armor = 0;
+	static int ammo = 0;
+	static int active_weapon = 0;
+	
+	// dirty?
+	if (cl.stats[STAT_HEALTH] != health || cl.stats[STAT_ARMOR] != armor || cl.stats[STAT_AMMO] != ammo || cl.stats[STAT_ACTIVEWEAPON] != active_weapon || sb_showscores)
+	{
+		show_timestamp = realtime + scr_sbarautohide.value;
+		health = cl.stats[STAT_HEALTH];
+		armor = cl.stats[STAT_ARMOR];
+		ammo = cl.stats[STAT_AMMO];
+		active_weapon = cl.stats[STAT_ACTIVEWEAPON];
+	}
+	// hide?
+	else if (realtime > show_timestamp && cl.stats[STAT_HEALTH] > 25)
+		return true;
+	// show
+	return false;
+}
+
+/*
+===============
 Sbar_Draw
 ===============
 */
@@ -1266,6 +1296,9 @@ void Sbar_Draw (cb_context_t *cbx)
 
 	if (scr_con_current == vid.height)
 		return; // console is full screen
+
+	if (scr_sbarautohide.value > 0 && Sbar_AutoHideUpdate ())
+		return; // auto hide if inactive
 
 	if ((scr_style.value < 1.0f) && cl.qcvm.extfuncs.CSQC_DrawHud && !qcvm)
 	{
